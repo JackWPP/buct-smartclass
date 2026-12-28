@@ -1,0 +1,35 @@
+# 本地账号会话、Cookie、课程缓存与实测数据（绝不入库）
+.smartclass/
+downloads/
+artifacts/
+
+# Python / Node / build toolchain
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.buildtools/
+node_modules/
+desktop/node_modules/
+desktop/release/
+.pytest_cache/
+.coverage/
+htmlcov/
+tests/_tmp*
+npm-debug.log*
+yarn-error.log*
+
+# 打包产物
+build/
+dist/
+release/
+*.onefile
+*.pkg
+*.dmg
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store

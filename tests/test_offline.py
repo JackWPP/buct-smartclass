@@ -1,0 +1,87 @@
+import json
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+import smartclass as sc
+
+
+class HelpersTest(unittest.TestCase):
+    def test_csrf_token_maps_each_digit(self):
+        key = "0123456789abcdefghj"
+        self.assertEqual(sc.csrf_token(key, 1798451612012), "1798451612012")
+
+    def test_safe_filename_windows_reserved_and_invalid(self):
+        self.assertEqual(sc.safe_filename('a<b>c:d"e/f\\g|h?i*j'), "a_b_c_d_e_f_g_h_i_j")
+        self.assertEqual(sc.safe_filename("CON"), "_CON")
+        self.assertEqual(sc.safe_filename("name... "), "name")
+        self.assertEqual(sc.safe_filename("   "), "untitled")
+
+    def test_parse_index_json_with_var_prefix(self):
+        raw = '\ufeffvar Info={"Video1":{"Src":"Video1.mp4","StartTime":0,"Width":1920,"Height":1080}};'
+        parsed = sc.parse_index_json(raw)
+        self.assertEqual(parsed["Video1"]["Src"], "Video1.mp4")
+        self.assertEqual(parsed["Video1"]["Width"], 1920)
+
+    def test_human_size_and_duration(self):
+        self.assertEqual(sc.human_size(1024 * 1024), "1.00 MB")
+        self.assertEqual(sc.human_duration(201), "3:21")
+        self.assertEqual(sc.human_duration(5399), "1:29:59")
+
+    def test_resolve_new_id_variants(self):
+        nid = "a8d7215106d140a3a25b80ce25ae929d"
+        path = ROOT / "tests" / "_tmp_courses.json"
+        try:
+            path.write_text(json.dumps({"items": [{"NewID": "x" * 32}, {"NewID": nid}]}), "utf-8")
+            self.assertEqual(sc.resolve_new_id("2", path), nid)
+        finally:
+            path.unlink(missing_ok=True)
+        self.assertEqual(sc.resolve_new_id(nid, Path("missing.json")), nid)
+        self.assertEqual(
+            sc.resolve_new_id("https://buct.smartclass.cn/PlayPages/Video.aspx?NewID=" + nid, Path("missing.json")),
+            nid,
+        )
+        with self.assertRaises(sc.SmartClassError):
+            sc.resolve_new_id("3", Path("missing.json"))
+
+    def test_choose_tracks_auto_vga_fallback_and_all(self):
+        def seg(i, names):
+            tracks = [sc.Track(i, n, n + ".mp4", "https://example.invalid/" + n) for n in names]
+            return sc.Segment(i, str(i), 10.0, 1, "https://example.invalid/Index.json", tracks)
+
+        segments = [seg(1, ["Video1", "Video2", "VGA"]), seg(2, ["Video1"])]
+        picks, labels = sc.choose_tracks(segments, "auto")
+        self.assertEqual(labels, ["Video1", "Video1"])
+        self.assertEqual([[t.name for t in g] for g in picks], [["Video1"], ["Video1"]])
+        picks, labels = sc.choose_tracks(segments, "vga")
+        self.assertEqual(labels, ["VGA", "Video1"])
+        picks, labels = sc.choose_tracks(segments, "all")
+        self.assertEqual(labels, ["all"])
+        self.assertEqual([len(g) for g in picks], [3, 1])
+        with self.assertRaises(sc.SmartClassError):
+            sc.choose_tracks(segments, "NotATrack")
+
+    def test_qr_png_writer(self):
+        out = ROOT / "tests" / "_tmp_qr.png"
+        try:
+            sc.save_qr_png("https://example.invalid/scan?guid=abc", out, box_size=4, border=4)
+            data = out.read_bytes()
+            self.assertTrue(data.startswith(b"\x89PNG\r\n\x1a\n"))
+            width, height = int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")
+            self.assertEqual(width, height)
+            self.assertGreater(width, 100)
+            self.assertEqual(data[-8:-4], b"IEND")
+        finally:
+            out.unlink(missing_ok=True)
+
+    def test_display_user(self):
+        self.assertEqual(sc.display_user({"Name": "测试用户", "ID": 10001, "UserType": 2}), "测试用户，UserID=10001，UserType=2")
+        self.assertEqual(sc.display_user(None), "未知用户")
+
+
+if __name__ == "__main__":
+    unittest.main()

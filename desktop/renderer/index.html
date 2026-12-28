@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: blob: https://*.smartclass.cn:* https://*.smartclass.cn; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self' data:; connect-src 'none';">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>BUCT 智慧课堂录播下载器</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div id="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none"><path d="M4 7.5A2.5 2.5 0 0 1 6.5 5h11A2.5 2.5 0 0 1 20 7.5v9a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 16.5v-9Z" stroke="currentColor" stroke-width="1.8"/><path d="M8 9.5h8M8 13h5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="16.5" cy="13" r="1.2" fill="currentColor"/></svg>
+        </div>
+        <div class="brand-copy">
+          <strong>BUCT 智慧课堂</strong>
+          <span>Classroom Recast</span>
+        </div>
+      </div>
+
+      <div class="nav-label">工作台</div>
+      <nav class="nav" aria-label="主导航">
+        <button class="nav-item active" data-nav="courses" type="button">
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="4" y="5" width="16" height="14" rx="3" stroke="currentColor" stroke-width="1.8"/><path d="M9 10.5 12 13l4-4.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span>课程库</span>
+          <span class="nav-count" id="navCourseCount">—</span>
+        </button>
+        <button class="nav-item" data-nav="favorites" type="button">
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m12 4.8 2.2 4.45 4.9.72-3.55 3.46.84 4.88L12 16.0l-4.39 2.31.84-4.88L4.9 9.97l4.9-.72L12 4.8Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
+          <span>我的收藏</span>
+          <span class="nav-count" id="navFavCount">0</span>
+        </button>
+        <button class="nav-item" data-nav="downloads" type="button">
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 4v10m0 0 4-4m-4 4-4-4M5 18.5h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span>下载管理</span>
+          <span class="nav-count accent" id="navDlCount">0</span>
+        </button>
+      </nav>
+
+      <div class="side-tip">
+        <div class="side-tip-icon">
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 3.8 14.3 8l4.7.9-3.2 3.4.7 4.7L12 14.9 7.5 17l.7-4.7L5 8.9 9.7 8 12 3.8Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>
+        </div>
+        <div>
+          <strong>选轨小贴士</strong>
+          <p>看老师与黑板选「主画面」；看 PPT 选「课件录屏优先」；暂停后再次下载会从断点继续。</p>
+        </div>
+      </div>
+
+      <div class="sidebar-spacer"></div>
+
+      <div class="account-card" id="accountCard">
+        <div class="account-avatar" id="accountAvatar">未</div>
+        <div class="account-info">
+          <strong id="accountName">未登录</strong>
+          <span id="accountRole">请扫码登录</span>
+        </div>
+        <button class="icon-btn dark" id="accountAction" type="button" title="扫码登录 / 切换账号" aria-label="切换账号">
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M8 7h10m0 0-3-3m3 3-3 3M16 17H6m0 0 3 3m-3-3 3-3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+      </div>
+      <div class="sidebar-footer">
+        <span class="status-dot" id="sidebarDot"></span>
+        <span id="sidebarStatus">正在检查本地会话…</span>
+        <span class="version">v0.3.0</span>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div class="page-heading">
+          <span class="eyebrow" id="pageEyebrow">LIBRARY</span>
+          <h1 id="pageTitle">课程录播</h1>
+        </div>
+        <div class="topbar-actions">
+          <button class="ghost-btn" id="importBtn" type="button" title="从 CLI 的 .smartclass/session.json 导入登录态">
+            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 4v11m0 0 4-4m-4 4-4-4M5 19h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            导入会话
+          </button>
+          <button class="ghost-btn" id="refreshBtn" type="button">
+            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M19 8a8 8 0 1 0 1 6M19 8V4m0 4h-4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            刷新
+          </button>
+          <button class="primary-btn small" id="openFolderBtn" type="button">
+            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 8a2 2 0 0 1 2-2h4l2 2h6a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
+            下载目录
+          </button>
+        </div>
+      </header>
+
+      <section id="loginView" class="login-view hidden">
+        <div class="login-shell">
+          <div class="login-art">
+            <div class="glow glow-a"></div>
+            <div class="glow glow-b"></div>
+            <div class="art-badge">BUCT · SMARTCLASS</div>
+            <h2>扫码一次，<br>课程随时可取。</h2>
+            <p class="art-sub">把课堂录播、课件画面与复习资料整理到自己的电脑里。</p>
+            <div class="art-features">
+              <div><span>01</span><strong>手机扫码登录</strong><small>无需输入账号密码，会话加密保存在本机</small></div>
+              <div><span>02</span><strong>收藏与下载队列</strong><small>按课程收藏，随时暂停、续传、打开成片</small></div>
+              <div><span>03</span><strong>原始画面打包</strong><small>主画面 / 课件录屏 / 全部机位自由选择</small></div>
+            </div>
+            <div class="art-orb" aria-hidden="true">
+              <div class="orb-ring ring-one"></div>
+              <div class="orb-ring ring-two"></div>
+              <div class="orb-core">
+                <svg viewBox="0 0 24 24" fill="none"><path d="M5 8.2 12 5l7 3.2v7.1c0 .7-.4 1.4-1 1.7L12 20l-6-3c-.6-.3-1-1-1-1.7V8.2Z" stroke="currentColor" stroke-width="1.5"/><path d="M5 8.4 12 11.5l7-3.1M12 11.5V20" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
+              </div>
+            </div>
+          </div>
+          <div class="login-card">
+            <button class="login-back hidden" id="loginBackBtn" type="button">← 返回课程库</button>
+            <div class="login-card-head">
+              <span class="soft-badge">安全扫码</span>
+              <h3>登录智慧课堂</h3>
+              <p id="loginReason">使用手机端智慧课堂扫描二维码并确认登录。</p>
+            </div>
+            <div class="qr-shell" id="qrShell">
+              <div class="qr-loader" id="qrLoader">
+                <span class="spinner"></span>
+                <small>正在生成二维码…</small>
+              </div>
+              <img id="qrImage" alt="智慧课堂登录二维码" class="hidden">
+            </div>
+            <div class="login-status-row" id="loginStatusRow">
+              <span class="status-orb" id="loginStatusOrb"></span>
+              <div>
+                <strong id="loginStatusTitle">正在连接智慧课堂…</strong>
+                <span id="loginStatusDetail">请稍候</span>
+              </div>
+              <div class="login-countdown" id="loginCountdown"></div>
+            </div>
+            <div class="login-actions">
+              <button class="primary-btn" id="loginRefreshBtn" type="button">刷新二维码</button>
+              <button class="ghost-btn" id="loginImportBtn" type="button">导入 CLI 会话</button>
+            </div>
+            <div class="login-footnote">
+              <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="5" y="10" width="14" height="10" rx="2.5" stroke="currentColor" stroke-width="1.7"/><path d="M8.5 10V7.5a3.5 3.5 0 0 1 7 0V10" stroke="currentColor" stroke-width="1.7"/></svg>
+              本机安全存储 · 不保存账号与密码
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="mainView" class="main-view hidden">
+        <div id="coursesView" class="page">
+          <div class="hero-row" id="heroRow">
+            <div>
+              <span class="hero-kicker" id="heroKicker">YOUR CLASSROOM ARCHIVE</span>
+              <h2 id="heroTitle">把每一节课，留在自己的电脑里。</h2>
+              <p id="heroSubtitle">搜索你的课程录播，选择画面与清晰度来源，一键加入下载队列。</p>
+            </div>
+            <div class="hero-chips">
+              <div class="hero-chip"><span id="heroCount">—</span><small>条录播</small></div>
+              <div class="hero-chip"><span id="heroFavCount">0</span><small>已收藏</small></div>
+              <div class="hero-chip"><span id="heroDoneCount">0</span><small>已完成下载</small></div>
+            </div>
+          </div>
+
+          <div class="toolbar">
+            <div class="search-box">
+              <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="11" cy="11" r="6.2" stroke="currentColor" stroke-width="1.8"/><path d="m16 16 4 4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+              <input id="searchInput" type="search" autocomplete="off" spellcheck="false" placeholder="搜索课程名、教师或教室，例如：概率论">
+              <button id="clearSearchBtn" class="clear-btn hidden" type="button" aria-label="清空搜索">×</button>
+            </div>
+            <div class="sort-box">
+              <span>排序</span>
+              <select id="sortSelect" aria-label="排序方式">
+                <option value="StartTime">最新发布</option>
+                <option value="VideoViewTimes">最多播放</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="list-head">
+            <div class="list-head-left">
+              <h3 id="listTitle">全部课程</h3>
+              <span id="resultCount">正在加载…</span>
+            </div>
+            <div class="list-head-right" id="listHint"></div>
+          </div>
+          <div id="courseGrid" class="course-grid"></div>
+          <div id="loadMoreWrap" class="load-more-wrap"></div>
+        </div>
+
+        <div id="downloadsView" class="page hidden">
+          <div class="downloads-hero">
+            <div>
+              <span class="hero-kicker">QUEUE &amp; ARCHIVE</span>
+              <h2>进度、断点与成片，都在这里。</h2>
+              <p>队列、暂停、续传与已完成文件，都在这里集中管理。</p>
+            </div>
+            <div class="download-stats">
+              <div class="stat-card"><span id="statActive">0</span><small>进行中</small></div>
+              <div class="stat-card"><span id="statDone">0</span><small>已完成</small></div>
+              <div class="stat-card wide"><span id="statSize">0 B</span><small>已下载体积</small></div>
+            </div>
+          </div>
+          <div class="downloads-toolbar">
+            <div>
+              <h3>我的下载</h3>
+              <span id="downloadSummary">还没有任务</span>
+            </div>
+            <div class="save-location" title="更改保存位置">
+              <span class="save-location-label">保存到</span>
+              <span id="downloadDirLabel">—</span>
+              <button class="tiny-btn" id="changeDirBtn" type="button">更改</button>
+            </div>
+          </div>
+          <div id="downloadsGrid" class="downloads-grid"></div>
+        </div>
+      </section>
+    </main>
+
+    <div id="drawerBackdrop" class="drawer-backdrop hidden" aria-hidden="true">
+      <aside class="drawer" id="detailDrawer" role="dialog" aria-modal="true" aria-label="录播详情"></aside>
+    </div>
+    <div id="toasts" class="toasts" aria-live="polite"></div>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>

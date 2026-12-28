@@ -1,0 +1,505 @@
+'use strict';
+
+const http = require('node:http');
+const https = require('node:https');
+const { URL } = require('node:url');
+
+const DEFAULT_BASE_URL = 'https://buct.smartclass.cn';
+const DEFAULT_CSRF_KEY = 's0k6e5a1t3i46kgl';
+const QR_PAYLOAD_TEMPLATE = 'https://test1.smartclass.cn:4430/scanLogin?guid={guid}&from=pc';
+const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36';
+const TRACK_ORDER = ['Video1', 'Video2', 'Video3', 'VGA'];
+
+class SmartClassError extends Error {
+  constructor(message, code = 'SMARTCLASS_ERROR') {
+    super(message);
+    this.name = this.constructor.name;
+    this.code = code;
+  }
+}
+
+class SessionExpired extends SmartClassError {
+  constructor(message = '登录会话已失效，请重新扫码登录。') {
+    super(message, 'AUTH_REQUIRED');
+  }
+}
+
+class ApiError extends SmartClassError {
+  constructor(message) {
+    super(message, 'API_ERROR');
+  }
+}
+
+class PauseRequested extends Error {
+  constructor() {
+    super('用户暂停了下载');
+    this.name = 'PauseRequested';
+  }
+}
+
+function csrfToken(key, timestampMs = Date.now()) {
+  let t = BigInt(Math.trunc(timestampMs));
+  let out = '';
+  for (let exp = 12; exp >= 0; exp -= 1) {
+    const place = 10n ** BigInt(exp);
+    const digit = Number((t / place) % 10n);
+    out += key[digit];
+    t -= BigInt(digit) * place;
+  }
+  return out;
+}
+
+function humanSize(bytes) {
+  const n = Number(bytes);
+  if (!Number.isFinite(n) || n < 0) return '—';
+  if (n < 1024) return `${Math.round(n)} B`;
+  const units = ['KB', 'MB', 'GB', 'TB'];
+  let v = n;
+  let unit = 'B';
+  for (const u of units) {
+    if (v < 1024) break;
+    v /= 1024;
+    unit = u;
+  }
+  return `${v.toFixed(v >= 100 ? 1 : 2)} ${unit}`;
+}
+
+function humanDuration(seconds) {
+  const n = Number(seconds);
+  if (!Number.isFinite(n) || n < 0) return '0:00';
+  const total = Math.round(n);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}` : `${m}:${String(s).padStart(2, '0')}`;
+}
+
+function safeFilename(name, maxLength = 120) {
+  let cleaned = String(name || '')
+    .replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/[. ]+$/g, '');
+  if (!cleaned) cleaned = 'untitled';
+  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(cleaned)) cleaned = `_${cleaned}`;
+  return cleaned.slice(0, maxLength).replace(/[. ]+$/g, '');
+}
+
+function parseIndexJson(text) {
+  let stripped = String(text || '').replace(/^\uFEFF/, '').trim().replace(/;+\s*$/, '');
+  if (stripped.startsWith('var ')) {
+    const eq = stripped.indexOf('=');
+    if (eq >= 0) stripped = stripped.slice(eq + 1).trim();
+  }
+  return JSON.parse(stripped);
+}
+
+function parseCookieHeader(raw) {
+  const map = new Map();
+  if (!raw) return map;
+  for (const part of String(raw).split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    map.set(part.slice(0, idx).trim(), part.slice(idx + 1).trim());
+  }
+  return map;
+}
+
+function sanitizeCourse(item) {
+  return {
+    NewID: String(item.NewID || ''),
+    Title: String(item.Title || '未命名录播'),
+    Teachers: String(item.Teachers || ''),
+    CourseName: String(item.CourseName || ''),
+    StartTime: String(item.StartTime || ''),
+    StopTime: String(item.StopTime || ''),
+    Duration: Number(item.Duration) || 0,
+    TeachingBuildingName: String(item.TeachingBuildingName || ''),
+    ClassRoomName: String(item.ClassRoomName || ''),
+    Cover: String(item.Cover || ''),
+    VideoViewTimes: Number(item.VideoViewTimes) || 0,
+    CourseID: item.CourseID == null ? null : item.CourseID,
+    Tags: String(item.Tags || ''),
+  };
+}
+
+function chooseTracks(segments, mode = 'auto') {
+  const normalized = String(mode || 'auto').trim().toLowerCase();
+  let prefs;
+  if (normalized === 'all') {
+    return { groups: segments.map((segment) => [...segment.tracks]), labels: ['all'] };
+  }
+  if (normalized === 'auto' || normalized === 'primary') prefs = ['Video1', 'Video2', 'Video3', 'VGA'];
+  else if (normalized === 'vga' || normalized === 'screen') prefs = ['VGA', 'Video1', 'Video2', 'Video3'];
+  else prefs = String(mode).split(',').map((part) => part.trim()).filter(Boolean);
+  if (!prefs.length) throw new SmartClassError('未指定有效的下载轨道。');
+  const groups = [];
+  const labels = [];
+  for (const segment of segments) {
+    let picked = null;
+    for (const pref of prefs) {
+      picked = segment.tracks.find((track) => track.name === pref) || null;
+      if (picked) break;
+    }
+    if (!picked && segment.tracks.length) picked = segment.tracks[0];
+    if (!picked) throw new SmartClassError(`第 ${segment.index} 段没有可下载的视频轨道。`);
+    groups.push([picked]);
+    labels.push(picked.name);
+  }
+  return { groups, labels };
+}
+
+function rawRequest(target, options = {}) {
+  const {
+    method = 'GET',
+    headers = {},
+    body = null,
+    timeout = 30000,
+    redirects = 5,
+    maxBytes = 64 * 1024 * 1024,
+  } = options;
+  return new Promise((resolve, reject) => {
+    let parsed;
+    try {
+      parsed = new URL(target);
+    } catch (error) {
+      reject(new SmartClassError(`无效的 URL：${target}`));
+      return;
+    }
+    const transport = parsed.protocol === 'http:' ? http : https;
+    const request = transport.request(
+      parsed,
+      {
+        method,
+        rejectUnauthorized: false,
+        headers: {
+          'User-Agent': USER_AGENT,
+          Accept: '*/*',
+          ...headers,
+        },
+      },
+      (response) => {
+        const status = response.statusCode || 0;
+        const location = response.headers.location;
+        if ([301, 302, 303, 307, 308].includes(status) && location && redirects > 0) {
+          response.resume();
+          const next = new URL(location, parsed).toString();
+          rawRequest(next, { ...options, redirects: redirects - 1 }).then(resolve, reject);
+          return;
+        }
+        const chunks = [];
+        let size = 0;
+        response.on('data', (chunk) => {
+          size += chunk.length;
+          if (size > maxBytes) {
+            request.destroy(new SmartClassError('响应内容超过允许大小。'));
+            return;
+          }
+          chunks.push(chunk);
+        });
+        response.on('end', () => {
+          resolve({
+            statusCode: status,
+            headers: response.headers,
+            body: Buffer.concat(chunks),
+          });
+        });
+        response.on('error', reject);
+      },
+    );
+    request.setTimeout(timeout, () => request.destroy(new SmartClassError('网络请求超时，请检查网络后重试。')));
+    request.on('error', (error) => {
+      if (error instanceof SmartClassError) reject(error);
+      else reject(new SmartClassError(`网络请求失败：${error.message}`));
+    });
+    if (body) request.write(body);
+    request.end();
+  });
+}
+
+class SmartClassClient {
+  constructor({ baseUrl = DEFAULT_BASE_URL, cookieHeader = '', csrfKey = DEFAULT_CSRF_KEY, timeout = 30000 } = {}) {
+    this.baseUrl = baseUrl.replace(/\/+$/, '');
+    this.csrfKey = csrfKey;
+    this.timeout = timeout;
+    this.clockOffset = 0;
+    this.cookies = parseCookieHeader(cookieHeader);
+  }
+
+  setCookieHeader(raw) {
+    const list = Array.isArray(raw) ? raw : raw ? [raw] : [];
+    for (const header of list) {
+      const first = String(header).split(';')[0];
+      const idx = first.indexOf('=');
+      if (idx <= 0) continue;
+      const name = first.slice(0, idx).trim();
+      const value = first.slice(idx + 1).trim();
+      if (!value || /max-age=0/i.test(header)) this.cookies.delete(name);
+      else this.cookies.set(name, value);
+    }
+  }
+
+  getCookieHeader() {
+    return [...this.cookies.entries()].map(([name, value]) => `${name}=${value}`).join('; ');
+  }
+
+  hasAuthCookie() {
+    return Boolean(this.cookies.get('PowerCreatorCMSAuthenticationID'));
+  }
+
+  _url(pathOrUrl, params = null, csrf = false) {
+    const url = new URL(pathOrUrl, `${this.baseUrl}/`);
+    if (params) {
+      for (const [key, value] of Object.entries(params)) {
+        if (value !== undefined && value !== null) url.searchParams.set(key, String(value));
+      }
+    }
+    if (csrf) url.searchParams.set('csrkToken', csrfToken(this.csrfKey, Date.now() + this.clockOffset));
+    return url;
+  }
+
+  async syncClock() {
+    try {
+      const response = await rawRequest(this._url('/UserSpace/CourseList.aspx').toString(), { timeout: this.timeout });
+      const serverMs = Date.parse(response.headers.date || '');
+      if (Number.isFinite(serverMs)) {
+        const diff = serverMs - Date.now();
+        if (Math.abs(diff) > 1500) this.clockOffset = diff;
+      }
+    } catch {
+      // 时钟同步是锦上添花，失败时继续使用本地时间。
+    }
+  }
+
+  _headers(referer = '') {
+    const headers = {
+      Accept: 'application/json, text/javascript, */*; q=0.01',
+      'X-Requested-With': 'XMLHttpRequest',
+    };
+    const cookie = this.getCookieHeader();
+    if (cookie) headers.Cookie = cookie;
+    if (referer) headers.Referer = referer;
+    return headers;
+  }
+
+  async _json(path, { params = null, csrf = true, referer = '', method = 'GET', body = null } = {}) {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const url = this._url(path, params, csrf).toString();
+      const headers = this._headers(referer || this.baseUrl + '/');
+      let payload = body;
+      if (body && typeof body === 'object') {
+        payload = JSON.stringify(body);
+        headers['Content-Type'] = 'application/json';
+      }
+      const response = await rawRequest(url, { method, headers, body: payload, timeout: this.timeout });
+      this.setCookieHeader(response.headers['set-cookie']);
+      const contentType = String(response.headers['content-type'] || '').toLowerCase();
+      const text = response.body.toString('utf8').replace(/^\uFEFF/, '').trim();
+      if (contentType.includes('text/html') || /^<!doctype html|^<html/i.test(text)) {
+        throw new SessionExpired();
+      }
+      if (response.statusCode >= 400) {
+        throw new SmartClassError(`站点返回 HTTP ${response.statusCode}：${path}`);
+      }
+      let data;
+      try {
+        data = JSON.parse(text);
+      } catch {
+        throw new SmartClassError(`接口返回了无法解析的内容（${path}）。`);
+      }
+      if (data && data.Success === false) {
+        const message = String(data.Message || '接口请求失败');
+        if (attempt === 0 && csrf && message.includes('验证')) {
+          await this.syncClock();
+          continue;
+        }
+        throw new ApiError(message);
+      }
+      return data;
+    }
+    throw new SmartClassError('接口校验失败，请稍后重试。');
+  }
+
+  async createGuid() {
+    const data = await this._json('/Scan/ScanLogin/CreateGuid', {
+      params: { hber: Math.random() },
+      csrf: false,
+      referer: `${this.baseUrl}/Login.aspx`,
+    });
+    if (!data.Value || !data.Value.guid) throw new SmartClassError('无法创建登录二维码。');
+    return data.Value;
+  }
+
+  async pollLogin(guid) {
+    const data = await this._json('/Scan/ScanLogin/GetStatus', {
+      params: { guid, hber: Math.random() },
+      csrf: false,
+      referer: `${this.baseUrl}/Login.aspx`,
+    });
+    if (!data.Value) throw new SmartClassError('登录状态响应异常。');
+    return data.Value;
+  }
+
+  async whoami() {
+    if (!this.hasAuthCookie()) return null;
+    const data = await this._json('/Webapi/V1/User/GetCurrentUser', {
+      referer: `${this.baseUrl}/Default.aspx`,
+    });
+    return data.Value || null;
+  }
+
+  async getMyVideos({ sort = 'StartTime', order = 1, pageSize = 50 } = {}) {
+    if (!this.hasAuthCookie()) throw new SessionExpired();
+    const items = [];
+    const seen = new Set();
+    let total = 0;
+    for (let page = 1; page <= 100; page += 1) {
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const data = await this._json('/Webapi/V1/Video/GetMyVideoList', {
+          params: { PageSize: pageSize, PageNumber: page, Sort: sort, Order: order },
+          referer: `${this.baseUrl}/UserSpace/CourseList.aspx`,
+        });
+        const value = data.Value;
+        if (!value || !Array.isArray(value.Data)) throw new SmartClassError('课程列表响应异常。');
+        total = Number(value.TotalCount) || 0;
+        let fresh = 0;
+        for (const row of value.Data) {
+          const key = String(row.NewID || row.VideoID || '');
+          if (key && seen.has(key)) continue;
+          if (key) seen.add(key);
+          items.push(sanitizeCourse(row));
+          fresh += 1;
+        }
+        if (!value.Data.length || fresh === 0 || items.length >= total) return items;
+        break;
+      }
+    }
+    return items;
+  }
+
+  async getVideoInfo(newId) {
+    const data = await this._json('/Video/GetVideoInfoDtoByID', {
+      params: { NewId: newId, isGetLink: 'true', isloadstudent: 'true' },
+      referer: `${this.baseUrl}/PlayPages/Video.aspx?NewID=${newId}`,
+    });
+    const info = data.Value;
+    if (!info) throw new SmartClassError('没有找到这条录播，可能已被删除。');
+    if (info.HasVideoPassword) throw new SmartClassError('这条录播启用了播放密码，桌面版暂未支持密码/答题流程。');
+    return info;
+  }
+
+  async discoverSegments(info) {
+    const rawSegments = Array.isArray(info.VideoSegmentInfo) ? info.VideoSegmentInfo : [];
+    const segments = [];
+    for (let pos = 0; pos < rawSegments.length; pos += 1) {
+      const segment = rawSegments[pos];
+      const indexUrl = segment.IndexJsonFileUri;
+      if (!indexUrl) continue;
+      const response = await rawRequest(indexUrl, { headers: { Referer: `${this.baseUrl}/` }, timeout: this.timeout });
+      if (response.statusCode !== 200) throw new SmartClassError(`读取第 ${pos + 1} 段清单失败（HTTP ${response.statusCode}）。`);
+      const idx = parseIndexJson(response.body.toString('utf8'));
+      const parsed = new URL(indexUrl);
+      const dir = parsed.pathname.replace(/[^/]*$/, '');
+      const names = [...TRACK_ORDER, ...Object.keys(idx).filter((key) => !TRACK_ORDER.includes(key))];
+      const tracks = [];
+      for (const name of names) {
+        const obj = idx[name];
+        if (!obj || typeof obj !== 'object') continue;
+        const src = String(obj.Src || '').trim();
+        if (!src) continue;
+        const encoded = src.replace(/^\/+/, '').split('/').map(encodeURIComponent).join('/');
+        const url = `${parsed.origin}${dir}${encoded}${parsed.search}`;
+        tracks.push({
+          name,
+          src,
+          url,
+          width: Number(obj.Width) || 0,
+          height: Number(obj.Height) || 0,
+          startTime: Number(obj.StartTime) || 0,
+          size: null,
+        });
+      }
+      segments.push({
+        index: pos + 1,
+        segId: String(segment.ID || ''),
+        duration: segment.Duration == null ? null : Number(segment.Duration),
+        resourceMode: segment.ResourceMode ?? null,
+        indexUrl: indexUrl.split('?')[0],
+        tracks,
+      });
+    }
+    return segments;
+  }
+
+  async probeTrack(track) {
+    try {
+      const response = await rawRequest(track.url, {
+        method: 'HEAD',
+        headers: { Referer: `${this.baseUrl}/` },
+        timeout: 20000,
+      });
+      const length = Number(response.headers['content-length']);
+      if (response.statusCode >= 200 && response.statusCode < 400 && Number.isFinite(length) && length > 0) {
+        track.size = length;
+      }
+    } catch {
+      // 某些 CDN 不允许 HEAD；下载开始时仍可从 GET 响应取得长度。
+    }
+    return track;
+  }
+}
+
+async function inspectVideo(client, newId) {
+  const info = await client.getVideoInfo(newId);
+  const segments = await client.discoverSegments(info);
+  if (!segments.length) throw new SmartClassError('这条录播没有可解析的本地视频分段（可能是云端点播或尚未转码完成）。');
+  await Promise.all(segments.flatMap((segment) => segment.tracks).map((track) => client.probeTrack(track)));
+  const modes = {};
+  for (const mode of ['auto', 'VGA', 'all']) {
+    const { groups, labels } = chooseTracks(segments, mode);
+    modes[mode] = {
+      files: groups.reduce((sum, group) => sum + group.length, 0),
+      bytes: groups.flat().reduce((sum, track) => sum + (track.size || 0), 0),
+      labels,
+    };
+  }
+  return { info, segments, modes };
+}
+
+function publicInfo(info) {
+  return {
+    NewID: info.NewID || info.NewId || '',
+    Title: String(info.Title || '录播'),
+    StartTime: String(info.StartTime || ''),
+    StopTime: String(info.StopTime || ''),
+    Duration: Number(info.Duration) || 0,
+    Teachers: Array.isArray(info.TeacherList) ? info.TeacherList.map((t) => t.Name).filter(Boolean) : [],
+    TeachingBuildingName: String(info.TeachingBuildingName || ''),
+    ClassRoomName: String(info.ClassRoomName || ''),
+    IsPublic: Boolean(info.IsPublic),
+  };
+}
+
+module.exports = {
+  DEFAULT_BASE_URL,
+  DEFAULT_CSRF_KEY,
+  QR_PAYLOAD_TEMPLATE,
+  USER_AGENT,
+  TRACK_ORDER,
+  SmartClassError,
+  SessionExpired,
+  ApiError,
+  PauseRequested,
+  csrfToken,
+  humanSize,
+  humanDuration,
+  safeFilename,
+  parseIndexJson,
+  parseCookieHeader,
+  sanitizeCourse,
+  chooseTracks,
+  rawRequest,
+  SmartClassClient,
+  inspectVideo,
+  publicInfo,
+};

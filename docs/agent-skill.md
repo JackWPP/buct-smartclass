@@ -1,0 +1,168 @@
+# BUCT 智慧课堂 Agent Skill 使用说明
+
+本仓库提供了可移植的 Agent Skill：`skills/buct-smartclass/`。它把现有命令行工具（`sc.cmd` / `python smartclass.py`）的完整能力——扫码登录、查看登录状态、检索课程、解析录播轨道、断点续传下载、多段合并与校验——整理成一份 AI Agent 和人类都能照着执行的说明，并附带两个很小的 PowerShell 助手脚本。
+
+Skill 不复制核心逻辑：所有网络请求、会话、下载、合并、校验仍然由 `smartclass.py` 完成；会话与产物仍保存在仓库的 `.smartclass/` 与 `downloads/`（或 `--out` 指定的目录）。安装 Skill 只是把说明文件放到 Agent 能发现的位置，不会改动系统其它部分。
+
+## 目录结构
+
+```text
+skills/buct-smartclass/
+├── SKILL.md                       # 入口：何时使用、前置条件、端到端流程、错误处理、汇报格式
+├── references/
+│   └── cli-reference.md           # 子命令/参数、退出码、JSON 字段、产物结构、接口速查
+└── scripts/
+    ├── _common.ps1                # 公共函数：定位仓库根目录
+    ├── start-login.ps1            # 后台启动 `sc.cmd login`，写日志并返回二维码路径
+    └── verify-download.ps1        # 只读核对产物（大小、ffprobe 时长、.part/.merging 残留）
+scripts/install-skill.ps1          # 把 skill 复制或联接安装到用户技能目录
+docs/agent-skill.md                # 本文档
+```
+
+## 本地安装
+
+要求：Windows + PowerShell 7（`pwsh`）或 Windows PowerShell 5.1；在仓库根目录执行。安装器只写入你指定的技能目录（默认 `%USERPROFILE%\.agents\skills`）。
+
+```powershell
+Set-Location .\buct-smartclass
+
+# 1) 先预览将要发生什么（不会改动任何文件）
+pwsh -File .\scripts\install-skill.ps1 -WhatIf
+
+# 2) 复制安装到 %USERPROFILE%\.agents\skills\buct-smartclass
+pwsh -File .\scripts\install-skill.ps1
+
+# 3) 再跑一次确认幂等（应显示 Up to date）
+pwsh -File .\scripts\install-skill.ps1
+```
+
+使用 Windows PowerShell 5.1 时把命令换成：
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install-skill.ps1
+```
+
+常用变体：
+
+| 命令 | 作用 |
+|---|---|
+| `pwsh -File .\scripts\install-skill.ps1 -TargetRoot D:\my-skills` | 安装到自定义技能根目录（最终路径为 `D:\my-skills\buct-smartclass`） |
+| `pwsh -File .\scripts\install-skill.ps1 -Link` | 不复制，创建目录联接（junction）：仓库内修改立即生效 |
+| `pwsh -File .\scripts\install-skill.ps1 -Force` | 允许替换不是由本脚本安装的同名目录（默认会拒绝并返回非零） |
+| `pwsh -File .\scripts\install-skill.ps1 -WhatIf` | 只预览，不做任何改动（可与上面参数组合） |
+
+安装器行为：
+
+- **复制模式（默认）**：把 `skills\buct-smartclass` 的全部文件复制到目标目录，并额外写入两个生成文件：
+  - `project-root.txt`：本仓库根目录的绝对路径。安装到用户目录后，skill 自带的 `start-login.ps1` / `verify-download.ps1` 靠它找到 `smartclass.py` 与 `sc.cmd`。
+  - `.skill-install.json`：归属标记（源路径、指纹、安装时间），用于判断目标目录是否由本脚本管理。
+- **幂等**：源文件与目标内容、指针都一致时只打印 `Up to date`，不改动任何文件，退出码 0。
+- **更新/修复**：源 skill 有更新、安装目录内容被改动，或 `project-root.txt` 丢失/过期时，重新运行安装器会整体替换目标并列出 `+ / ~ / -` 变更。
+- **安全**：目标已存在且没有归属标记（不是本脚本安装的）时，默认拒绝覆盖并退出 1，不会静默覆盖无关的同名 skill；确认无误后加 `-Force`。
+- **目录联接**：`-Link` 在目标位置创建指向仓库 `skills\buct-smartclass` 的目录联接，不写指针/归属文件；之后可随时切回复制模式（默认参数）或再次切换为联接。
+- **反馈**：安装器会打印目标路径、当前模式以及新增/修改/删除的文件清单。
+
+安装后的验证：
+
+```powershell
+Get-ChildItem "$env:USERPROFILE\.agents\skills\buct-smartclass" -Recurse | Select-Object FullName
+Get-Content "$env:USERPROFILE\.agents\skills\buct-smartclass\project-root.txt"
+```
+
+**发现时机**：DSH 会从 `~/.agents/skills/<name>/SKILL.md` 发现用户技能；安装后新开一个会话（或重载技能目录）即可在可用技能列表里看到 `buct-smartclass`。其它 Agent 宿主可把 `SKILL.md` 作为普通说明文件读取，或按其自身的 skill 目录约定安装（用 `-TargetRoot` 指过去）。
+
+**不安装也可以使用**：在仓库内工作时，直接让 Agent 阅读 `skills/buct-smartclass/SKILL.md` 即可；仓库内布局下脚本会自动定位仓库根。
+
+**移动仓库之后**：复制安装的 `project-root.txt` 会过期，重跑一次安装器刷新即可；也可以临时设置环境变量 `BUCT_SMARTCLASS_HOME=<新仓库根>`。`-Link` 安装的联接指向旧路径时同样重跑安装器。
+
+**卸载**：删除 `%USERPROFILE%\.agents\skills\buct-smartclass` 即可（联接模式只删链接本身，不要删到仓库源目录；PowerShell 中可用 `cmd /c rmdir "<路径>"` 删除联接）。卸载不影响仓库文件和已下载的录播。
+
+## 示例提示词
+
+安装后可以直接用自然语言让 Agent 使用这个 skill，例如：
+
+- “用 buct-smartclass 帮我看看《概率论》最近有哪些录播，列出最近 5 条，先别下载。”
+- “把这学期《线性代数》最新的一节课下载下来，默认主画面就行，放到 `D:\BUCT`。”
+- “把《高级财务管理》那节 3 分 21 秒的录播用课件录屏（VGA）下载下来。”
+- “把这节公开课的所有机位都下载下来（`all`），并告诉我每个文件多大、在哪。”
+- “我上次下载中断了，帮我把那节《概率论》续传完，并核对文件大小和时长。”
+- “帮我查一下为什么 `sc.cmd download 1` 报‘找不到 ffmpeg’，修好后继续把那节课下完。”
+- “用 buct-smartclass 看看我现在登录的是谁；如果没登录就发二维码给我扫。”
+
+提示词里最好包含**课程名/教师/时间**等能唯一确定录播的线索；如果 Agent 不知道该仓库在哪，可在提示词里写明仓库根目录（如 `D:\code\buct-smartclass`）。当同名录播有多个时，Agent 会列出候选让你选序号。
+
+## Agent 如何使用（端到端）
+
+Agent 加载 `buct-smartclass` skill 后，会按 `SKILL.md` 的顺序自动执行，**只在需要人类扫码登录时暂停一次**，其余步骤（检索、解析、下载、校验、汇报）连续完成：
+
+1. **定位仓库根目录**：仓库内使用 = skill 目录上两级；安装副本则读取 `project-root.txt`；或使用环境变量 `BUCT_SMARTCLASS_HOME`。skill 自带脚本会自动按此顺序查找。
+2. **确认登录**：运行 `.\sc.cmd whoami`。成功则直接继续；若提示“尚未登录/会话无效或已过期”，进入扫码步骤。
+3. **扫码登录（唯一的人工步骤）**：Agent 启动 `login`（前台 `--timeout 600`，或用 `scripts/start-login.ps1 -TimeoutSec 600` 后台启动），把 `.smartclass/login_qr.png` 的路径或图片交给你，由你用手机端扫码并在手机上确认。二维码约每 80 秒自动刷新；Agent 轮询日志直到“登录成功”，再运行 `whoami` 复核后继续。**Agent 不会向你索要账号、密码、短信验证码、Cookie 或 `session.json` 内容。**
+4. **找课程**：`courses --search "<关键词>" --limit 20`。结果带 `[序号]`、时间、时长、标题、教师、NewID；同名的多节会请你确认序号。
+5. **解析并选轨**：`inspect <序号>` 或 `inspect <NewID>`。Agent 会汇报分段数、各轨道大小与预计总大小，你需要时可选：
+   - 默认 `auto`（主画面 `Video1`，多段自动合并）；
+   - `VGA`（课件录屏优先，没有 VGA 的段回退 `Video1`）；
+   - `all`（全部机位/录屏，不合并；体积最大，需确认磁盘空间）。
+6. **下载**：`download <序号> [--track ...] [--out <目录>]`。下载可能持续数分钟到数十分钟；Agent 用长时或后台方式运行，结束时以退出码 0 与 `[产物] <绝对路径>` 为准。网络中断时保留 `.part`，重跑同一命令即可续传。
+7. **校验**：Agent 运行 `scripts/verify-download.ps1 -Path "<产物或录播目录>"` 只读核对：最终 MP4、大小、ffprobe 时长、`video.json` 以及是否有 `.part`/`.merging` 残留；文件不完整时退出码为 2。
+8. **汇报**：给出标题、轨道、产物绝对路径、大小（字节数与可读单位）、时长，以及续传/重编码/回退轨道等备注；失败时给出失败步骤、原始错误摘要和可重试命令。
+
+一次典型的命令序列（在仓库根目录执行）：
+
+```powershell
+.\sc.cmd whoami
+# 只有未登录时才需要：
+pwsh -File .\skills\buct-smartclass\scripts\start-login.ps1 -TimeoutSec 600
+# ↑ 把输出里 qr= 指向的 PNG 交给用户扫码；轮询 .smartclass\agent-login.log 直到 "登录成功"，然后：
+.\sc.cmd whoami
+
+.\sc.cmd courses --search "概率论" --limit 20
+.\sc.cmd inspect 1
+.\sc.cmd download 1 --out D:\BUCT --dry-run     # 可选：先看计划与体积
+.\sc.cmd download 1 --out D:\BUCT
+pwsh -File .\skills\buct-smartclass\scripts\verify-download.ps1 -Path "D:\BUCT\<录播目录或产物MP4>"
+```
+
+关键约定（详见 `SKILL.md` 与 `references/cli-reference.md`）：
+
+- **会话与隐私**：`.smartclass/session.json` 是登录凭据，Agent 不打印、不复制、不提交、不手工编辑；只有你明确要求退出/清理时才删除。`.smartclass/`、`downloads/`、`artifacts/` 已在 `.gitignore` 中。
+- **断点续传**：下载中的文件是 `*.part`，重跑同一条命令会用 HTTP `Range` 续传；不要删改 `.part` 或手工拼接分段。已经完成的段文件不会跳过，只有 `.part` 才会续传。
+- **支持的轨道**：`auto`/`Video1`、`VGA`、`Video2`、`Video3`、`all` 或逗号优先级列表；`all` 与 `--no-merge` 不会合并。
+- **不支持的情况**：播放密码/答题类录播、纯云端点播（无本地分段）、只提供 `DownFileUrl` 单文件的资源。CLI 会明确报错，Agent 会如实汇报，不会伪造产物。
+- **常见故障**：会话过期 → 重新 `login` 后重试；缺 `ffmpeg`/合并失败 → 安装 ffmpeg 或加 `--reencode` 重跑（分段保留在 `parts\`）；时长校验偏差超过 `max(10 秒, 3%)` → 以退出码 2 失败，不当作成功。
+
+## 助手脚本说明
+
+两个脚本都只调用仓库 CLI / `ffprobe`，不实现下载逻辑；它们按以下顺序定位仓库根：`-ProjectRoot` → 环境变量 `BUCT_SMARTCLASS_HOME` → skill 目录内 `project-root.txt` → skill 目录上两级（仓库内布局）→ 联接目标 → 当前目录逐级向上。没有内置任何作者本机绝对路径。
+
+```powershell
+# 后台登录：立即返回 pid、日志路径与二维码路径；随后轮询日志或运行 whoami
+pwsh -File .\skills\buct-smartclass\scripts\start-login.ps1 -TimeoutSec 600
+pwsh -File .\skills\buct-smartclass\scripts\start-login.ps1 -Force      # 强制换号/重新扫码
+
+# 只读校验：可传最终 MP4、录播目录，或包含多个录播目录的输出根
+pwsh -File .\skills\buct-smartclass\scripts\verify-download.ps1 -Path "D:\BUCT\<录播目录>"
+# 退出码：0 完整；2 缺产物或有 .part/.merging 残留；1 路径不存在
+```
+
+## 安全与清理
+
+- 不要提交 `.smartclass/`、`downloads/`、`artifacts/`（仓库 `.gitignore` 已忽略）。
+- `session.json` 等同于网页登录态：不分享、不粘贴到聊天或日志。二维码过期即无效。
+- 清理：删除仓库下的 `.smartclass` 会退出本地登录并清掉缓存；删除 `downloads` 会移除已下载文件；两者互不影响。`artifacts/` 里是实测/测试产物，可随时删除。
+- 安装器只写目标技能目录（默认用户目录下的 `.agents\skills\buct-smartclass`），不改系统设置、不安装 Python 包、不联网。
+
+## 配套 Electron 桌面客户端
+
+仓库同时提供一个面向普通用户的 Electron 桌面客户端，入口：
+
+- 直接运行打包成品：`release\BUCT-SmartClass-0.3.0-portable.exe`（单文件便携版，内置 Electron、ffmpeg 与 ffprobe）。
+- 或运行仓库根目录的 `sc-gui.cmd`，它会优先启动成品，不存在时回退到 `desktop\node_modules\electron\dist\electron.exe` 开发模式。
+- 重新构建：`cd desktop; npm install; npm run dist`（本机 npm 若禁止安装脚本，需要先运行 `node node_modules\electron\install.js` 下载 Electron 二进制）。
+
+桌面客户端与 CLI 的关系：
+
+- **共享同一套站点协议与下载规则**，但桌面端用 Node.js 独立实现（`desktop/src/core.js`、`desktop/src/download-manager.js`），不要求终端用户安装 Python；CLI 仍由 `smartclass.py` 提供。
+- 桌面端首次打开进入扫码页，也可点击“导入会话”选择本 CLI 登录后的 `.smartclass/session.json`。桌面端自己的会话用 Electron `safeStorage` 加密后写入其 `userData/data/session.bin`，与 CLI 会话相互独立；两边过期后都只需重新扫码。
+- 桌面端支持课程搜索、**我的收藏**、录播详情滑出面板、三档下载内容选择、下载队列、暂停/继续、完成记录、播放与打开文件夹。下载任务和收藏保存在 Electron `userData/data/` 下的 `downloads.json` 与 `favorites.json`，不会进入 Git。
+- Agent 自动执行时仍推荐使用本 Skill 的 CLI 流程（输出可解析、状态在 `.smartclass/`）；只有用户明确希望使用图形界面时才启动 `sc-gui.cmd`，桌面端故障与 CLI 排障互不影响。
