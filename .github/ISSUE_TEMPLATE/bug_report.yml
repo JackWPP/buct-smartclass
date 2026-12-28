@@ -1,0 +1,78 @@
+name: Bug 报告
+description: 桌面端、CLI 或 Agent Skill 的异常行为
+title: "[Bug]: "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **请不要提交 Cookie、`session.json`、未过期二维码、真实姓名/学号或含个人信息的截图。**
+        安全问题请按 [SECURITY.md](https://github.com/JackWPP/buct-smartclass/blob/main/SECURITY.md) 私下报告。
+  - type: dropdown
+    id: component
+    attributes:
+      label: 涉及组件
+      multiple: true
+      options:
+        - Electron 桌面端（便携版）
+        - Electron 桌面端（源码运行）
+        - Python CLI
+        - Agent Skill
+        - 文档 / 发布包
+        - 不确定
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 版本
+      description: 例如 v0.3.0；CLI 请写 `sc.cmd --help` 显示的版本或提交
+      placeholder: v0.3.0
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: 环境
+      placeholder: Windows 11 24H2 · Node 24 · Python 3.12（按实际填写）
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 请按顺序写出如何触发问题
+      placeholder: |
+        1. 启动程序并扫码登录
+        2. 搜索……
+        3. 点击……
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 预期结果
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际结果与错误信息
+      description: 请删除其中的 Cookie、姓名、学号、账号 ID、私有链接与二维码
+    validations:
+      required: true
+  - type: textarea
+    id: extra
+    attributes:
+      label: 补充信息
+      description: 截图（已脱敏）、日志片段、是否可稳定复现、此前是否正常
+    validations:
+      required: false
+  - type: checkboxes
+    id: redacted
+    attributes:
+      label: 隐私确认
+      options:
+        - label: 我已确认本 Issue 不包含 Cookie、session.json、二维码、真实姓名/学号、账号 ID 或其他敏感信息
+          required: true

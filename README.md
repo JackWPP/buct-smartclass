@@ -1,260 +1,250 @@
-# BUCT 智慧课堂 · Classroom Recast
+<div align="center">
+  <img src="docs/assets/icon.png" width="88" alt="Classroom Recast icon">
+  <h1>BUCT 智慧课堂 · Classroom Recast</h1>
+  <p><strong>把课堂录播，变成真正属于你的离线学习资料。</strong></p>
+  <p>面向 BUCT 智慧课堂的桌面客户端、Python CLI 与 Agent Skill。<br/>扫码登录 · 课程收藏 · 原始画质 · 断点续传 · 暂停继续 · 多段合并</p>
+  <p>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.0-orange.svg" alt="License: MITNC-1.0"></a>
+    <a href="https://github.com/JackWPP/buct-smartclass/releases/latest"><img src="https://img.shields.io/badge/Release-v0.3.0-4f7cff.svg" alt="Release v0.3.0"></a>
+    <a href="#-快速开始"><img src="https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011-0ea5e9.svg" alt="Windows 10/11"></a>
+    <a href="desktop/"><img src="https://img.shields.io/badge/Desktop-Electron%2045-478cbf.svg" alt="Electron 45"></a>
+    <a href="smartclass.py"><img src="https://img.shields.io/badge/CLI-Python%203.10%2B-3776ab.svg" alt="Python 3.10+"></a>
+  </p>
+  <p>
+    <a href="https://github.com/JackWPP/buct-smartclass/releases/latest"><strong>⬇️ 下载 Windows 便携版</strong></a> ·
+    <a href="docs/user-guide.md">📖 用户指南</a> ·
+    <a href="docs/README.md">🗂 文档中心</a> ·
+    <a href="docs/agent-skill.md">🧩 Agent Skill</a>
+  </p>
+</div>
 
-[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-orange.svg)](LICENSE)
-[![Release](https://img.shields.io/badge/release-v0.3.0-blue.svg)](https://github.com/JackWPP/buct-smartclass/releases/latest)
+![Classroom Recast 主界面](docs/assets/screenshot-courses.webp)
 
-面向北京化工大学智慧课堂（`buct.smartclass.cn`）的本地工具集：**Electron 桌面客户端 + Python CLI + 可安装 Agent Skill**。登录态只保存在本机，不保存账号密码；支持课程搜索、收藏、原始画质下载、断点续传、暂停/继续与多段合并。
-
-> 本项目为独立的第三方开源工具，与北京化工大学、BUCT 智慧课堂平台及其运营方无隶属或官方背书关系。请仅用于自己有权访问的课程与个人学习用途。
-
-## 三种使用方式
-
-| 入口 | 面向 | 入口 |
-|---|---|---|
-| **Electron 桌面客户端**（推荐普通用户） | 扫码登录、搜索课程、收藏、选画面、下载管理、播放/打开文件夹 | [Releases 下载便携版](https://github.com/JackWPP/buct-smartclass/releases/latest) 或源码中 `sc-gui.cmd` |
-| **Python CLI**（推荐自动化/Agent） | 无需 Node；命令行登录、列表、解析、断点续传、合并、校验 | `sc.cmd` / `python smartclass.py` |
-| **Agent Skill** | Agent 读取后按标准流程全自动跑完，仅在扫码环节请求用户协助 | `skills/buct-smartclass/SKILL.md` |
-
-桌面端使用独立的 Node.js 内核（`desktop/src/`），普通用户无需安装 Python；便携版内置 Electron、ffmpeg、ffprobe。CLI 使用 `smartclass.py`，会话与桌面端分开保存；桌面端“导入会话”可直接读取 CLI 登录后的 `.smartclass/session.json`。
+<div align="center"><sub>界面使用合成演示数据展示，不含真实账号、姓名、学号或课堂内容。</sub></div>
 
 ---
 
-## 一、Electron 桌面客户端
+## ✨ 这是什么？
 
-### 下载 / 运行
+**Classroom Recast** 是一个针对 BUCT 智慧课堂录播优化的本地学习归档工具。它解决四件事：
+
+- **不折腾登录**：手机扫码一次，会话保存在本机，不保存账号密码。
+- **把课找出来**：按课程名、教师、教室即时搜索，收藏值得二刷的录播。
+- **按需选画面**：主画面看老师板书；课件录屏看 PPT；也可以保留全部机位。
+- **下载可控可靠**：队列、速度、进度、暂停、断点续传、失败重试、自动合并和时长校验。
+
+它不是“抓取一个视频链接”的脚本，而是一套完整的小产品：**Electron 现代桌面 UI + 零依赖 Python CLI + 可被 AI Agent 直接执行的 Skill**。
+
+> 独立第三方项目，与北京化工大学、BUCT 智慧课堂平台及其运营方无隶属或官方背书关系。请仅用于你有权访问的课程与个人学习。
+
+## 🧭 一套项目，三种入口
+
+| 你是…… | 推荐入口 | 你能得到 |
+|---|---|---|
+| **普通同学 / 不想碰命令行** | **Electron 桌面端** · [下载便携版](https://github.com/JackWPP/buct-smartclass/releases/latest) | 图形化扫码登录、搜索、收藏、详情选轨、下载队列、暂停续传、播放与打开文件夹 |
+| **开发者 / 自动化脚本** | **Python CLI** · `sc.cmd` / `smartclass.py` · [CLI 手册](docs/cli.md) | 无需 Node；终端完成登录、列表、解析、续传、合并与校验 |
+| **AI Agent 使用者** | **Agent Skill** · `skills/buct-smartclass/` · [Skill 说明](docs/agent-skill.md) | Agent 按标准工作流自动跑完，仅在扫码时请你确认一次 |
+
+桌面端与 CLI 各自独立实现（Node / Python），都围绕同一套站点协议与下载规则；便携版内置 Electron、FFmpeg、FFprobe，**普通用户无需安装任何运行环境**。
+
+## 🖥️ 界面预览
+
+| 录播详情 · 三档内容选择 | 下载管理 · 队列、暂停与续传 |
+| :---: | :---: |
+| ![录播详情](docs/assets/screenshot-detail.webp) | ![下载管理](docs/assets/screenshot-downloads.webp) |
+| **我的收藏** · 常看课程随时在手边 | **安全登录** · 手机扫码，本机加密保存 |
+| ![我的收藏](docs/assets/screenshot-favorites.webp) | ![扫码登录](docs/assets/screenshot-login.webp) |
+
+## 🚀 核心亮点
+
+### 🎨 为日常使用设计的桌面端
+
+- **课程库**：封面、教师、开课时间、时长、教室、播放量；首屏 24 条，支持“加载更多”、即时搜索与排序。
+- **录播详情滑出面板**：实时解析分段，展示三档下载内容的文件数与真实大小；在当前页面完成选轨与入队。
+- **我的收藏**：星标一键收藏，独立页面筛选；本地持久化，重启保留。
+- **下载管理**：串行队列；实时百分比、已下载/总大小、速度、剩余时间、当前文件序号；已完成任务可播放/打开文件夹/移除记录。
+- **现代 UI 细节**：深色侧栏、柔和渐变、响应式网格、空状态/骨架屏/Toast 提示、键盘 `Ctrl+F` 搜索与 `Esc` 关闭详情。
+
+### 📥 把下载做扎实
+
+| 能力 | 实现 |
+|---|---|
+| **暂停 / 继续** | `AbortController` 语义的 HTTP 请求取消 + `.part` 保留；继续时发送 `Range: bytes=<offset>-` |
+| **失败重试** | 单文件最多 4 次，指数退避（1s / 2s / 4s）；403 自动提示重新获取链接 |
+| **重启恢复** | `downloads.json` 持久化；应用重启后遗留的进行中任务恢复为“已暂停”，可续传 |
+| **多段合并** | 随包 FFmpeg `-f concat -c copy -movflags +faststart`，完成后 FFprobe 对比总时长，偏差 > max(10s, 3%) 时提示并保留分段 |
+| **全部机位** | `all` 模式把每个轨道原片保存到 `parts/`，不自动合并，避免误删素材 |
+| **不误删文件** | “移除记录”只删除任务条目，**不删除**任何 MP4/`.part`/分段文件 |
+
+### 🔐 隐私与安全
+
+- **不保存账号密码**；登录仅通过手机扫码或显式导入 CLI 会话。
+- 桌面端会话由 Electron `safeStorage`（Windows DPAPI）加密保存到本机 `session.bin`；渲染进程拿不到 Cookie。
+- 渲染进程启用 `contextIsolation`、禁用 `nodeIntegration`，并设置严格 CSP；网络请求只发生在主进程/Node 内核。
+- CLI 仅在仓库 `.smartclass/` 保存会话；`.smartclass/`、`downloads/`、`artifacts/`、`node_modules/`、`release/` 均被 Git 忽略。
+- 公开仓库/Release 不包含真实姓名、学号、账号 ID、Cookie、二维码、课堂截图或任何用户数据。
+
+### 📦 开箱即用的交付
+
+- **Windows 便携版**：单文件约 197 MB，内置 Electron + FFmpeg + FFprobe；首次启动自动解压（约 10–20 秒）。
+- **Agent Skill**：标准 `SKILL.md` + CLI 参考 + 后台扫码/只读校验脚本 + 幂等安装器；安装到 `~/.agents/skills/buct-smartclass` 即可被发现。
+- **许可证透明**：原创代码/文档采用 MITNC-1.0；第三方组件许可文本随仓库与 Release 分发。
+
+## ⚡ 快速开始
+
+### 方式 A：直接下载桌面端（推荐）
+
+1. 打开 **[Releases · v0.3.0](https://github.com/JackWPP/buct-smartclass/releases/tag/v0.3.0)**，下载 `BUCT-SmartClass-0.3.0-portable.exe`。
+2. 可选：核对同页 `.sha256` 校验文件。
+3. 双击运行，用手机智慧课堂扫码并确认；随后搜索课程 → 点击卡片 → 选下载内容 → 加入下载队列。
+
+> 当前为未签名构建，Windows 可能提示“未知发布者”；确认来自本仓库 Release 后选择“仍要运行”。<br>
+> 详细操作见 **[桌面端用户指南](docs/user-guide.md)**。
+
+### 方式 B：从源码运行 / 构建
 
 ```powershell
 git clone https://github.com/JackWPP/buct-smartclass.git
 cd buct-smartclass
 
-# 方式 A：从 GitHub Releases 下载并运行 BUCT-SmartClass-0.3.0-portable.exe（推荐）
-# 方式 B：使用仓库根的启动封装（优先便携版，否则回退桌面端开发版）
-.\sc-gui.cmd
-```
-
-- Releases 提供的 `BUCT-SmartClass-0.3.0-portable.exe` 是单文件便携版，约 197 MB，内置 Electron、FFmpeg、FFprobe；首次启动解压约 10–20 秒。
-- `release/` 是构建产物，不提交到 Git。
-- 当终端继承了 `ELECTRON_RUN_AS_NODE=1`（某些 Electron-based IDE/终端会这样）时，Electron 会以纯 Node 模式启动；`sc-gui.cmd` 已自动清除该变量。直接运行开发命令时可先 `$env:ELECTRON_RUN_AS_NODE=$null`。
-
-### 页面与功能
-
-- **安全登录**
-  - 首次启动自动生成二维码并持续轮询；等待确认时不会误换码，二维码过期自动刷新。
-  - 支持“导入会话”，直接读取 CLI 的 `.smartclass/session.json`（只需选文件）。
-  - 桌面端会话用 Electron `safeStorage`（Windows DPAPI）加密保存为 `userData/data/session.bin`；不保存账号和密码。
-- **课程库**
-  - 登录后读取本人录播（`GetMyVideoList`）；支持标题/教师/教室即时搜索，“最新发布 / 最多播放”排序，“加载更多”分批展示。
-  - 卡片展示真实封面、教师、时间、时长、地点、播放量；封面加载失败自动回退渐变占位。
-- **我的收藏**
-  - 卡片右上角星标一键收藏/取消；收藏快照持久化到 `userData/data/favorites.json`，重启不丢。
-  - 独立收藏页面可搜索、排序并直接打开详情下载。
-- **录播详情滑出面板**
-  - 实时解析 `Index.json` 与每段大小，给出三档内容：
-    - **主画面**（`Video1`，推荐）：前向摄像机，看到老师与完整课堂；
-    - **课件录屏优先**（`VGA`）：看 PPT/文档，无录屏分段自动回退主画面；
-    - **全部机位**（`all`）：保存所有机位/录屏源文件，体积最大。
-- **下载管理**
-  - 任务持久化到 `userData/data/downloads.json`，串行队列（一个完成自动下一个）。
-  - 显示百分比、已下载/总大小、速度、剩余时间、当前文件序号。
-  - **暂停 / 继续**：HTTP `Range` 断点续传，保留 `.part`。**移除记录不删除已下载文件**。
-  - 多分段自动调用随包 FFmpeg 无损合并 + faststart，FFprobe 校验时长；偏差过大保留分段并提示。全部机位模式保存到 `parts/` 不合并。
-  - 已完成任务支持“播放”“打开文件夹”；意外退出后的进行中任务会恢复为“已暂停”，可点击继续。
-- **运行数据与隐私**
-  - 桌面端数据位于 Electron `userData/data`（Windows 通常为 `%APPDATA%\BUCT Smart Class\data` 或对应应用数据目录）：`session.bin`、`favorites.json`、`downloads.json`、`settings.json`。
-  - 默认下载目录：`%USERPROFILE%\Downloads\BUCT智慧课堂录播`，可在界面中更改。
-  - 渲染进程启用 `contextIsolation`、禁用 `nodeIntegration`，仅通过 preload 暴露有限 IPC；仅对 `*.smartclass.cn` 放行站点私有证书。
-
-### 从源码运行与打包
-
-```powershell
+# 有 Release 成品时：.\sc-gui.cmd 会优先启动便携版
+# 仅源码开发：
 cd desktop
-
 npm install
-# 若 npm 策略阻止安装脚本，导致 electron.exe 缺失，可先执行：
-node node_modules\electron\install.js
+node node_modules\electron\install.js   # 仅当 npm 未下载 electron.exe 时需要
+$env:ELECTRON_RUN_AS_NODE = $null
+npm start
 
-npm test                 # Node 内核单测
-npm start                # Electron 开发模式
-npm run pack             # release\win-unpacked\
-npm run dist             # release\BUCT-SmartClass-0.3.0-portable.exe
+# 或构建单文件便携版
+npm run dist     # -> ..\release\BUCT-SmartClass-0.3.0-portable.exe
 ```
 
-- 便携版使用 `electron-builder` 的 `portable` 目标；`ffmpeg-static`、`ffprobe-static` 通过 `asarUnpack` 随应用分发。
-- 开发/自动化测试支持 `--data-dir <目录> --import-session <CLI会话JSON> --remote-debugging-port=9223`。
-- 当前构建未做代码签名（`signExecutable: false`），Windows 可能显示未知发布者提示；可配置证书后重新打包。
+环境与打包细节见 **[开发与发布指南](docs/development.md)**。
 
----
-
-## 二、Python CLI
-
-### 快速开始
+### 方式 C：Python CLI
 
 ```powershell
 .\sc.cmd whoami
-.\sc.cmd login                    # 生成 .smartclass/login_qr.png 并轮询，扫码确认
+.\sc.cmd login                      # 扫码登录，保存会话
 .\sc.cmd courses --search "概率论"
-.\sc.cmd inspect 1
-.\sc.cmd download 1               # 默认主画面 Video1；多段自动合并
-```
-
-等价写法：`python smartclass.py <参数>`。`sc.cmd` 优先使用本机 DSH 自带 Python，找不到则回退 PATH 中的 `python`；核心只依赖标准库，二维码所需 `qrcode` 已放在 `vendor/qrcode/`（BSD 许可）。
-
-### 登录
-
-```powershell
-.\sc.cmd login --force                         # 强制重新扫码
-.\sc.cmd login --timeout 600 --refresh 70      # 最长等待 10 分钟，约 70 秒刷新二维码
-.\sc.cmd login --qr-file D:\qr.png             # 指定二维码输出位置
-.\sc.cmd login --cookie "PowerCreatorCMSAuthenticationID=..."   # 导入已有 Cookie
-.\sc.cmd whoami --json
-```
-
-- 会话保存在 `.smartclass/session.json`（敏感，Git 忽略），服务端会话约 1 小时过期，之后重新 `login`。
-- CLI 与桌面端各自保存会话；桌面端可直接导入 `.smartclass/session.json`。
-
-### 课程与下载
-
-```powershell
-.\sc.cmd courses                               # 本人全部可见录播
-.\sc.cmd courses --search "线性代数" --limit 20
-.\sc.cmd courses --sort VideoViewTimes
-.\sc.cmd courses --public                      # 公开课，无需登录
-.\sc.cmd inspect 1 --track all --json
+.\sc.cmd inspect 1                  # 查看分段、轨道与真实大小
+.\sc.cmd download 1                 # 默认主画面；多段自动合并
 .\sc.cmd download 1 --track VGA --out D:\BUCT
-.\sc.cmd download 1 --track all --out D:\BUCT
-.\sc.cmd download 1 --dry-run
-.\sc.cmd download 1 --no-merge
-.\sc.cmd download 1 --keep-parts
-.\sc.cmd download 1 --reencode
 ```
 
-- `courses` 的序号来自最近一次列表缓存 `.smartclass/courses.json`；`inspect`/`download` 也接受 32 位 `NewID` 或播放页 URL。
-- 每次命令重新换取时效签名 URL，无需手工复制 `authKey`。
-- 输出目录：`downloads/<标题>__<NewID前8位>/`（或 `--out`）。单段生成 `<标题>.mp4`；多段生成 `parts/segNN_<Track>.mp4` 并合并成 `<标题>__<轨道序列>.mp4`，成功后默认清理分段；`--keep-parts` 保留。
-- 中断后 `.part` 保留，重跑同一命令用 Range 续传；CLI 只续传 `.part`，已经完成的段文件会重新下载覆盖。
-- `auto` 默认选择 `Video1 → Video2 → Video3 → VGA` 第一个可用轨道；`VGA` 优先课件录屏，没有时回退主画面；`all` 不合并。
-- 带播放密码/答题的录播、纯云端点播（无 `VideoSegmentInfo`）、仅 `DownFileUrl` 的资源暂未适配，会明确报错。
-- 合并需要 PATH 中的 `ffmpeg`/`ffprobe`；单段下载与列表解析不需要。没有 ffprobe 时会提示未校验时长。
+- 依赖：Python 3.10+；完整选项/退出码见 **[CLI 使用手册](docs/cli.md)** 与 **[参数速查](skills/buct-smartclass/references/cli-reference.md)**。
+- 需要 PATH 中安装 `ffmpeg`/`ffprobe` 才能合并多段（单段下载与解析不需要）。
+- 会话过期后重新 `.\sc.cmd login`；中断重跑同一命令自动续传 `.part`。
 
-### 接口要点（维护参考）
-
-| 用途 | 请求 |
-|---|---|
-| 扫码 GUID | `GET /Scan/ScanLogin/CreateGuid` → `Value.guid`，TTL 90 秒 |
-| 扫码状态 | `GET /Scan/ScanLogin/GetStatus?guid=...` → `WaitingScan/WaitingConfirm/Success/Expired` |
-| 当前账号 | `GET /Webapi/V1/User/GetCurrentUser` |
-| 本人录播 | `GET /Webapi/V1/Video/GetMyVideoList?PageSize=50&PageNumber=N&Sort=StartTime&Order=1&csrkToken=...` |
-| 录播详情 | `GET /Video/GetVideoInfoDtoByID?NewId=...&isGetLink=true&isloadstudent=true&csrkToken=...` |
-| 分段清单 | `VideoSegmentInfo[i].IndexJsonFileUri`（内容为 `var Info={...}`） |
-| 原始 MP4 | 目录前缀 + `/Video1.mp4?timestamp=...&authKey=...`（索引查询串对同目录轨道有效） |
-
-普通接口的 `csrkToken` 由当前毫秒时间戳 13 位数字逐位映射到 `csrkKey` 得到；当前实例 key 可通过 `--csrf-key` 覆盖。点播服务器证书链可能不完整，工具与桌面端仅对 `smartclass.cn` 子域放行。
-
----
-
-## 三、Agent Skill
-
-位置：`skills/buct-smartclass/`，符合 Agent Skills 约定（带 `name`/`description` frontmatter 的 `SKILL.md` + 参考资料 + 小型 PowerShell 助手脚本）。
-
-### 安装 / 更新
+### 方式 D：Agent Skill
 
 ```powershell
-pwsh -File .\scripts\install-skill.ps1 -WhatIf    # 预览
-pwsh -File .\scripts\install-skill.ps1            # 复制安装到 ~/.agents/skills
-pwsh -File .\scripts\install-skill.ps1 -Link      # 或目录联接，改仓库立即生效
+# 安装到 %USERPROFILE%\.agents\skills\buct-smartclass
+pwsh -File .\scripts\install-skill.ps1
+
+# 开发时可用目录联接：修改仓库立即生效
+pwsh -File .\scripts\install-skill.ps1 -Link
 ```
 
-安装器幂等、支持修复漂移、`-TargetRoot` 自定义目录、`-Force` 覆盖冲突；拒绝静默覆盖无关同名 Skill。详细说明见 [docs/agent-skill.md](docs/agent-skill.md)。
+然后把自然语言任务交给已加载 `buct-smartclass` 的 Agent，例如：
 
-### Agent 端到端流程
+> “用 buct-smartclass 帮我找到《线性代数》最新一节课，按课件录屏优先下载到 D:\BUCT，完成后核对文件大小和时长。”
 
-1. `whoami` 检查会话；过期则启动 `login`（或 `scripts/start-login.ps1` 后台启动）并把二维码交给用户扫码，**绝不索要密码/验证码/Cookie**。
-2. `courses --search ...` 找目标；同名多节时让用户选序号。
-3. `inspect` 解析分段、轨道、体积；按“主画面/VGA/全部机位”选择 `--track`。
-4. `download` 长时/后台执行；失败按错误表处理。
-5. `scripts/verify-download.ps1 -Path <产物或目录>` 只读校验大小、时长、残留 `.part/.merging`。
-6. 汇报产物绝对路径、大小、时长、轨道与备注；失败给原始错误摘要和可重试命令。
+Agent 会执行 `whoami → login（仅扫码时请用户确认）→ courses → inspect → download → verify`，并在最后报告产物绝对路径、大小、时长与轨道。详见 **[Agent Skill 使用说明](docs/agent-skill.md)**。
 
-示例提示词：
+## 🗂 下载前如何选？
 
-- “用 buct-smartclass 帮我看下这学期《概率论》最近的录播，先列出 5 条别下载。”
-- “把《线性代数》最新一节课按课件录屏优先下载到 `D:\BUCT`，下完核对时长。”
-- “上次下载中断了，帮我续传《高级财务管理》那节 3 分 21 秒的录播并校验。”
+| 选项 | 轨道策略 | 推荐场景 | 产物 |
+|---|---|---|---|
+| **主画面**（默认） | `Video1 → Video2 → Video3 → VGA` 取第一个可用 | 看老师、黑板、完整课堂 | 单段 `<标题>.mp4`；多段自动合并 `__Video1-...mp4` |
+| **课件录屏优先** | `VGA → Video1 → ...` | 看 PPT、文档、操作演示 | 无 VGA 的段自动回退主画面，合并名体现 `VGA-Video1` |
+| **全部机位** | 每段全部轨道 | 想同时保留教师、学生席、课件原片 | `parts/segNN_<Track>.mp4`，不合并，体积最大 |
 
-CLI 参考见 [skills/buct-smartclass/references/cli-reference.md](skills/buct-smartclass/references/cli-reference.md)。
+> 一条 48 分钟的课可能有 3 个 1080p 轨道（约 2 GB）；90 分钟跨节补课可能拆成 2 段，第二段可能只有 `Video1`。下载前 `inspect` 或详情面板会显示真实体积。
 
----
+## 🗄 数据放在哪里？
 
-## 项目结构
+| 端 | 数据 | 位置 | 说明 |
+|---|---|---|---|
+| 桌面端 | 加密会话 | Electron `userData/data/session.bin` | DPAPI 加密，勿分享 |
+| 桌面端 | 收藏 / 下载任务 / 设置 | `userData/data/favorites.json` · `downloads.json` · `settings.json` | 可备份/清理，不含 Cookie |
+| 桌面端 | 下载成片 | `%USERPROFILE%\Downloads\BUCT智慧课堂录播`（可更改） | 实际位置以界面显示为准 |
+| CLI | 会话/缓存 | `.smartclass/session.json` · `courses.json` | 敏感；Git 忽略 |
+| CLI | 下载成片 | `downloads/` 或 `--out` | 每任务有 `video.json` |
 
-```text
-buct-smartclass/
-├── smartclass.py                 # Python CLI：API/CSRF/扫码/解析/续传/合并
-├── sc.cmd                        # CLI 启动封装
-├── sc-gui.cmd                    # Electron 启动封装（优先便携版）
-├── skills/buct-smartclass/       # 可安装 Agent Skill
-├── scripts/install-skill.ps1     # Skill 安装/更新/修复器
-├── docs/agent-skill.md           # Skill 使用说明
-├── desktop/                      # Electron 客户端
-│   ├── main.js / preload.js      # 主进程（登录、IPC、窗口、安全）与受限桥
-│   ├── src/core.js               # Node API 客户端（CSRF、Cookie、录播解析）
-│   ├── src/store.js              # 原子 JSON 存储 + safeStorage 会话加密
-│   ├── src/download-manager.js   # 队列、Range 续传、暂停、ffmpeg 合并
-│   ├── renderer/                 # index.html / styles.css / app.js
-│   ├── assets/                   # 应用图标
-│   ├── tests/core.test.js        # Node 单测
-│   └── package.json              # electron-builder 配置
-├── tests/test_offline.py         # Python 单测
-├── vendor/qrcode/                # 二维码库（BSD）
-├── third_party/licenses/         # Electron / FFmpeg / npm qrcode 许可证文本
-├── LICENSE                       # MIT + NO CLAUDE License (MITNC-1.0)
-└── THIRD_PARTY_NOTICES.md        # 第三方组件许可说明
+更多存储路径、清理与安全边界见 **[架构文档](docs/architecture.md)**。
+
+## 🏗 架构一览
+
+```mermaid
+flowchart LR
+    U[用户] --> R["Electron Renderer<br/>HTML / CSS / JS"]
+    R -->|contextBridge IPC| M["Electron Main<br/>认证 / 设置 / 文件系统"]
+    M --> C["Node Core<br/>CSRF / API / 录播解析"]
+    M --> D["Download Manager<br/>队列 / Range 续传 / 合并"]
+    M --> S[("DPAPI safeStorage<br/>session.bin")]
+    M --> J[("favorites / downloads / settings")]
+    D --> F["FFmpeg / FFprobe<br/>随包二进制"]
+    C --> API["buct.smartclass.cn"]
+    D --> VOD["*.smartclass.cn 点播节点"]
+    A["Python CLI<br/>smartclass.py"] --> API
+    A --> VOD
+    K["Agent Skill<br/>SKILL.md + helpers"] --> A
 ```
 
-运行后会生成（均被 Git 忽略）：`.smartclass/`、`downloads/`、`artifacts/`、`desktop/node_modules/`、`release/`。
+- 渲染进程不直接访问 Node/网络；所有敏感操作都经过主进程校验的 IPC。
+- 桌面端与 CLI 不共享运行时，但遵守相同协议与选轨规则；详细模块、IPC 列表、下载状态机与安全边界见 **[技术架构](docs/architecture.md)**。
 
----
+## 📚 文档地图
 
-## 验证记录（v0.3.0 开发期间）
-
-| 项目 | 结果 |
+| 文档 | 内容 |
 |---|---|
-| Python 离线单测 | 8/8 通过（CSRF、文件名清理、Index JSON、轨道选择、二维码 PNG、NewID 解析等） |
-| Node 内核单测 | 7/7 通过（CSRF、Cookie、轨道回退、课表清洗等） |
-| 登录与列表 | CLI 扫码成功；桌面端导入同一会话成功；`GetMyVideoList` → 897 条 |
-| CLI 单段下载 | 3:21 测试录播、主画面 74.94 MB；ffprobe H.264 1080p + AAC；10 MB 截断后续传 SHA-256 与原文件一致 |
-| CLI 多段合并 | 90 分钟双分段合并约 1.30 GB，边界解码正常，219,302 个音视频包 PTS/DTS 全程单调 |
-| Node 下载内核 | 真实下载 74.94 MB；7.3% 暂停（保留 5.75 MB `.part`）→ 续传完成，SHA-256 完全一致 |
-| Node 合并内核 | 随包 `ffmpeg-static`/`ffprobe-static` 合成并合并两段测试片，时长 4.024 秒校验通过 |
-| Electron 界面（CDP 实测） | 二维码生成、课程库首屏 24 卡片/真实封面、收藏页、详情三档与体积、搜索命中、通过界面真实下载 50.71 MB VGA、36% 暂停 → 继续 → 100% 完成 |
-| 便携版启动 | 最终单文件便携版成功解包启动，版本 0.3.0、内置 FFmpeg 可用、二维码登录页正常显示 |
-| 便携版完整下载 | 会话约 1 小时过期后未重新取得扫码，最终便携包内“新登录 → 下载”未再重复实测；同一 Node 内核/界面已在开发态和会话有效时的同源打包版完成验证 |
+| **[文档中心](docs/README.md)** | 所有文档入口与阅读路线 |
+| **[桌面端用户指南](docs/user-guide.md)** | 安装、扫码、收藏、选轨、下载管理、数据位置、常见问题 |
+| **[CLI 使用手册](docs/cli.md)** | 命令、选轨、续传、退出码、示例与限制 |
+| **[CLI 参数速查](skills/buct-smartclass/references/cli-reference.md)** | 所有参数、JSON 字段、输出标记、接口表 |
+| **[Agent Skill 说明](docs/agent-skill.md)** | 安装、更新、修复、卸载与提示词示例 |
+| **[技术架构](docs/architecture.md)** | 主进程/预加载/渲染/内核/下载器/CLI/Skill 设计与安全边界 |
+| **[开发与发布指南](docs/development.md)** | 环境、测试、Electron 打包、截图规范、发布流程 |
+| **[常见问题与故障排查](docs/troubleshooting.md)** | 启动、二维码、会话过期、暂停续传、合并失败、清理方式 |
+| **[许可证说明](docs/license.md)** | MITNC-1.0 能做什么、不能做什么、第三方组件 |
+| **[更新日志](CHANGELOG.md)** | v0.3.0 功能与验证记录 |
 
-> 实测截图与日志保留在开发者本地 `artifacts/`（Git 忽略），不随仓库公开。
+## ✅ 已验证与已知限制
 
-### Windows 实机注意
+**已验证（v0.3.0 开发期间）**
 
-- `ELECTRON_RUN_AS_NODE=1` 会被 Electron 解释为“以 Node 模式运行”；`sc-gui.cmd` 已清除。普通双击便携版不受影响。
-- Electron 45 的 `safeStorage` 同步 API 会产生弃用警告（仅开发控制台可见），不影响 Windows DPAPI 加密读写。
-- 站点会话约 1 小时过期；桌面端发现过期会回到扫码页，下载任务保留为暂停/失败状态，重新登录后点击“继续”。
-- 便携版为未签名构建，Windows SmartScreen 可能提示未知发布者。
+- Python 离线单测 **8/8**、Node 内核单测 **7/7** 通过。
+- CLI 真实登录后读取 897 条录播；3:21 录播下载 74.94 MB，10 MB 截断后续传 SHA-256 与完整文件一致；90 分钟双段合并约 1.30 GB，边界可正常解码。
+- Electron 界面实测：收藏、搜索、详情解析、50.71 MB VGA 真实下载、36% 暂停 → 继续 → 100% 完成，任务记录持久化。
+- 最终便携版成功启动：版本 0.3.0、内置 FFmpeg 可用、二维码登录页正常显示。
 
-## 隐私、回滚与清理
+**已知限制**
 
-- `.smartclass/session.json` 与桌面端 `session.bin` 等同网页登录态，不分享、不提交；`.gitignore` 已忽略 `.smartclass/`、`downloads/`、`artifacts/`、`node_modules/`、`release/`。
-- CLI 清理：删除 `.smartclass/` 退出登录并清缓存；删除 `downloads/` 移除下载。
-- 桌面端清理：删除对应 `userData\data` 中会话/收藏/任务，或整个应用数据目录；不会删除已下载文件，除非你自己删除。
-- 移除 Skill：删除 `%USERPROFILE%\.agents\skills\buct-smartclass`；不会修改系统设置。
-- 桌面端“移除记录”仅移除任务条目，保留成片与 `.part`。
+- 站点会话约 **1 小时**过期；过期后桌面端自动回到扫码页，CLI 需重新 `login`。重新登录后桌面端失败任务可点“继续”。
+- 最终打包版在测试期间会话过期且未再次完成“全新扫码 → 完整下载”的复测；同一 Node 内核与界面已在开发态和有效会话的构建中验证。
+- 不支持：带播放密码/答题的录播、纯云端点播（无本地分段）、仅提供 `DownFileUrl` 的资源。
+- 仅适配 `buct.smartclass.cn` 当前接口；站点升级可能需要更新 CSRF 或解析逻辑。
+- 桌面端仅提供 Windows x64 未签名便携版；Windows SmartScreen 可能提示未知发布者。
 
-## 许可证
+遇到问题？先看 **[故障排查](docs/troubleshooting.md)** 或搜索 [Issues](https://github.com/JackWPP/buct-smartclass/issues)。发现安全漏洞请不要公开，按 **[SECURITY.md](SECURITY.md)** 私密报告。
 
-本项目原创源代码、文档与 Skill 采用 **[MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)**，SPDX：`LicenseRef-MITNC-1.0`。你可以自由使用、修改、分发与商用，但 **Anthropic PBC 及其关联方、为 Anthropic 行事的代理，以及 Claude/Claude Code 等自动化系统不获得任何许可**；再分发时须保留版权与许可声明及 Section 2（NO CLAUDE EXCLUSION），且不得向受限方转授权。
+## 📄 许可证
 
-第三方组件不因本项目许可证而改变其原许可：Electron（MIT）、Python qrcode（BSD-3-Clause）、npm qrcode（MIT）、FFmpeg/FFprobe（随包二进制为 GPL-3.0-or-later）等；完整说明与许可证文本见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 与 `third_party/licenses/`。旧版本若曾以其他许可标识发布，以本仓库根目录 `LICENSE` 为准。
+本项目原创源代码、文档与 Skill 采用 **MIT + NO CLAUDE License（MITNC-1.0）**，SPDX：`LicenseRef-MITNC-1.0`；完整条款见 **[LICENSE](LICENSE)**。
 
-## 贡献与问题反馈
+- ✅ 允许任何人/组织（受限方除外）免费使用、修改、分发与商业使用。
+- 🚫 **Anthropic PBC 及其关联方、为 Anthropic 行事的代理，以及 Claude / Claude Code 等自动化系统不获得任何许可**；不得将本项目用于其模型训练、评测、产品或内部研究。
+- 📌 再分发必须保留版权声明、许可声明与 Section 2（NO CLAUDE EXCLUSION），且不得向受限方转授权。
+- ℹ️ 该许可带有主体/用途排除，**不是普通 MIT，也不是 CC BY-NC 非商业许可；不属于 OSI 批准的开源许可证**，更准确地说是源码可得（source-available）。仓库公开可读不代表放弃许可证条件。
 
-- 欢迎提交 Issue / Pull Request：<https://github.com/JackWPP/buct-smartclass/issues>
-- 提交日志、Issue 前请移除姓名/学号、Cookie、`session.json`、二维码与含个人信息的截图。
-- 提交代码即表示你同意以本仓库的 MITNC-1.0 许可证发布你的贡献。
+第三方组件不因本项目许可证而改变其原许可：Electron（MIT）、Python qrcode（BSD-3-Clause）、npm qrcode（MIT）、FFmpeg/FFprobe 随包二进制（GPL-3.0-or-later）等。完整说明见 **[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)**、**[许可证说明](docs/license.md)** 与 `third_party/licenses/`。
+
+## 🤝 参与贡献
+
+- 欢迎提交 Bug、功能建议与 Pull Request：**[Issues](https://github.com/JackWPP/buct-smartclass/issues)** · **[贡献指南](CONTRIBUTING.md)** · **[PR 模板](.github/PULL_REQUEST_TEMPLATE.md)**。
+- 提交日志或截图前，请移除姓名/学号、账号 ID、Cookie、二维码、`session.json` 与真实课堂画面。
+- 提交代码即同意以本项目当前的 **MITNC-1.0** 许可证发布你的贡献。
+- 如果这个项目对你有帮助，欢迎点一个 ⭐ Star，让更多同学找到它。
+
+<div align="center"><sub>Built with Electron · Node.js · Python · FFmpeg — for better offline learning.</sub></div>

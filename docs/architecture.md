@@ -1,0 +1,211 @@
+# 技术架构
+
+[← 返回文档中心](README.md)
+
+本文说明 v0.3.0 的模块划分、请求链路、本地存储与安全边界，帮助维护者判断改动应落在哪一层。
+
+## 1. 总览
+
+项目提供两种独立实现但遵守同一站点协议的客户端，以及一个只负责编排的 Agent Skill：
+
+```mermaid
+flowchart LR
+    subgraph Desktop["Electron 桌面端 (Windows)"]
+        R["Renderer<br/>HTML/CSS/JS"] -->|"contextBridge IPC"| P["Preload<br/>有限 API"]
+        P --> M["Main Process<br/>认证 / 设置 / 文件系统"]
+        M --> C["Node Core<br/>API + CSRF + 录播解析"]
+        M --> D["Download Manager<br/>队列 / Range / 合并"]
+        M --> S[("DPAPI safeStorage<br/>session.bin")]
+        M --> J[("JSON 存储<br/>favorites/downloads/settings")]
+        D --> FF["FFmpeg / FFprobe<br/>随包二进制"]
+    end
+
+    subgraph CLI["Python CLI"]
+        A["smartclass.py<br/>argparse + 核心类"] --> K[(".smartclass/<br/>session/courses")]
+        A --> F["本地 downloads/<br/>分段与成片"]
+    end
+
+    subgraph Agent["Agent Skill"]
+        SK["SKILL.md + helpers"] -->|"调用 sc.cmd"| A
+    end
+
+    C -->|"HTTPS + Cookies"| API["buct.smartclass.cn<br/>Webapi / Scan / Video"]
+    D -->|"Range GET MP4"| VOD["*.smartclass.cn 点播节点"]
+    A --> API
+    A --> VOD
+    U["用户 / 手机扫码"] --> R
+    U --> A
+```
+
+设计取舍：
+
+- **桌面端优先体验**：使用 Node.js + Electron 实现，普通用户不需要安装 Python；下载管理、收藏与界面天然集成。
+- **CLI 保持零第三方 Python 依赖**：方便自动化与受限环境；扫码库 `qrcode` 已 vendored 到 `vendor/qrcode/`。
+- **两个客户端不共享运行时代码**：桌面端用 Node 独立实现，二者通过明确的协议契约保持一致；共享的只有文档中的规则与测试用例思路。这样桌面端无需打包 Python，CLI 也不强制安装 Node。
+
+## 2. Electron 主进程（`desktop/main.js`）
+
+职责：
+
+1. **应用生命周期**：单实例锁、创建 `BrowserWindow`、窗口最小化恢复、关闭时结束下载线程。
+2. **本地存储**：
+   - `CredentialStore`（`desktop/src/store.js`）用 `safeStorage.encryptString` 加密 Cookie 与用户信息，写入 `userData/data/session.bin`。
+   - `JsonStore` 原子写入 `favorites.json`、`downloads.json`、`settings.json`（先写 `.tmp` 再重命名）。
+3. **IPC 网关**：渲染进程的所有动作通过 `ipcMain.handle` 调用；统一返回 `{ok:true,data}` 或 `{ok:false,error:{code,message}}`。
+4. **站点网络请求**：只由主进程/Node 层发出，渲染进程不直接访问网络。
+5. **系统集成**：`shell.openPath` 打开成片/目录、`shell.showItemInFolder` 定位文件、系统目录选择框。
+6. **安全设置**：
+   - `BrowserWindow.webPreferences`：`contextIsolation: true`、`nodeIntegration: false`、`sandbox: false`（preload 需要 Node 模块）。
+   - `setWindowOpenHandler` 拒绝新窗口；`will-navigate` 只允许 `file:` 本地页面。
+   - `certificate-error` 仅对 `*.smartclass.cn` 放行站点使用的不完整证书链。
+   - 渲染页有 CSP：`default-src 'self'`，图片仅允许 `self`/`data:`/`*.smartclass.cn`，无内联脚本/外部脚本。
+
+### IPC 概览
+
+| 通道 | 作用 |
+|---|---|
+| `app:bootstrap` | 启动时校验会话，返回用户、收藏、下载任务、设置、版本、ffmpeg 可用性 |
+| `auth:startQr` / `auth:pollQr` | 生成登录二维码 / 轮询扫码状态，成功后加密保存会话 |
+| `auth:whoami` / `auth:importSession` / `auth:logout` | 会话校验、导入 CLI 的 `session.json`、退出 |
+| `courses:list` | 拉取当前账号可见的录播列表 |
+| `course:inspect` | 解析某条录播的分段、轨道、体积 |
+| `favorites:list` / `favorites:toggle` | 读取、收藏/取消收藏 |
+| `settings:get` / `settings:chooseDownloadDir` / `settings:openDownloadDir` | 下载目录设置 |
+| `downloads:*` | 列表、入队、暂停、继续、移除、打开文件、打开文件夹 |
+| 主进程 → 渲染进程 | `downloads:update`（任务快照）、`auth:required`（会话失效通知） |
+
+主进程从不把 Cookie 返回给渲染进程；渲染层只看到用户信息、课程快照与下载状态。
+
+## 3. 预加载桥（`desktop/preload.js`）
+
+使用 `contextBridge.exposeInMainWorld('smartclass', ...)` 暴露一组明确的方法（bootstrap、startQr、pollQr、listCourses、inspectCourse、toggleFavorite、enqueueDownload、pause/resume/remove、openFile/showInFolder 等）。错误被转换为带 `CODE::message` 的 `Error`，方便区分 `AUTH_REQUIRED` 与普通失败。
+
+## 4. Node 内核（`desktop/src/core.js`）
+
+- `csrfToken(key, timestamp)`：BigInt 实现的 13 位十进制数字 → `csrkKey[digit]` 映射，避免 JavaScript 数值精度问题。
+- `SmartClassClient`：
+  - 维护 `Map` 形式的 Cookie；解析 `set-cookie`、删除空值或 `Max-Age=0`。
+  - `syncClock()` 用站点 `Date` 响应头校准 CSRF 时间偏差。
+  - `_json()` 自动附加 `csrkToken`、识别 `text/html` 登录页并抛出 `SessionExpired`；遇到“验证不通过”时重试一次。
+  - 业务：`createGuid()`、`pollLogin()`、`whoami()`、`getMyVideos()`、`getVideoInfo()`、`discoverSegments()`、`probeTrack()`。
+- `parseIndexJson()` 解析 `var Info={...}` 形式的 `Index.json`。
+- `chooseTracks(segments, mode)`：`auto`/`VGA` 的优先级回退及 `all` 的全部轨道展开。
+- `inspectVideo(client, newId)`：详情解析 + 对所有轨道 HEAD 探测大小，计算三档预计字节数。
+
+### 站点协议关键链路
+
+1. **扫码**：`CreateGuid` → 渲染二维码（payload 由 `QR_PAYLOAD_TEMPLATE` 生成）→ 轮询 `GetStatus` → `Success` 后服务端下发 `PowerCreatorCMSAuthenticationID` / `OnlineUser`。
+2. **CSRF**：普通 API 追加 `csrkToken`；`csrkKey` 当前为实例常量，可用构造参数覆盖。
+3. **课程**：`GetMyVideoList` 分页拉取（`PageSize=50`，去重、按 `TotalCount` 停止）。
+4. **详情**：`GetVideoInfoDtoByID?NewId=...&isGetLink=true&isloadstudent=true`。
+5. **分段**：`VideoSegmentInfo[i].IndexJsonFileUri` 返回 `Index.json`；目录前缀 + `/Video1.mp4` 等 + 原索引查询串即为原始 MP4。
+6. **播放页**：`content.html` 在本实例上返回 404，不参与下载；真实媒体由 `Index.json` 指向。
+
+## 5. 下载管理（`desktop/src/download-manager.js`）
+
+`DownloadManager` 继承 `EventEmitter`，是桌面端唯一的下载执行者。
+
+### 任务模型
+
+```json
+{
+  "id": "uuid",
+  "newId": "32位录播标识",
+  "title": "课程录播标题",
+  "mode": "auto|VGA|all",
+  "trackLabel": "主画面|课件录屏优先|全部机位",
+  "outDir": "D:\\BUCT",
+  "state": "queued|downloading|merging|paused|completed|failed",
+  "progress": {"overall":0.64,"downloaded":0,"total":0,"speed":0,"eta":0,"currentFile":1,"totalFiles":2},
+  "files": ["最终文件绝对路径..."],
+  "primary": "主文件",
+  "workDir": "工作目录",
+  "size": 0,
+  "duration": null,
+  "error": null,
+  "errorCode": "AUTH_REQUIRED"
+}
+```
+
+- `downloads.json` 保存任务列表；启动时把遗留的 `queued/downloading/merging` 状态修复为 `paused`，防止假死在运行中。
+- 任务串行：`pump()` 每次只启动一个 `activeId`，完成后自动挑选下一个 `queued`。
+- `pause(id)`：设置 `pauseRequested`，销毁当前 HTTP 请求或终止 FFmpeg 子进程；状态立即变为 `paused`，实际收尾在异步任务内完成。
+- `resume(id)`：把 `paused/failed` 任务改回 `queued` 并触发 `pump()`。如果在暂停收尾阶段马上点继续，会保留 `queued` 让收尾结束后自动重启。
+- `remove(id)`：若是活动任务则先暂停；只从任务列表移除，不删除文件。
+
+### 单文件下载 `_downloadAttempt`
+
+1. 本地 `.part` 已存在则发送 `Range: bytes=<offset>-`。
+2. 响应 `206`：追加写入；响应 `200`：服务端不支持续传，删除 `.part` 并从头写。
+3. 以 `Content-Range` 总长度或 `Content-Length + offset` 得到总字节数，与 HEAD 探测大小交叉核对。
+4. 通过响应流的 `data` 事件统计速度与 ETA，每 ~180ms 更新内存进度并节流发送 UI 事件；持久化到磁盘的进度按 ~1 秒节流。
+5. 使用 `stream/promises.pipeline` 把 HTTP 响应流写入 `.part`；取消时以 `PauseRequested` 错误结束并保留已写字节。
+6. 落盘后核对实际字节数：不等于预期大小则保留 `.part` 并触发重试/续传；匹配后原子重命名为目标 MP4。
+7. 重试策略：最多 4 次，间隔 1s / 2s / 4s（可中断）。
+
+### 合并与校验 `_processMerge`
+
+- 仅当“多段且每段一个轨道且模式不是 `all`”时合并。
+- 生成临时 `.concat.txt`，各段使用相对路径并转义单引号。
+- 调用随包 `ffmpeg`：`-f concat -safe 0 -i list -c copy -movflags +faststart temp.merging.mp4`。
+- 成功后原子重命名；随后用随包 `ffprobe` 读取成片时长，与分段总时长对比；偏差超过 `max(10s, 3%)` 时保留分段并写 `warning`。
+- 校验通过默认删除 `parts/` 下分段并移除目录；`all` 模式保留所有轨道到 `parts/`。
+- 进度在合并阶段置为 100%，状态切换为 `merging`。
+
+## 6. Python CLI（`smartclass.py`）
+
+单个脚本包含：
+
+- 常量：站点 URL、默认 CSRF key、二维码 payload 模板、轨道顺序；
+- 工具：文件名清理、大小/时长格式化、二维码 PNG 写入（vendor qrcode + 标准库 zlib PNG 编码）；
+- `SmartClassClient`：urllib + CookieJar，含 SSL 放行、`_sync_clock`、CSRF 自动追加、重试/登录过期检测；
+- 命令处理：`cmd_login`（二维码轮询）、`cmd_whoami`、`cmd_courses`、`cmd_inspect`、`cmd_download`；
+- 下载：`download_file_with_resume`（Range 续传、进度回调、协作式取消、可选日志回调）、`ffmpeg_concat`、`ffprobe_duration`；
+- `main`：argparse 子命令与退出码映射（0/1/2/130）。
+
+与桌面端的差异：
+
+- CLI 是单线程顺序下载，不支持运行中暂停菜单（用 Ctrl+C 中断，重跑续传）。
+- CLI 只续传 `.part`，没有桌面端的任务队列/失败自动重排/进度可视化。
+- CLI 的合并需要 PATH 中安装 ffmpeg/ffprobe；桌面端打包了静态二进制。
+- CLI 使用 `.smartclass/session.json` 明文 Cookie（仅本机）；桌面端使用 DPAPI 加密。
+
+## 7. Agent Skill（`skills/buct-smartclass/`）
+
+- `SKILL.md`：触发条件、前置检查、端到端工作流、轨道选择、错误表、完成判定、汇报模板。
+- `references/cli-reference.md`：完整命令/参数/退出码/JSON 字段/接口表。
+- `scripts/start-login.ps1`：后台启动 `login`，写日志并立即返回 PID 与二维码路径，便于 Agent 在工具调用超时的情况下持续等待扫码。
+- `scripts/verify-download.ps1`：只读检查产物、ffprobe 时长与 `.part/.merging` 残留。
+- 安装器 `scripts/install-skill.ps1` 负责复制/联接、幂等、修复漂移和冲突保护；不内嵌任何账号或密钥。
+
+## 8. 本地数据与边界
+
+| 存储 | 位置 | 敏感级别 | 说明 |
+|---|---|---|---|
+| CLI 会话 | `.smartclass/session.json`（仓库/运行目录） | 高（Cookie） | 明文 JSON；Git 忽略 |
+| CLI 列表缓存 | `.smartclass/courses.json` | 中（课程标题/教师） | 可重建 |
+| CLI 下载 | `downloads/` 或 `--out` | 中（课程视频） | 含 `video.json` |
+| 桌面会话 | `userData/data/session.bin` | 高 | DPAPI 加密 |
+| 桌面收藏 | `userData/data/favorites.json` | 低-中（课程元数据） | 不含 Cookie |
+| 桌面下载任务 | `userData/data/downloads.json` | 中（路径/标题） | 不含 Cookie |
+| 桌面设置 | `userData/data/settings.json` | 低 | 保存目录 |
+| Release 二进制 | GitHub Releases | 公开 | 未签名；内置 ffmpeg/ffprobe |
+
+## 9. 安全边界与已知限制
+
+- **不保存账号密码**：扫码是唯一交互式登录方式；Cookie 导入是高级选项，用户需自行提供。
+- **不执行站点返回的脚本**：解析器仅读取 JSON/XML 数据，不 `eval` 任何远端内容。
+- **证书校验**：为兼容站点部署的证书链，Node 和 Python 客户端对 `*.smartclass.cn` 关闭证书校验；这是站点范围的兼容取舍，不应用于其它域名。
+- **IPC 输入校验**：`downloads:enqueue` 仅接受固定模式 `auto/VGA/all`；打开文件路径来自本地持久化任务，不接受渲染进程任意路径（`shell.openPath` 仅对任务字段调用）。
+- **FFmpeg 参数固定**：通过 `spawn` 参数数组调用，不经过 shell；分段路径由本地文件名生成并转义。
+- **明文缓存**：CLI 会话是明文 JSON，桌面任务/收藏是明文 JSON；请按个人凭据保护，切勿提交或分享。
+- **未签名发布**：Windows 可能弹出 SmartScreen；生产分发建议配置代码签名。
+- **许可证边界**：MITNC-1.0 限制 Anthropic/Claude 相关方使用；第三方 FFmpeg 二进制为 GPL-3.0-or-later，详见 [许可证说明](license.md) 与 [第三方声明](../THIRD_PARTY_NOTICES.md)。
+
+## 10. 扩展方向
+
+- 统一 Electron 与 Python 的协议测试夹具（录播 JSON / Index.json 快照）。
+- 并发分段下载调度与全局带宽限制（需保持 Range 续传和暂停语义）。
+- macOS/Linux 构建与菜单/路径适配（当前只发布 Windows）。
+- 可选的多账号隔离配置文件、代理支持与更细的日志级别。
+- 从站点 `config.json` 自动更新 `csrkKey`，降低站点轮换后的维护成本。

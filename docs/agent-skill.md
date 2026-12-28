@@ -1,5 +1,7 @@
 # BUCT 智慧课堂 Agent Skill 使用说明
 
+[← 返回文档中心](README.md)
+
 本仓库提供了可移植的 Agent Skill：`skills/buct-smartclass/`。它把现有命令行工具（`sc.cmd` / `python smartclass.py`）的完整能力——扫码登录、查看登录状态、检索课程、解析录播轨道、断点续传下载、多段合并与校验——整理成一份 AI Agent 和人类都能照着执行的说明，并附带两个很小的 PowerShell 助手脚本。
 
 Skill 不复制核心逻辑：所有网络请求、会话、下载、合并、校验仍然由 `smartclass.py` 完成；会话与产物仍保存在仓库的 `.smartclass/` 与 `downloads/`（或 `--out` 指定的目录）。安装 Skill 只是把说明文件放到 Agent 能发现的位置，不会改动系统其它部分。

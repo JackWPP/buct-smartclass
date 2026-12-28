@@ -1,0 +1,176 @@
+# 常见问题与故障排查
+
+[← 返回文档中心](README.md)
+
+遇到问题时先确认：使用的是 **v0.3.0**（桌面端可在左下角版本号查看；CLI 看 `sc.cmd --help`），且没有把真实 Cookie、二维码或 `session.json` 内容粘贴到 Issue 中。
+
+## 1. 桌面端启动问题
+
+### 程序没有界面 / 终端报 `Cannot read properties of undefined (reading 'isPackaged')`
+
+这是 Electron 被当作纯 Node 运行的典型症状。常见于从 Electron-based IDE 或 DSH 终端直接执行 `electron` 时继承了 `ELECTRON_RUN_AS_NODE=1`。
+
+处理：
+
+```powershell
+# 方法一：用仓库封装，它会自动清除该变量
+.\sc-gui.cmd
+
+# 方法二：手动清除后运行开发版
+$env:ELECTRON_RUN_AS_NODE = $null
+cd desktop
+npm start
+```
+
+从 GitHub Releases 双击便携版不受该环境变量影响。
+
+### Windows 提示“Windows 已保护你的电脑 / 未知发布者”
+
+当前便携版没有代码签名（`signExecutable: false`）。确认文件来自本仓库 Releases，并核对 `.sha256` 后，选择“更多信息 → 仍要运行”。企业分发建议自行签名。
+
+### 首次启动等待较久或看起来没反应
+
+便携版首次运行会把 Electron 与 FFmpeg 释放到临时目录，通常需要 10–20 秒。等待片刻；若超过 1 分钟仍无窗口，检查任务管理器中是否有 `BUCT-SmartClass-0.3.0-portable.exe` / `BUCT Smart Class.exe` 进程并查看 `userData/data/startup-error.log`（仅命令行导入会话失败时生成）。
+
+### 报错包含 `(electron) 'safeStorage.*' is deprecated`
+
+Electron 45 的同步 safeStorage API 弃用提示，仅开发控制台可见，不影响 Windows DPAPI 加密读写与功能。后续版本会迁移到异步 API。
+
+### 同时打开多个实例没有新窗口
+
+应用启用单实例锁；第二次启动会激活已有窗口。请查看任务栏或已有的“BUCT 智慧课堂录播下载器”窗口。
+
+## 2. 登录与二维码
+
+### 二维码显示“等待扫码”但手机扫不出来
+
+- 点击“刷新二维码”或等待过期自动刷新。
+- 确认手机端登录的是有权限的 BUCT 智慧课堂账号。
+- 关闭系统代理/切换网络后重试；确认系统时间准确（CSRF/会话对时间敏感）。
+- 扫码后必须在手机上点“确认”；仅扫描不会登录。
+
+### 提示“登录已过期 / 会话无效，请重新扫码登录”
+
+站点登录态约 1 小时失效。点击“刷新二维码”或账号卡片切换按钮扫码；成功后：
+
+- 在课程库：点击“刷新”。
+- 在下载管理：失败任务会显示“继续 / 重新登录”，重新登录后点击“继续”即可续传。
+
+### 点“导入会话”后提示“导入的会话已失效”
+
+CLI 的 `.smartclass/session.json` 过期或不是本账号的当前会话。先在 CLI 中执行 `.\sc.cmd login`，再在桌面端重新导入；或直接使用桌面端扫码。
+
+### 为什么桌面端和 CLI 不能共用登录？
+
+安全边界：桌面端用 DPAPI 加密保存，CLI 用简洁的 `.smartclass/session.json`。可单向从 CLI 导入到桌面端，但两边独立维护会话；这避免 Electron 直接读取明文文件。若导入后 CLI 退出登录，桌面端已保存的会话仍可继续使用直到过期。
+
+## 3. 课程列表与详情
+
+### 登录成功但课程列表是空的（0 条）或提示“没有找到课程”
+
+- 先在智慧课堂网页确认该账号能看到相关录播。
+- 当前默认接口是 `GetMyVideoList`（学生/教师账号的“录播课堂”）。`GetLoginVisibleVideos` 在某些账号返回 0 条，所以桌面端与 CLI 默认不用它。
+- 点顶部“刷新”；若刚换账号，重新登录后再刷新。
+- 如果浏览器里能看到课程但这里看不到，可能是学校调整了列表接口或账号权限；请提交 Issue（附脱敏截图与版本号）。
+
+### 详情面板一直“正在解析可用轨道…”
+
+可能网络慢或点播节点证书/连接失败。等待几秒；若失败会显示“暂时无法解析这条录播 / 重新解析”。检查网络后重试。`inspect` 仅发 HEAD 探测大小，不会下载视频。
+
+### 预计大小是“— / 约数”或与最终文件略不同
+
+部分点播服务器不允许 HEAD 或未返回 `Content-Length`，此时大小以下载开始后的 GET 响应为准。合并后的 MP4 因容器封装/索引可能略大或略小，属正常现象。
+
+## 4. 下载与合并
+
+### 提示“该录播启用了播放密码”/“没有可下载的本地视频分段”
+
+- 启用播放密码/答题限制的录播：当前未实现密码/答题流程，工具会明确报错，不会绕过。
+- 纯云端点播（`CloudVod`，无 `VideoSegmentInfo` 本地 MP4）或仅 `DownFileUrl` 单文件资源：尚未适配，请更换录播或等待站点转码完成。
+- 视频仍在转码（`IsProcessSuccess=false`）：稍后刷新课程再试。
+
+### 网络中断 / 应用被关闭后如何继续？
+
+- 未完成的文件保留为 `*.part`；打开应用，下载管理里任务会显示“已暂停”，点击“继续”即可从已有字节发送 Range 续传。
+- 多个文件的下载任务：之前已完整的段/文件会保留；继续时因文件大小匹配会直接复用，不重复下载。
+- **不要手工编辑 `.part` 或把 `.part` 改名成 `.mp4`**，否则会得到损坏文件。
+- 如果 `.part` 大小已等于远端大小但任务仍显示失败，重试通常会完成重命名。
+
+### 提示“下载失败：HTTP 403 / 下载链接已失效”
+
+签名链接有时效。点击“继续”会重新获取详情与最新链接；不要复制旧链接到别处重试。
+
+### 提示“ffmpeg 合并失败”/“找不到 ffmpeg”
+
+- 确认使用的是带内置 FFmpeg 的便携版或从源码 `npm run dist` 的产物；CLI 则需要 PATH 中有 `ffmpeg`/`ffprobe`。
+- 分段文件仍在 `parts/`，不会丢失；可点击“继续”重试，或查看任务错误/本地日志中的 FFmpeg 信息。
+- 某些录播各段流参数不完全一致，CLI 可尝试 `--reencode`。桌面端当前合并使用无损 `-c copy`，失败时保留分段；可先保留分段并用 FFmpeg 手动处理，或在桌面端重新下载。
+
+### 合并后时长偏差警告
+
+桌面端将成片时长与分段总时长对比，偏差超过 `max(10 秒, 3%)` 会在任务卡片显示警告并保留 `parts/`。此时不要当成功删除分段：检查成片最后几秒是否完整，或重新下载该录播。
+
+### 全部机位模式为什么没有单个 MP4？
+
+`all` 模式的目的是保留每个机位/录屏的原始文件，不进行自动合并；文件都在任务工作目录的 `parts/` 下。若需要单文件，请选择“主画面”或“课件录屏优先”。
+
+### “移除记录”后文件还在吗？
+
+在。移除仅删除任务记录，不删除已下载的 MP4、`.part` 或 `parts/` 目录。需要释放空间请点“打开文件夹”后手动删除。
+
+### 下载进度显示 100% 后还在“合并中”
+
+说明正在执行 FFmpeg 合并与时长校验。大文件/慢磁盘可能需要几十秒；不要关闭应用。只有状态变成“已完成”且卡片显示时长/大小才是真正完成。
+
+## 5. CLI 与 Agent Skill
+
+### `python` 找不到或运行 `sc.cmd` 报错
+
+`sc.cmd` 优先使用本机 DSH 运行时，否则要求 PATH 有 `python`（3.10+）。可通过 `where python` 检查；或直接指定完整 Python 路径运行 `smartclass.py`。
+
+### 登录 `sc.cmd login` 一直等待或超时
+
+- 终端保持运行，把 `.smartclass/login_qr.png` 给用户扫码；二维码约 70–80 秒刷新，已扫码等待确认时不会换码。
+- 加 `--timeout 600` 延长等待；或在 Agent 场景用 `skills/buct-smartclass/scripts/start-login.ps1` 后台启动并轮询日志。
+- 若二维码打开但手机提示无效，等待自动刷新或用 `--refresh 60` 缩短刷新；检查系统时间。
+
+### `sc.cmd courses` 序号下载到了别的课？
+
+`inspect 1`/`download 1` 依赖 `.smartclass/courses.json` 的**最近一次**列表。使用 `--search` 或 `--limit` 会改变缓存，序号随之变化。稳妥做法：直接用 `NewID` 或播放页 URL；或每次先 `courses` 再操作。
+
+### Agent 无法定位仓库 / Skill 脚本报 `Cannot locate ... repository root`
+
+- 在仓库根目录执行，或 `scripts/install-skill.ps1` 重新安装以刷新 `project-root.txt`。
+- 设置 `BUCT_SMARTCLASS_HOME=<仓库根>`，或给脚本传 `-ProjectRoot`。
+- 仓库移动后复制安装的 pointer 会过期，重跑安装器即可；联接模式重跑安装器更新目标。
+
+### 校验脚本 `verify-download.ps1` 退出码 2
+
+表示有残留 `.part`/`.merging` 或缺少完整成片。查看脚本输出的残留文件与 ffprobe 时长；确认下载任务真正完成后重新校验。不要把它当作成功。
+
+## 6. 隐私与数据清理
+
+### 我的姓名/学号会发送到哪里？
+
+账号信息只在请求 `buct.smartclass.cn` 时附带 Cookie；不会发送到第三方统计/广告服务。桌面端不包含遥测或崩溃上报。公开仓库/Release 仅包含程序与示例文档。
+
+### 如何彻底清理本机数据？
+
+| 位置 | 清理影响 |
+|---|---|
+| `%USERPROFILE%\Downloads\BUCT智慧课堂录播`（或自定义目录） | 删除已下载视频、`.part`、分段 |
+| Electron `userData/data/session.bin` | 桌面端退出登录 |
+| Electron `userData/data/favorites.json` | 清空收藏 |
+| Electron `userData/data/downloads.json` | 清空下载任务记录（不删文件） |
+| 仓库 `.smartclass/` | 清除 CLI 会话、二维码与列表缓存 |
+| `%USERPROFILE%\.agents\skills\buct-smartclass` | 卸载 Agent Skill |
+
+Windows 的 `userData` 通常位于 `%APPDATA%\BUCT Smart Class`；便携版内部临时解压目录与 `%TEMP%` 中的运行时缓存由系统/应用退出清理，不含用户下载文件。
+
+### 提交 Issue 前需要附什么？
+
+- 操作系统、应用版本（v0.3.0）、使用入口（桌面端 / CLI / Skill）。
+- 复现步骤、预期与实际结果、错误文字。
+- **必须打码**：姓名、学号、账号 ID、课程链接中的私有参数、Cookie、二维码、任何 `session.json` 内容、真实课堂截图。
+
+仍然无法解决？请到 [GitHub Issues](https://github.com/JackWPP/buct-smartclass/issues) 搜索或新建（先阅读 [贡献指南](../CONTRIBUTING.md)）。安全漏洞请不要公开提交，按 [安全策略](../SECURITY.md) 私下报告。

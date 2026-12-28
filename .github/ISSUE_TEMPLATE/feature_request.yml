@@ -1,0 +1,48 @@
+name: 功能建议
+description: 为桌面端、CLI、Agent Skill 或文档提出改进
+title: "[Feature]: "
+labels:
+  - enhancement
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 想解决什么问题？
+      description: 请描述当前遇到的困难，而不是只写一个功能名
+      placeholder: 例如：希望批量选择课程中的若干节一起下载 / 希望支持某个轨道预览……
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 建议的方案或体验
+      placeholder: 描述你期望的操作步骤、界面或命令
+    validations:
+      required: true
+  - type: dropdown
+    id: component
+    attributes:
+      label: 更偏向哪个组件
+      options:
+        - Electron 桌面端
+        - Python CLI
+        - Agent Skill
+        - 文档 / 发布
+        - 均可 / 不确定
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: 考虑过的替代方案
+    validations:
+      required: false
+  - type: checkboxes
+    id: scope
+    attributes:
+      label: 范围确认
+      options:
+        - label: 我理解播放密码/答题类录播、纯云端点播与其它站点目前不在支持范围内，除非提案包含实现思路
+          required: false
+        - label: 我没有在本 Issue 中放入任何账号凭据、真实姓名/学号、Cookie、二维码或真实课堂截图
+          required: true
