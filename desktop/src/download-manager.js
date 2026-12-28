@@ -5,7 +5,6 @@ const { spawn } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const https = require('node:https');
 const { pipeline } = require('node:stream/promises');
 const {
   SmartClassClient,
@@ -17,7 +16,7 @@ const {
   humanDuration,
   safeFilename,
   USER_AGENT,
-  dnsResolver,
+  openStream,
 } = require('./core');
 
 const ACTIVE_STATES = new Set(['queued', 'downloading', 'merging']);
@@ -84,10 +83,11 @@ async function ffprobeDuration(filePath) {
 }
 
 class DownloadManager extends EventEmitter {
-  constructor({ storePath, getCookieHeader }) {
+  constructor({ storePath, getCookieHeader, getWebVpn = () => null }) {
     super();
     this.storePath = storePath;
     this.getCookieHeader = getCookieHeader;
+    this.getWebVpn = getWebVpn;
     this.tasks = this._load();
     this.activeId = null;
     this.control = null;
@@ -324,19 +324,14 @@ class DownloadManager extends EventEmitter {
       Accept: '*/*',
     };
     if (offset > 0) headers.Range = `bytes=${offset}-`;
-    const response = await new Promise((resolve, reject) => {
-      const request = https.request(
-        url,
-        { method: 'GET', headers, rejectUnauthorized: false, lookup: dnsResolver.lookup },
-        resolve,
-      );
-      if (this.control) this.control.request = request;
-      request.setTimeout(client.timeout, () => request.destroy(new SmartClassError('下载连接超时。')));
-      request.on('error', (error) => {
-        if (this.isPauseRequested(task.id)) reject(new PauseRequested());
-        else reject(error);
-      });
-      request.end();
+    const { response } = await openStream(url, {
+      method: 'GET',
+      headers,
+      timeout: client.timeout,
+      webvpn: client.webvpn || null,
+      onRequest: (request) => {
+        if (this.control) this.control.request = request;
+      },
     });
 
     const status = response.statusCode || 0;
@@ -515,7 +510,8 @@ class DownloadManager extends EventEmitter {
       task.errorCode = null;
       task.warning = null;
       task.updatedAt = new Date().toISOString();
-      const client = new SmartClassClient({ cookieHeader: this.getCookieHeader() });
+      const webvpn = typeof this.getWebVpn === 'function' ? this.getWebVpn() : null;
+      const client = new SmartClassClient({ cookieHeader: this.getCookieHeader(), webvpn });
       await client.syncClock();
       const info = await client.getVideoInfo(task.newId);
       task.title = String(info.Title || task.title);
@@ -640,6 +636,7 @@ class DownloadManager extends EventEmitter {
       this._save();
       this._emitChanged(true);
       if (task.errorCode === 'AUTH_REQUIRED') this.emit('auth-required', task.error);
+      else if (task.errorCode === 'WEBVPN_AUTH_REQUIRED') this.emit('webvpn-required', task.error);
     }
   }
 }

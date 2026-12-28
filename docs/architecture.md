@@ -2,7 +2,7 @@
 
 [← 返回文档中心](README.md)
 
-本文说明 v0.3.0 的模块划分、请求链路、本地存储与安全边界，帮助维护者判断改动应落在哪一层。
+本文说明 v0.4.0 的模块划分、请求链路、本地存储与安全边界，帮助维护者判断改动应落在哪一层。
 
 ## 1. 总览
 
@@ -15,7 +15,11 @@ flowchart LR
         P --> M["Main Process<br/>认证 / 设置 / 文件系统"]
         M --> C["Node Core<br/>API + CSRF + 录播解析"]
         M --> D["Download Manager<br/>队列 / Range / 合并"]
+        M --> W["WebVPN Manager<br/>wengine / SSO / 短信 / 续签"]
+        C --> W
+        D --> W
         M --> S[("DPAPI safeStorage<br/>session.bin")]
+        M --> SV[("DPAPI safeStorage<br/>webvpn.bin")]
         M --> J[("JSON 存储<br/>favorites/downloads/settings")]
         D --> FF["FFmpeg / FFprobe<br/>随包二进制"]
     end
@@ -31,6 +35,9 @@ flowchart LR
 
     C -->|"HTTPS + Cookies"| API["buct.smartclass.cn<br/>Webapi / Scan / Video"]
     D -->|"Range GET MP4"| VOD["*.smartclass.cn 点播节点"]
+    W -->|"HTTPS 透传 + ticket"| WV["w.buct.edu.cn / sidportal.buct.edu.cn"]
+    WV --> API
+    WV --> VOD
     A --> API
     A --> VOD
     U["用户 / 手机扫码"] --> R
@@ -50,6 +57,8 @@ flowchart LR
 1. **应用生命周期**：单实例锁、创建 `BrowserWindow`、窗口最小化恢复、关闭时结束下载线程。
 2. **本地存储**：
    - `CredentialStore`（`desktop/src/store.js`）用 `safeStorage.encryptString` 加密 Cookie 与用户信息，写入 `userData/data/session.bin`。
+   - `SecureJsonStore` 以同样方式加密 WebVPN ticket 与可选 SSO 续签 Cookie，写入独立 `userData/data/webvpn.bin`。
+   - `WebVpnManager`（`desktop/src/webvpn.js`）负责登录、ticket 校验、静默续签、轮换与状态；不保存学号/密码/短信验证码。
    - `JsonStore` 原子写入 `favorites.json`、`downloads.json`、`settings.json`（先写 `.tmp` 再重命名）。
 3. **IPC 网关**：渲染进程的所有动作通过 `ipcMain.handle` 调用；统一返回 `{ok:true,data}` 或 `{ok:false,error:{code,message}}`。
 4. **站点网络请求**：只由主进程/Node 层发出，渲染进程不直接访问网络。
@@ -67,20 +76,22 @@ flowchart LR
 | `app:bootstrap` | 启动时校验会话，返回用户、收藏、下载任务、设置、版本、ffmpeg 可用性 |
 | `auth:startQr` / `auth:pollQr` | 生成登录二维码 / 轮询扫码状态，成功后加密保存会话 |
 | `auth:whoami` / `auth:importSession` / `auth:logout` | 会话校验、导入 CLI 的 `session.json`、退出 |
+| `webvpn:status` / `webvpn:login` / `webvpn:submitSms` / `webvpn:resendSms` / `webvpn:cancelSms` | 检查 ticket、统一身份认证、短信二次认证/重发/取消 |
+| `webvpn:importTicket` / `webvpn:setEnabled` / `webvpn:logout` | 导入浏览器 ticket、启用/关闭透传、清除 WebVPN 凭据 |
 | `courses:list` | 拉取当前账号可见的录播列表 |
 | `course:inspect` | 解析某条录播的分段、轨道、体积 |
 | `favorites:list` / `favorites:toggle` | 读取、收藏/取消收藏 |
 | `settings:get` / `settings:chooseDownloadDir` / `settings:openDownloadDir` | 下载目录设置 |
 | `downloads:*` | 列表、入队、暂停、继续、移除、打开文件、打开文件夹 |
-| 主进程 → 渲染进程 | `downloads:update`（任务快照）、`auth:required`（会话失效通知） |
+| 主进程 → 渲染进程 | `downloads:update`（任务快照）、`auth:required`（智慧课堂会话失效）、`webvpn:required`（WebVPN 认证失效） |
 
 主进程从不把 Cookie 返回给渲染进程；渲染层只看到用户信息、课程快照与下载状态。
 
 ## 3. 预加载桥（`desktop/preload.js`）
 
-使用 `contextBridge.exposeInMainWorld('smartclass', ...)` 暴露一组明确的方法（bootstrap、startQr、pollQr、listCourses、inspectCourse、toggleFavorite、enqueueDownload、pause/resume/remove、openFile/showInFolder 等）。错误被转换为带 `CODE::message` 的 `Error`，方便区分 `AUTH_REQUIRED` 与普通失败。
+使用 `contextBridge.exposeInMainWorld('smartclass', ...)` 暴露一组明确的方法（bootstrap、startQr、pollQr、listCourses、inspectCourse、toggleFavorite、enqueueDownload、pause/resume/remove、openFile/showInFolder、webvpnStatus/webvpnLogin/webvpnSubmitSms/webvpnImportTicket/setWebVpnEnabled 等）。错误被转换为带 `CODE::message` 的 `Error`，方便区分 `AUTH_REQUIRED`、`WEBVPN_AUTH_REQUIRED` 与普通失败；ticket 值和 Cookie 从不出现在返回值中。
 
-## 4. Node 内核（`desktop/src/core.js`）
+## 4. Node 内核（`desktop/src/core.js` + `desktop/src/webvpn.js`）
 
 - `csrfToken(key, timestamp)`：BigInt 实现的 13 位十进制数字 → `csrkKey[digit]` 映射，避免 JavaScript 数值精度问题。
 - `SmartClassClient`：
@@ -89,6 +100,13 @@ flowchart LR
   - `_json()` 自动附加 `csrkToken`、识别 `text/html` 登录页并抛出 `SessionExpired`；遇到“验证不通过”时重试一次。
   - 业务：`createGuid()`、`pollLogin()`、`whoami()`、`getMyVideos()`、`getVideoInfo()`、`discoverSegments()`、`probeTrack()`。
 - `rawRequest()` 与下载器的 HTTPS 请求都注入 `dnsResolver.lookup`：默认直接向校园 DNS `202.4.130.101`（回退公共 DNS）查询 A 记录并拒绝 `198.18.0.0/15` 等伪 IP，支持 `BUCT_DNS_SERVERS=system` 回退系统解析。
+- **请求管线**：`openRequest` 统一处理 DNS、代理旁路与 TLS（仅校园域兼容不完整证书链）；`requestWithRedirects` 对有 WebVPN manager 的调用改写 Location、注入 ticket，并在响应 Set-Cookie 中吸收轮换 ticket；`rawRequest`/`openStream` 通过 `withWebVpnRetry` 在 `WEBVPN_EXPIRED` 时静默续签并重试一次。`SmartClassClient` 的扫码、whoami、列表、详情、索引、HEAD 与下载器全部经此管线。
+- **WebVPN 模块（`webvpn.js`）**：
+  - 纯 Node `crypto` 实现 AES-128-CFB（key=iv=`wrdvpnisthebest!`）目标主机 token 与 AES-128-ECB/PKCS7 密码加密，支持 `:8010` 等非标准端口和任意 path/query。
+  - 跨主机/绝对路径/相对路径重定向改写：目标站点路径保留 `/https[-port]/<token>/` 前缀；跳转至 `w.buct.edu.cn/login`、sidportal 登录包装页或其它不受信任域名时分别判定过期或拒绝。
+  - `SsoBrowser`/`CookieJar` 实现统一身份认证的 Cookie 域/路径隔离、表单两阶段登录、短信 `sendSmsCode` / `checkToken` / `smsLogin` 状态机；只把非 ticket 的 sidportal Cookie 保存用于静默续签。
+  - `WebVpnManager` 在 `validateTicket` 中以真实受保护目标页验证 ticket，处理门户轮换；`validateSaved` 返回 `valid / expired / missing / offline`，离线不删除已存凭据；`absorbSetCookies` 在透传请求中跟随服务端轮换 ticket。
+- **WebVPN 媒体下载**：下载器使用 `openStream` 而非直接 `https.request`，在 302/断点续传/暂停恢复时与 API 使用同一 ticket、重定向改写与 Range 语义；失败任务带 `WEBVPN_AUTH_REQUIRED` 时可从界面重新认证并自动继续。
 - `parseIndexJson()` 解析 `var Info={...}` 形式的 `Index.json`。
 - `chooseTracks(segments, mode)`：`auto`/`VGA` 的优先级回退及 `all` 的全部轨道展开。
 - `inspectVideo(client, newId)`：详情解析 + 对所有轨道 HEAD 探测大小，计算三档预计字节数。
@@ -136,7 +154,7 @@ flowchart LR
 
 ### 单文件下载 `_downloadAttempt`
 
-1. 本地 `.part` 已存在则发送 `Range: bytes=<offset>-`。
+1. 本地 `.part` 已存在则发送 `Range: bytes=<offset>-`；请求统一经 `openStream`，自动继承直连 DNS 与 WebVPN ticket/重定向处理。
 2. 目标 MP4 已存在且大小匹配时直接跳过并在进度上计为完成；`--force` 会清除目标与 `.part` 从头下载。
 3. 响应 `206`：检查 `Content-Range` 起始 offset 并追加写入；响应 `200`：服务端不支持续传，删除 `.part` 并从头写。
 4. 以 `Content-Range` 总长度或 `Content-Length + offset` 得到总字节数，与 HEAD 探测大小交叉核对。
@@ -198,17 +216,18 @@ flowchart LR
 | CLI 列表缓存 | `.smartclass/courses.json` | 中（课程标题/教师） | 可重建 |
 | CLI 下载 | `downloads/` 或 `--out` | 中（课程视频） | 含 `video.json` |
 | 桌面会话 | `userData/data/session.bin` | 高 | DPAPI 加密 |
+| 桌面 WebVPN 凭据 | `userData/data/webvpn.bin` | 高（bearer ticket + SSO Cookie） | `SecureJsonStore` 加密；退出 WebVPN 时清除；不写日志 |
 | 桌面收藏 | `userData/data/favorites.json` | 低-中（课程元数据） | 不含 Cookie |
 | 桌面下载任务 | `userData/data/downloads.json` | 中（路径/标题） | 不含 Cookie |
-| 桌面设置 | `userData/data/settings.json` | 低 | 保存目录 |
+| 桌面设置 | `userData/data/settings.json` | 低 | 保存目录与 `webvpnEnabled` 开关 |
 | Release 二进制 | GitHub Releases | 公开 | 未签名；内置 ffmpeg/ffprobe |
 
 ## 9. 安全边界与已知限制
 
-- **不保存账号密码**：扫码是唯一交互式登录方式；Cookie 导入是高级选项，用户需自行提供。
+- **不保存账号密码**：智慧课堂登录使用扫码或导入 CLI 会话；WebVPN 统一认证的学号/密码只用于本次加密登录请求，不写入磁盘/日志，短信验证码仅用于当次二次认证。浏览器 ticket 导入是用户主动提供的高级选项。
 - **不执行站点返回的脚本**：解析器仅读取 JSON/XML 数据，不 `eval` 任何远端内容。
-- **证书校验**：为兼容站点部署的证书链，Node 和 Python 客户端对 `*.smartclass.cn` 关闭证书校验；这是站点范围的兼容取舍，不应用于其它域名。
-- **WebVPN 范围**：CLI/Skill 已支持；Electron 内核已接入直连 DNS，但 GUI 尚未暴露 WebVPN 登录。`wengine_vpn_ticket*` 作为 bearer 凭据等同登录态，请保护 `.smartclass/webvpn.json`。
+- **证书校验**：为兼容站点部署的证书链，Node 和 Python 客户端仅对 `*.smartclass.cn` / `*.buct.edu.cn` 校园域关闭证书校验；这是站点范围的兼容取舍，不应用于其它域名。
+- **WebVPN 范围**：CLI、Agent Skill 与 Electron GUI 均完整支持；桌面端 `wengine_vpn_ticket*` 等同登录态，加密保存于 `webvpn.bin`，请勿分享 `webvpn.bin`/`webvpn.json`。WebVPN 重定向仅允许 `*.smartclass.cn` 与 `w.buct.edu.cn`，其它域名直接拒绝；此功能不是通用代理。
 - **IPC 输入校验**：`downloads:enqueue` 仅接受固定模式 `auto/VGA/all`；打开文件路径来自本地持久化任务，不接受渲染进程任意路径（`shell.openPath` 仅对任务字段调用）。
 - **FFmpeg 参数固定**：通过 `spawn` 参数数组调用，不经过 shell；分段路径由本地文件名生成并转义。
 - **明文缓存**：CLI 会话是明文 JSON，桌面任务/收藏是明文 JSON；请按个人凭据保护，切勿提交或分享。

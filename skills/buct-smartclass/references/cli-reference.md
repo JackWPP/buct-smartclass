@@ -13,7 +13,7 @@
 | `--csrf-key KEY` | 内置 BUCT 当前 key | 站点轮换 csrkKey 时才需要覆盖 |
 | `--timeout SECONDS` | `30` | HTTP 超时 |
 | `--verbose` | 关 | 打印请求 URL（不打印 Cookie） |
-| `--version` | — | 打印 `BUCT SmartClass CLI 0.3.0` |
+| `--version` | — | 打印 `BUCT SmartClass CLI 0.4.0` |
 | `--webvpn` | 关 | 通过 `w.buct.edu.cn` 透传所有 API 与 MP4 请求（需先 `webvpn login`） |
 | `--dns-server LIST` | 环境 `BUCT_DNS_SERVERS`，否则 `202.4.130.101,223.5.5.5,119.29.29.29` | 绕过系统/代理 DNS 的直连解析服务器；`system` 表示放弃直连 DNS |
 | `--no-direct-dns` | 关 | 禁用直连 DNS 覆盖，使用系统 DNS（排查用） |

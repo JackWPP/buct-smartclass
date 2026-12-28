@@ -2,10 +2,10 @@
   <img src="docs/assets/icon.png" width="88" alt="Classroom Recast icon">
   <h1>BUCT 智慧课堂 · Classroom Recast</h1>
   <p><strong>把课堂录播，变成真正属于你的离线学习资料。</strong></p>
-  <p>面向 BUCT 智慧课堂的桌面客户端、Python CLI 与 Agent Skill。<br/>扫码登录 · 课程收藏 · 智能 DNS · 校外 WebVPN · 断点续传 · 多段合并</p>
+  <p>面向 BUCT 智慧课堂的桌面客户端、Python CLI 与 Agent Skill。<br/>扫码登录 · 全链路 WebVPN · 智能 DNS · 课程收藏 · 断点续传 · 多段合并</p>
   <p>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.0-orange.svg" alt="License: MITNC-1.0"></a>
-    <a href="https://github.com/JackWPP/buct-smartclass/releases/latest"><img src="https://img.shields.io/badge/Release-v0.3.0-4f7cff.svg" alt="Release v0.3.0"></a>
+    <a href="https://github.com/JackWPP/buct-smartclass/releases/latest"><img src="https://img.shields.io/badge/Release-v0.4.0-4f7cff.svg" alt="Release v0.4.0"></a>
     <a href="#-快速开始"><img src="https://img.shields.io/badge/Desktop-Windows%20%7C%20CLI-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-0ea5e9.svg" alt="Windows desktop, cross-platform CLI"></a>
     <a href="desktop/"><img src="https://img.shields.io/badge/Desktop-Electron%2045-478cbf.svg" alt="Electron 45"></a>
     <a href="smartclass.py"><img src="https://img.shields.io/badge/CLI-Python%203.10%2B-3776ab.svg" alt="Python 3.10+"></a>
@@ -41,15 +41,15 @@
 
 | 你是…… | 推荐入口 | 你能得到 |
 |---|---|---|
-| **普通同学 / 不想碰命令行** | **Electron 桌面端** · [下载便携版](https://github.com/JackWPP/buct-smartclass/releases/latest) | 图形化扫码登录、搜索、收藏、详情选轨、下载队列、暂停续传、播放与打开文件夹 |
-| **开发者 / 自动化脚本** | **Python CLI** · `sc.cmd`（Win）/ `./sc`（macOS、Linux）/ `smartclass.py` · [CLI 手册](docs/cli.md) | 无需 Node；终端完成扫码、收藏、列表、解析、续传、合并与校验 |
+| **普通同学 / 不想碰命令行** | **Electron 桌面端** · [下载便携版](https://github.com/JackWPP/buct-smartclass/releases/latest) | 图形化扫码登录、WebVPN 统一认证/短信 2FA/ticket 导入、搜索、收藏、选轨、下载队列、暂停续传、播放 |
+| **开发者 / 自动化脚本** | **Python CLI** · `sc.cmd`（Win）/ `./sc`（macOS、Linux）/ `smartclass.py` · [CLI 手册](docs/cli.md) | 无需 Node；终端完成扫码、WebVPN、收藏、列表、解析、续传、合并与校验 |
 | **AI Agent 使用者** | **Agent Skill** · `skills/buct-smartclass/` · [Skill 说明](docs/agent-skill.md) | Agent 按标准工作流自动跑完，仅在扫码时请你确认一次 |
 
 桌面端与 CLI 各自独立实现（Node / Python），都围绕同一套站点协议与下载规则；便携版内置 Electron、FFmpeg、FFprobe，**普通用户无需安装任何运行环境**。
 
 ## 🖥️ 界面预览
 
-更多截图与逐图说明见 **[完整产品图库](docs/gallery.md)**（共 9 张，全部使用合成演示数据并脱敏）。
+更多截图与逐图说明见 **[完整产品图库](docs/gallery.md)**（共 10 张，全部使用合成演示数据并脱敏）。
 
 | 录播详情 · 主画面（推荐） | 录播详情 · 课件录屏优先 |
 | :---: | :---: |
@@ -61,6 +61,10 @@
 | **即时搜索** · 输入关键词筛选课程 | **安全登录** · 手机扫码，本机加密保存 |
 | ![即时搜索](docs/assets/screenshot-search.webp) | ![扫码登录](docs/assets/screenshot-login.webp) |
 
+**校外访问 · WebVPN** · 统一身份认证 / 短信二次认证 / 浏览器 Ticket 导入，一次认证后 API 与 MP4 全链路透传
+
+![WebVPN 设置弹窗](docs/assets/screenshot-webvpn.webp)
+
 ## 🚀 核心亮点
 
 ### 🎨 为日常使用设计的桌面端
@@ -68,6 +72,7 @@
 - **课程库**：封面、教师、开课时间、时长、教室、播放量；首屏 24 条，支持“加载更多”、即时搜索与排序。
 - **录播详情滑出面板**：实时解析分段，展示三档下载内容的文件数与真实大小；在当前页面完成选轨与入队。
 - **我的收藏**：星标一键收藏，独立页面筛选；本地持久化，重启保留。
+- **WebVPN 校外访问**：顶部常驻入口 + 品牌化配置弹窗；支持统一身份认证（学号/密码 + 可选短信验证码）、浏览器 ticket 导入、状态检查、静默续签、透传开关与退出。认证成功后自动进入 WebVPN 模式，扫码登录、列表、解析、探测与下载全部经 `w.buct.edu.cn`。
 - **下载管理**：串行队列；实时百分比、已下载/总大小、速度、剩余时间、当前文件序号；已完成任务可播放/打开文件夹/移除记录。
 - **现代 UI 细节**：深色侧栏、柔和渐变、响应式网格、空状态/骨架屏/Toast 提示、键盘 `Ctrl+F` 搜索与 `Esc` 关闭详情。
 - **CLI 全流程与跨平台**：Windows `sc.cmd` / macOS、Linux、WSL `./sc`；登录时终端直接绘制可扫码 QR（UTF-8 半高块/无颜色字符，过期自动重绘）并保存 PNG；`favorites` 本地收藏、`history` 下载历史、`doctor` 诊断、WebVPN 透传一应俱全。
@@ -90,14 +95,15 @@
 
 - **Clash 伪 IP 绕过**：CLI 与 Electron 内核默认直接查询校园 DNS `202.4.130.101`（回退公共 DNS），过滤 `198.18.0.0/15` 伪 IP，并将真实 IP 固定到保留 SNI/Host 的 HTTPS 连接；同时绕过 `HTTP(S)_PROXY`，减少代理对 DNS/下载的干扰。
 - **`sc.cmd doctor` 一键诊断**：检查各关键域名直连/系统解析、直连 HTTPS、WebVPN 门户/ticket、登录会话、代理环境变量、FFmpeg/FFprobe 与可用磁盘空间；支持 `--json` 供 Agent 使用。
-- **校外 WebVPN 透传**：参考 [`buct-graduate-helper`](https://github.com/JackWPP/buct-graduate-helper) 的 wengine 方案，`sc.cmd webvpn login` 通过统一身份认证（学号/密码 + 可选短信 2FA）或浏览器 ticket 导入完成一次认证；之后命令前加 `--webvpn`，API 与点播 MP4（含 `:8010`）自动透传，已有智慧课堂 session 可直接复用。
+- **Electron / CLI / Skill 全量 WebVPN**：参考 [`buct-graduate-helper`](https://github.com/JackWPP/buct-graduate-helper) 的 wengine 方案。桌面端点击顶部 **WebVPN** 即可完成统一身份认证（学号/密码，按学校要求触发短信二次认证）或导入浏览器 `wengine_vpn_ticket*`；认证成功自动启用，所有接口与点播 MP4（含 `:8010` 非标准端口）经 `w.buct.edu.cn` 透传。CLI 对应 `sc.cmd webvpn login` 与全局 `--webvpn`（macOS/Linux 用 `./sc`）。
+- **凭据安全**：桌面端 WebVPN ticket 与可选 SSO 续签 Cookie 由 Electron `safeStorage` 加密保存在独立 `webvpn.bin`，不保存学号/密码，也不把凭据返回给渲染进程；CLI 保存在权限受控的 `.smartclass/webvpn.json`。ticket 过期时可自动尝试 SSO 静默续签，下载任务认证失效后界面可一键重新认证并自动继续。
 
-> WebVPN 透传当前在 **CLI / Agent Skill** 中提供；Electron 桌面端已接入直连 DNS 绕过，GUI 的 WebVPN 登录入口将在后续版本加入。详见 [CLI 手册](docs/cli.md) 与 [故障排查](docs/troubleshooting.md)。
+详见 [桌面端用户指南](docs/user-guide.md)、[CLI 手册](docs/cli.md) 与 [故障排查](docs/troubleshooting.md)。
 
 ### 🔐 隐私与安全
 
-- **不保存账号密码**；登录仅通过手机扫码或显式导入 CLI 会话。
-- 桌面端会话由 Electron `safeStorage`（Windows DPAPI）加密保存到本机 `session.bin`；渲染进程拿不到 Cookie。
+- **不保存账号密码**；智慧课堂通过手机扫码或显式导入 CLI 会话登录；WebVPN 统一认证的学号/密码仅用于本次加密登录请求，不落盘，短信验证码也不保存。
+- 桌面端会话由 Electron `safeStorage`（Windows DPAPI）加密保存到本机 `session.bin`；WebVPN ticket/SSO Cookie 加密保存到独立 `webvpn.bin`；渲染进程拿不到 Cookie 或 ticket 值。
 - 渲染进程启用 `contextIsolation`、禁用 `nodeIntegration`，并设置严格 CSP；网络请求只发生在主进程/Node 内核。
 - CLI 仅在仓库 `.smartclass/` 保存会话；`.smartclass/`、`downloads/`、`artifacts/`、`node_modules/`、`release/` 均被 Git 忽略。
 - 公开仓库/Release 不包含真实姓名、学号、账号 ID、Cookie、二维码、课堂截图或任何用户数据。
@@ -112,9 +118,10 @@
 
 ### 方式 A：直接下载桌面端（推荐）
 
-1. 打开 **[Releases · v0.3.0](https://github.com/JackWPP/buct-smartclass/releases/tag/v0.3.0)**，下载 `BUCT-SmartClass-0.3.0-portable.exe`。
+1. 打开 **[Releases · v0.4.0](https://github.com/JackWPP/buct-smartclass/releases/tag/v0.4.0)**，下载 `BUCT-SmartClass-0.4.0-portable.exe`。
 2. 可选：核对同页 `.sha256` 校验文件。
 3. 双击运行，用手机智慧课堂扫码并确认；随后搜索课程 → 点击卡片 → 选下载内容 → 加入下载队列。
+4. 校外/直连受限：点击顶部 **WebVPN**，用统一身份认证（学号/密码 + 按需短信验证码）或浏览器 ticket 导入完成一次认证；成功后扫码、列表、解析与下载自动透传。
 
 > 当前为未签名构建，Windows 可能提示“未知发布者”；确认来自本仓库 Release 后选择“仍要运行”。<br>
 > 详细操作见 **[桌面端用户指南](docs/user-guide.md)**。
@@ -134,7 +141,7 @@ $env:ELECTRON_RUN_AS_NODE = $null
 npm start
 
 # 或构建单文件便携版
-npm run dist     # -> ..\release\BUCT-SmartClass-0.3.0-portable.exe
+npm run dist     # -> ..\release\BUCT-SmartClass-0.4.0-portable.exe
 ```
 
 环境与打包细节见 **[开发与发布指南](docs/development.md)**。
@@ -229,31 +236,39 @@ flowchart LR
 | 文档 | 内容 |
 |---|---|
 | **[文档中心](docs/README.md)** | 所有文档入口与阅读路线 |
-| **[产品图库](docs/gallery.md)** | 9 张脱敏界面截图与逐图功能说明 |
-| **[桌面端用户指南](docs/user-guide.md)** | 安装、扫码、收藏、选轨、下载管理、数据位置、常见问题 |
-| **[CLI 使用手册](docs/cli.md)** | 命令、选轨、续传、退出码、示例与限制 |
+| **[产品图库](docs/gallery.md)** | 10 张脱敏界面截图与逐图功能说明 |
+| **[桌面端用户指南](docs/user-guide.md)** | 安装、扫码、WebVPN、收藏、选轨、下载管理、数据位置、常见问题 |
+| **[CLI 使用手册](docs/cli.md)** | 命令、WebVPN、选轨、续传、退出码、示例与限制 |
 | **[CLI 参数速查](skills/buct-smartclass/references/cli-reference.md)** | 所有参数、JSON 字段、输出标记、接口表 |
 | **[Agent Skill 说明](docs/agent-skill.md)** | 安装、更新、修复、卸载与提示词示例 |
 | **[技术架构](docs/architecture.md)** | 主进程/预加载/渲染/内核/下载器/CLI/Skill 设计与安全边界 |
 | **[开发与发布指南](docs/development.md)** | 环境、测试、Electron 打包、截图规范、发布流程 |
 | **[常见问题与故障排查](docs/troubleshooting.md)** | 启动、二维码、会话过期、暂停续传、合并失败、清理方式 |
 | **[许可证说明](docs/license.md)** | MITNC-1.0 能做什么、不能做什么、第三方组件 |
-| **[更新日志](CHANGELOG.md)** | v0.3.0 功能与验证记录 |
+| **[更新日志](CHANGELOG.md)** | v0.4.0 全量 WebVPN 与历史版本记录 |
 
 ## ✅ 已验证与已知限制
 
-**已验证（v0.3.0 开发期间）**
+**已验证（v0.4.0）**
 
-- Python 离线单测 **22/22**（原 8 项 + DNS/WebVPN 8 项 + 下载 5 项 + 终端二维码 1 项）、Node 内核单测 **8/8** 通过。
+- Python 离线单测 **22/22**（原 8 项 + DNS/WebVPN 8 项 + 下载 5 项 + 终端二维码 1 项）、Node 内核与 WebVPN 单测 **23/23**（`core.test.js` 8 项 + `webvpn.test.js` 15 项）通过。
+- Node WebVPN 单元测试覆盖 wengine AES-CFB 向量、AES-128-ECB/PKCS7 密码向量、端口/URL 重写、重定向分类、Cookie 域/路径隔离、统一认证表单加密、短信二次认证状态机、错误密码、SSO 静默续签、rawRequest 注入/轮换 ticket、过期自动续签、下载器经 WebVPN 重定向并 Range 续传、`SecureJsonStore` 加密往返与清理。
+- 真实 Electron 开发态与最终 **`0.4.0` 便携版**（隔离 `--data-dir`）冒烟通过：应用版本 `0.4.0`、内置 FFmpeg 可用、WebVPN 顶部/登录页入口可见、弹窗可打开并切换认证方式、`Esc` 可关闭；无 ticket 时 `webvpn:setEnabled(true)` 被拒绝且开关保持 `false`；无效 ticket 导入返回明确中文错误且不写入 `webvpn.bin`。
+- 实测 WebVPN 门户返回 `302 /login`、无效 ticket 校验返回 `expired`、透传请求被识别为 `WEBVPN_AUTH_REQUIRED`；CLI/Node 直连校园 DNS 解析、公开录播列表/解析、VOD Range 请求（HTTP 206）与 `doctor --json` 正常。
+- `0.4.0` 便携版构建成功（约 197.3 MB），发布前记录 SHA-256；最终打包文件内置本次全部桌面端与 WebVPN 代码。
+
+**历史实测（v0.3.0）**
+
 - CLI 真实登录后读取 897 条录播；3:21 录播下载 74.94 MB，10 MB 截断后续传 SHA-256 与完整文件一致；90 分钟双段合并约 1.30 GB，边界可正常解码。
 - Electron 界面实测：收藏、搜索、详情解析、50.71 MB VGA 真实下载、36% 暂停 → 继续 → 100% 完成，任务记录持久化。
-- 最终便携版成功启动：版本 0.3.0、内置 FFmpeg 可用、二维码登录页正常显示。
 
 **已知限制**
 
 - 站点会话约 **1 小时**过期；过期后桌面端自动回到扫码页，CLI 需重新 `login`。重新登录后桌面端失败任务可点“继续”。
-- 最终打包版在测试期间会话过期且未再次完成“全新扫码 → 完整下载”的复测；同一 Node 内核与界面已在开发态和有效会话的构建中验证。
-- WebVPN 登录与直连 DNS 已通过单元测试/URL 向量/门户探测验证；真实 SSO 登录需要用户本人在自己终端完成，自动化测试未使用任何真实学号密码。
+- **真实 SSO 学号/密码/短信登录未使用真实凭据做自动化实测**：加密向量、登录表单、短信挑战、静默续签与界面 IPC 交互已由单测/mock 和无效 ticket 实测覆盖；首次使用需用户本人在桌面端或终端完成认证。
+- `0.4.0` 便携版在空数据目录冒烟，未获得真实账号会话，因此**未重复完成“全新扫码 → 完整下载”的真实账号链路**；该链路的内核在 v0.3.0 有效会话下实测，本次新增 WebVPN 媒体续传由本地 HTTP 测试覆盖。
+- WebVPN 仅透传本项目所需校园站点（`*.smartclass.cn`、`w.buct.edu.cn` 等），不是通用代理；真实页面若改版，SSO 页面字段可能需要同步更新。
+- 桌面端会话与 WebVPN 凭据各自独立；WebVPN 过期时需重新认证/导入 ticket，退出 WebVPN 不会退出智慧课堂账号。
 - 不支持：带播放密码/答题的录播、纯云端点播（无本地分段）、仅提供 `DownFileUrl` 的资源。
 - 仅适配 `buct.smartclass.cn` 当前接口；站点升级可能需要更新 CSRF 或解析逻辑。
 - 桌面端仅提供 Windows x64 未签名便携版；Windows SmartScreen 可能提示未知发布者。

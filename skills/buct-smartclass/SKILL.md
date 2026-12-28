@@ -26,7 +26,7 @@ description: "使用本仓库的 BUCT 智慧课堂 CLI（sc.cmd / python smartcl
 
 - 用户明确要“打开界面/点几下下载/管理收藏”时，运行仓库根的 `sc-gui.cmd`（优先启动 `release\BUCT-SmartClass-*-portable.exe`，否则启动 `desktop` 的 Electron 开发版）。自动化全流程仍用本 Skill 的 CLI 步骤，不依赖 GUI。
 - Electron 界面提供：扫码登录、导入本 CLI 的 `.smartclass/session.json`、课程搜索、收藏、主画面/课件录屏/全部机位选择、下载队列、暂停/继续、播放与打开文件夹。
-- 桌面端有自己的运行数据目录（Electron `userData/data`：加密的 `session.bin`、`favorites.json`、`downloads.json`、`settings.json`），与仓库 `.smartclass/` 不共享。界面里“导入会话”读取的是本 CLI 的 `session.json`，不会把它复制到 Git 或日志。
+- 桌面端有自己的运行数据目录（Electron `userData/data`：加密的 `session.bin`、`webvpn.bin`、`favorites.json`、`downloads.json`、`settings.json`），与仓库 `.smartclass/` 不共享。界面里“导入会话”读取的是本 CLI 的 `session.json`，不会把它复制到 Git 或日志。桌面端也支持完整 WebVPN：顶部 **WebVPN** 弹窗可完成统一身份认证/短信二次认证或导入浏览器 ticket，认证成功后扫码、列表、解析、下载全链路透传；桌面端与 CLI 的 WebVPN 凭据相互独立。
 - 桌面端改版/打包问题看 `README.md` 的 Desktop 章节；CLI 下载、合并与校验的约定仍是本 Skill 的核心。
 
 ## 前置条件

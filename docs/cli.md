@@ -211,7 +211,7 @@ pwsh -File .\skills\buct-smartclass\scripts\verify-download.ps1 -Path "D:\BUCT\<
 - 仅针对 `buct.smartclass.cn` 当前网页接口实现；若站点更换 CSRF 算法、接口字段或登录方式，需要更新代码。
 - 遵守你的学校/平台使用条款，仅下载你有权访问的课程供个人学习。
 
-## 8. 网络诊断、Clash 与 DNS 直连（v0.3.0 CLI 增强）
+## 8. 网络诊断、Clash 与 DNS 直连（v0.4.0 CLI）
 
 CLI 现在内置两层 DNS：直接向 `202.4.130.101`（校园 DNS）、`223.5.5.5`、`119.29.29.29` 查询 A 记录，并拒绝 `198.18.0.0/15` 等 Clash/TUN 伪 IP；随后把真实 IP 固定到 HTTPS 连接中，同时保留原 Host 与 TLS SNI。同时显式绕过 `HTTP(S)_PROXY/ALL_PROXY` 环境变量，避免请求被代理再次改写到伪 IP 或形成环路。
 
@@ -229,7 +229,7 @@ sc.cmd --no-direct-dns doctor    # 排查：临时使用系统 DNS
 - `--base-url` 仍可指向其它站点，但直连 DNS、证书放行与 WebVPN 编码主要针对 `*.smartclass.cn` / `buct.edu.cn` 设计。
 - Clash 环境建议保留代理软件即可，不需要为了本项目完全关闭它；先看 `doctor` 中“直连 DNS 服务器”和 `https://buct.smartclass.cn` 的直连结果。
 
-## 9. 校外访问：WebVPN 透传（v0.3.0 CLI 增强）
+## 9. 校外访问：WebVPN 透传（v0.4.0）
 
 CLI 参考了同作者项目 [`JackWPP/buct-graduate-helper`](https://github.com/JackWPP/buct-graduate-helper) 的 BUCT wengine WebVPN 方案：
 
@@ -271,6 +271,6 @@ sc.cmd --webvpn download 1 --track VGA --out D:\BUCT
 - ticket 过期时先尝试用留存 SSO Cookie 静默续签；失败会提示重新 `webvpn login`。
 - WebVPN 请求仍走直连 DNS 解析 `w.buct.edu.cn`；所有请求绕过系统代理。
 
-> **范围**：WebVPN 透传当前在 CLI 与 Agent Skill 中提供；Electron 桌面端已接入直连 DNS 绕过，但 GUI 尚未提供 WebVPN 登录入口。需要校外下载时请用本 CLI，或在有有效 WebVPN ticket 的终端中处理。
+> **范围**：WebVPN 透传在 **CLI、Agent Skill 与 Electron 桌面端**均完整提供。桌面端点击顶部 **WebVPN** 即可用统一身份认证（含短信二次认证）或浏览器 ticket 导入，认证成功后自动启用并覆盖扫码/列表/解析/下载全链路。CLI 与桌面端的 WebVPN 凭据各自独立保存：CLI 在 `.smartclass/webvpn.json`，桌面端由系统安全存储加密在 `userData/data/webvpn.bin`。
 
 返回：[文档中心](README.md) · [Agent Skill 说明](agent-skill.md) · [故障排查](troubleshooting.md)

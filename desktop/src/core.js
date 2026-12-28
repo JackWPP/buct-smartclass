@@ -33,6 +33,36 @@ class ApiError extends SmartClassError {
   }
 }
 
+class WebVpnError extends SmartClassError {
+  constructor(message, code = 'WEBVPN_ERROR') {
+    super(message, code);
+  }
+}
+
+class WebVpnAuthRequired extends WebVpnError {
+  constructor(message = '尚未完成 WebVPN 认证，请先登录 WebVPN。') {
+    super(message, 'WEBVPN_AUTH_REQUIRED');
+  }
+}
+
+class WebVpnExpired extends WebVpnError {
+  constructor(message = 'WebVPN 会话已失效，请重新认证。') {
+    super(message, 'WEBVPN_EXPIRED');
+  }
+}
+
+class WebVpnAuthError extends WebVpnError {
+  constructor(message = 'WebVPN 认证失败。') {
+    super(message, 'WEBVPN_AUTH_FAILED');
+  }
+}
+
+class NetworkError extends SmartClassError {
+  constructor(message, code = 'NETWORK_ERROR') {
+    super(message, code);
+  }
+}
+
 class PauseRequested extends Error {
   constructor() {
     super('用户暂停了下载');
@@ -218,6 +248,25 @@ function parseCookieHeader(raw) {
   return map;
 }
 
+function mergeCookieHeaders(...headers) {
+  const merged = new Map();
+  for (const header of headers) {
+    if (!header) continue;
+    for (const part of String(header).split(';')) {
+      const idx = part.indexOf('=');
+      if (idx <= 0) continue;
+      merged.set(part.slice(0, idx).trim(), part.slice(idx + 1).trim());
+    }
+  }
+  return [...merged.entries()].map(([name, value]) => `${name}=${value}`).join('; ');
+}
+
+function isCampusHost(hostname) {
+  const host = String(hostname || '').toLowerCase();
+  return host === 'buct.edu.cn' || host.endsWith('.buct.edu.cn')
+    || host === 'smartclass.cn' || host.endsWith('.smartclass.cn');
+}
+
 function sanitizeCourse(item) {
   return {
     NewID: String(item.NewID || ''),
@@ -262,82 +311,187 @@ function chooseTracks(segments, mode = 'auto') {
   return { groups, labels };
 }
 
-function rawRequest(target, options = {}) {
+function normalizeNetworkError(error) {
+  if (error instanceof SmartClassError || (error && error.name === 'PauseRequested')) return error;
+  return new NetworkError(`网络请求失败：${error.message}`);
+}
+
+function openRequest(target, options = {}) {
   const {
     method = 'GET',
     headers = {},
     body = null,
     timeout = 30000,
-    redirects = 5,
-    maxBytes = 64 * 1024 * 1024,
   } = options;
   return new Promise((resolve, reject) => {
     let parsed;
     try {
       parsed = new URL(target);
-    } catch (error) {
+    } catch {
       reject(new SmartClassError(`无效的 URL：${target}`));
       return;
     }
     const transport = parsed.protocol === 'http:' ? http : https;
-    const request = transport.request(
-      parsed,
-      {
-        method,
-        rejectUnauthorized: false,
-        lookup: dnsResolver.lookup,
-        headers: {
-          'User-Agent': USER_AGENT,
-          Accept: '*/*',
-          ...headers,
+    let settled = false;
+    let request;
+    try {
+      request = transport.request(
+        parsed,
+        {
+          method,
+          rejectUnauthorized: !isCampusHost(parsed.hostname),
+          lookup: dnsResolver.lookup,
+          headers: {
+            'User-Agent': USER_AGENT,
+            Accept: '*/*',
+            ...headers,
+          },
         },
-      },
-      (response) => {
-        const status = response.statusCode || 0;
-        const location = response.headers.location;
-        if ([301, 302, 303, 307, 308].includes(status) && location && redirects > 0) {
-          response.resume();
-          const next = new URL(location, parsed).toString();
-          rawRequest(next, { ...options, redirects: redirects - 1 }).then(resolve, reject);
-          return;
-        }
-        const chunks = [];
-        let size = 0;
-        response.on('data', (chunk) => {
-          size += chunk.length;
-          if (size > maxBytes) {
-            request.destroy(new SmartClassError('响应内容超过允许大小。'));
-            return;
-          }
-          chunks.push(chunk);
-        });
-        response.on('end', () => {
-          resolve({
-            statusCode: status,
-            headers: response.headers,
-            body: Buffer.concat(chunks),
-          });
-        });
-        response.on('error', reject);
-      },
-    );
-    request.setTimeout(timeout, () => request.destroy(new SmartClassError('网络请求超时，请检查网络后重试。')));
+        (response) => {
+          settled = true;
+          resolve({ request, response, url: parsed });
+        },
+      );
+    } catch (error) {
+      reject(normalizeNetworkError(error));
+      return;
+    }
+    if (typeof options.onRequest === 'function') options.onRequest(request);
+    request.setTimeout(timeout, () => request.destroy(new NetworkError('网络请求超时，请检查网络后重试。', 'NETWORK_TIMEOUT')));
     request.on('error', (error) => {
-      if (error instanceof SmartClassError) reject(error);
-      else reject(new SmartClassError(`网络请求失败：${error.message}`));
+      if (!settled) {
+        settled = true;
+        reject(normalizeNetworkError(error));
+      }
     });
-    if (body) request.write(body);
+    if (body !== null && body !== undefined) request.write(body);
     request.end();
   });
 }
 
+function absorbWebVpnCookies(response, webvpn) {
+  if (!webvpn) return;
+  const raw = response.headers['set-cookie'];
+  const list = Array.isArray(raw) ? raw : raw ? [raw] : [];
+  const kept = typeof webvpn.absorbSetCookies === 'function' ? webvpn.absorbSetCookies(list) : list;
+  if (kept && kept.length) response.headers['set-cookie'] = kept;
+  else delete response.headers['set-cookie'];
+}
+
+async function requestWithRedirects(target, options = {}) {
+  const redirects = options.redirects === undefined ? 5 : Number(options.redirects);
+  const webvpn = options.webvpn || null;
+  let current = target;
+  let method = options.method || 'GET';
+  let body = options.body === undefined ? null : options.body;
+  for (let hop = 0; hop <= redirects; hop += 1) {
+    let requestTarget = current;
+    if (webvpn) requestTarget = webvpn.wrapUrl(current);
+    const headers = { ...(options.headers || {}) };
+    if (webvpn) {
+      const ticket = webvpn.cookieHeader();
+      if (ticket) headers.Cookie = mergeCookieHeaders(headers.Cookie, ticket);
+    }
+    const { request, response, url } = await openRequest(requestTarget, { ...options, method, body, headers });
+    absorbWebVpnCookies(response, webvpn);
+    const status = response.statusCode || 0;
+    const location = response.headers.location;
+    if ([301, 302, 303, 307, 308].includes(status) && location && hop < redirects) {
+      response.resume();
+      let next;
+      if (webvpn) next = webvpn.rewriteLocation(url.toString(), location);
+      else next = new URL(location, url).toString();
+      if (status === 303 || ((status === 301 || status === 302) && method === 'POST')) {
+        method = 'GET';
+        body = null;
+      }
+      current = next;
+      continue;
+    }
+    return { request, response, url };
+  }
+  throw new NetworkError('重定向次数过多。', 'TOO_MANY_REDIRECTS');
+}
+
+async function withWebVpnRetry(webvpn, operation) {
+  try {
+    if (webvpn) await webvpn.ensureTicket();
+    return await operation();
+  } catch (error) {
+    if (!webvpn || !error || error.code !== 'WEBVPN_EXPIRED') throw error;
+    let renewed = false;
+    try {
+      renewed = await webvpn.renewSilently();
+    } catch {
+      renewed = false;
+    }
+    if (!renewed) throw new WebVpnAuthRequired('WebVPN 会话已失效或无法续签，请重新登录 WebVPN。');
+    return operation();
+  }
+}
+
+async function rawRequest(target, options = {}) {
+  const webvpn = options.webvpn || null;
+  const {
+    maxBytes = 64 * 1024 * 1024,
+  } = options;
+  return withWebVpnRetry(webvpn, async () => {
+    const { request, response } = await requestWithRedirects(target, options);
+    return new Promise((resolve, reject) => {
+      const chunks = [];
+      let size = 0;
+      let settled = false;
+      const fail = (error) => {
+        if (settled) return;
+        settled = true;
+        reject(normalizeNetworkError(error));
+      };
+      response.on('data', (chunk) => {
+        size += chunk.length;
+        if (size > maxBytes) {
+          fail(new SmartClassError('响应内容超过允许大小。', 'RESPONSE_TOO_LARGE'));
+          response.destroy();
+          return;
+        }
+        chunks.push(chunk);
+      });
+      response.on('end', () => {
+        if (settled) return;
+        settled = true;
+        resolve({
+          statusCode: response.statusCode || 0,
+          headers: response.headers,
+          body: Buffer.concat(chunks),
+        });
+      });
+      response.on('error', fail);
+      response.on('aborted', () => {
+        if (!settled) {
+          try {
+            request.destroy();
+          } catch {
+            // ignore
+          }
+          fail(new NetworkError('响应连接被中断。', 'RESPONSE_ABORTED'));
+        }
+      });
+    });
+  });
+}
+
+async function openStream(target, options = {}) {
+  const webvpn = options.webvpn || null;
+  return withWebVpnRetry(webvpn, () => requestWithRedirects(target, options));
+}
+
 class SmartClassClient {
-  constructor({ baseUrl = DEFAULT_BASE_URL, cookieHeader = '', csrfKey = DEFAULT_CSRF_KEY, timeout = 30000 } = {}) {
+  constructor({ baseUrl = DEFAULT_BASE_URL, cookieHeader = '', csrfKey = DEFAULT_CSRF_KEY, timeout = 30000, webvpn = null } = {}) {
     this.baseUrl = baseUrl.replace(/\/+$/, '');
     this.csrfKey = csrfKey;
     this.timeout = timeout;
     this.clockOffset = 0;
     this.cookies = parseCookieHeader(cookieHeader);
+    this.webvpn = webvpn || null;
   }
 
   setCookieHeader(raw) {
@@ -374,7 +528,10 @@ class SmartClassClient {
 
   async syncClock() {
     try {
-      const response = await rawRequest(this._url('/UserSpace/CourseList.aspx').toString(), { timeout: this.timeout });
+      const response = await rawRequest(this._url('/UserSpace/CourseList.aspx').toString(), {
+        timeout: this.timeout,
+        webvpn: this.webvpn,
+      });
       const serverMs = Date.parse(response.headers.date || '');
       if (Number.isFinite(serverMs)) {
         const diff = serverMs - Date.now();
@@ -405,7 +562,13 @@ class SmartClassClient {
         payload = JSON.stringify(body);
         headers['Content-Type'] = 'application/json';
       }
-      const response = await rawRequest(url, { method, headers, body: payload, timeout: this.timeout });
+      const response = await rawRequest(url, {
+        method,
+        headers,
+        body: payload,
+        timeout: this.timeout,
+        webvpn: this.webvpn,
+      });
       this.setCookieHeader(response.headers['set-cookie']);
       const contentType = String(response.headers['content-type'] || '').toLowerCase();
       const text = response.body.toString('utf8').replace(/^\uFEFF/, '').trim();
@@ -509,7 +672,11 @@ class SmartClassClient {
       const segment = rawSegments[pos];
       const indexUrl = segment.IndexJsonFileUri;
       if (!indexUrl) continue;
-      const response = await rawRequest(indexUrl, { headers: { Referer: `${this.baseUrl}/` }, timeout: this.timeout });
+      const response = await rawRequest(indexUrl, {
+        headers: { Referer: `${this.baseUrl}/` },
+        timeout: this.timeout,
+        webvpn: this.webvpn,
+      });
       if (response.statusCode !== 200) throw new SmartClassError(`读取第 ${pos + 1} 段清单失败（HTTP ${response.statusCode}）。`);
       const idx = parseIndexJson(response.body.toString('utf8'));
       const parsed = new URL(indexUrl);
@@ -551,6 +718,7 @@ class SmartClassClient {
         method: 'HEAD',
         headers: { Referer: `${this.baseUrl}/` },
         timeout: 20000,
+        webvpn: this.webvpn,
       });
       const length = Number(response.headers['content-length']);
       if (response.statusCode >= 200 && response.statusCode < 400 && Number.isFinite(length) && length > 0) {
@@ -604,6 +772,11 @@ module.exports = {
   SmartClassError,
   SessionExpired,
   ApiError,
+  WebVpnError,
+  WebVpnAuthRequired,
+  WebVpnExpired,
+  WebVpnAuthError,
+  NetworkError,
   PauseRequested,
   parseDnsServers,
   isFakeIp,
@@ -615,8 +788,13 @@ module.exports = {
   safeFilename,
   parseIndexJson,
   parseCookieHeader,
+  mergeCookieHeaders,
+  isCampusHost,
   sanitizeCourse,
   chooseTracks,
+  openRequest,
+  requestWithRedirects,
+  openStream,
   rawRequest,
   SmartClassClient,
   inspectVideo,

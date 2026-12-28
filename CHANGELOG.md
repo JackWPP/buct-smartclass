@@ -2,10 +2,19 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 的基本格式，版本号使用语义化版本。
 
-## [Unreleased]
+## [0.4.0] - 2026-12-28
+
+**全量 WebVPN、跨平台 CLI 与新版桌面端。** 桌面端与 CLI 现在都能只认证一次 WebVPN，并以 `w.buct.edu.cn` 透传扫码登录、课程列表、录播解析、轨道探测与 MP4 下载；同时升级桌面端界面、CLI 下载体验与发布版本。
 
 ### Added
 
+- **Electron 桌面端 WebVPN（全链路）**
+  - 新增 `desktop/src/webvpn.js`：纯 Node 实现 AES-128-CFB wengine 主机编码（含非标准端口）、AES-128-ECB/PKCS7 统一身份认证密码加密、Cookie 域/路径隔离与 ticket 轮换。
+  - 顶部 WebVPN 入口与品牌化弹窗：支持**统一身份认证（学号 + 密码 + 短信二次认证）**、**导入浏览器 `wengine_vpn_ticket*`**、状态检查/静默续签、启用/关闭透传与退出 WebVPN。
+  - 一次认证后自动启用；`auth:startQr` / `pollQr` / `whoami` / `courses` / `inspect` / 下载队列全部透传，下载器复用同一通道并支持 302 重定向、ticket 轮换与 `Range` 断点续传。
+  - 密码只用于本次认证且不落盘；ticket 与可选 SSO Cookie 由 Electron `safeStorage` 加密保存在独立 `userData/data/webvpn.bin`，渲染进程不接触凭据值。
+  - WebVPN 认证失效时下载任务标记 `WEBVPN_AUTH_REQUIRED`，界面提供“重新认证 WebVPN”；成功后自动继续因此失败的任务。正在运行的任务保留启动时的通道，新任务使用最新开关状态。
+  - 新增“校外访问 · WebVPN”界面截图与使用指南；版本升级至 `0.4.0`。
 - **CLI 智能网络层（`buct_net.py`）**
   - 直连 DNS：默认直接询问校园 DNS `202.4.130.101`，回退 `223.5.5.5`、`119.29.29.29`；过滤 `198.18.0.0/15` 等 Clash/TUN 伪 IP，系统 DNS 仅作兜底。
   - 固定真实 IP 的 HTTPS 连接保留原 Host/SNI，并显式绕过 `HTTP(S)_PROXY/ALL_PROXY` 环境变量，降低代理对校园站点解析与下载的干扰。
@@ -21,20 +30,21 @@
 - **下载体验**
   - 终端实时进度（总百分比、字节、速度、ETA）；非 TTY/Agent 每约 10% 输出 `[进度]`；`--quiet` 静音；计划阶段 HEAD 探测大小并检查目标磁盘可用空间。
   - 大小匹配的成片/分段默认直接跳过；多段最终成片已存在且 ffprobe 时长正常时整条任务 `[跳过]`；`--force` 强制重新下载/处理；`--dry-run` 展示本次仍需字节。
-- **Electron 内核 DNS 绕过**：`desktop/src/core.js` 与下载器注入直连解析器，过滤伪 IP 并回退下一个服务器；新增对应单测。
+- **Electron 内核 DNS 绕过**：`desktop/src/core.js` 与下载器注入直连解析器，过滤伪 IP 并回退下一个服务器；网络请求统一走 `openRequest` / `rawRequest` / `openStream`，支持 WebVPN 重定向改写与一次失效续签重试。
 - **Agent Skill**：新增 `diagnose.ps1`、`start-login.ps1 -WebVpn`；SKILL.md 与 CLI 参考补齐网络诊断、WebVPN、终端二维码、收藏/历史与跨平台说明。
-- **测试与文档**：Python 22 项（新增 `test_network.py`、`test_download.py`、终端二维码用例），Node 8 项；README、CLI 手册、故障排查、架构、开发指南同步更新。
+- **测试与文档**：Python 22 项（新增 `test_network.py`、`test_download.py`、终端二维码用例），Node 23 项（新增 `tests/webvpn.test.js` 15 项：加密向量、URL/重定向、Cookie 域隔离、SSO/短信流程 mock、静默续签、直连/透传请求、ticket 轮换、WebVPN 媒体续传、加密凭据存储往返）；README、CLI 手册、用户指南、故障排查、架构、产品图库、开发指南同步更新为 `0.4.0`。
 
 ### Fixed
 
 - 断点续传 HTTP 206 校验 `Content-Range` 起点；HTTP 416 自动重置无效断点；HTTP 401/403（签名过期）快速失败并保留 `.part`，404 不再无意义重试；`.part` 大于预期大小时重置。
 - 修正仓库中 `wct.smartclass.cn` 拼写为 `buct.smartclass.cn`。
+- 修复 WebVPN 请求在跨主机/绝对路径重定向下丢失目标前缀、ticket 未随响应轮换及失效后不自动重试的问题。
 
 ### Notes
 
-- 本条目尚未发布新版本或新标签；`v0.3.0` 标签及其现有 Release 二进制保持不变。Electron portable 本轮未重建，不包含本次 DNS 改动。
-- WebVPN 透传当前仅提供于 CLI/Agent Skill；Electron GUI 已接入直连 DNS，但尚未提供 WebVPN 登录入口。
-- 已验证 AES/token 测试向量、WebVPN URL 与重定向逻辑、校园 DNS 直连解析与 HTTPS、VOD Range 请求、诊断命令、下载计划与本地 Range/跳过/403 测试；真实 SSO 账号密码/短信登录未自动化实测。
+- 发布产物为 `BUCT-SmartClass-0.4.0-portable.exe`，内置 Electron、FFmpeg 与 FFprobe；标签 `v0.4.0` 对应本次提交，旧版 `v0.3.0` 保持不变。
+- 真实学号/密码/短信验证码登录未使用真实凭据做自动化测试；协议、加密向量、表单加密、短信挑战状态机与 IPC 交互已通过单元测试/mock 与无效 ticket 实测覆盖。首次使用请在本人终端/桌面端完成认证。
+- WebVPN 透传仅面向本项目所需的校园站点（`*.smartclass.cn` 与 `w.buct.edu.cn` / `sidportal.buct.edu.cn`）；不会把凭据发往其它域名。
 
 ## [0.3.0] - 2026-12-28
 
@@ -87,4 +97,5 @@
 - `.smartclass/`、`downloads/`、`artifacts/`、`desktop/node_modules/`、`release/` 均在 `.gitignore` 中。
 - 站点私有证书仅在 `*.smartclass.cn` 范围内兼容放行。
 
+[0.4.0]: https://github.com/JackWPP/buct-smartclass/releases/tag/v0.4.0
 [0.3.0]: https://github.com/JackWPP/buct-smartclass/releases/tag/v0.3.0

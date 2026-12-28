@@ -16,13 +16,13 @@
 |---|---|
 | 操作系统 | Windows 10 / 11 x64 |
 | 磁盘空间 | 程序约 200 MB；另需为录播预留 1–2 GB/节 |
-| 网络 | 可访问 `https://buct.smartclass.cn` 及其点播子域 |
-| 登录方式 | 手机端智慧课堂扫码（推荐）或导入 CLI 会话 |
+| 网络 | 直连可访问 `https://buct.smartclass.cn` 及其点播子域；校外/受限网络使用内置 WebVPN |
+| 登录方式 | 手机端智慧课堂扫码（推荐）或导入 CLI 会话；校外可先完成 WebVPN 统一认证 |
 | 额外依赖 | 无。便携版已内置 Electron、FFmpeg、FFprobe |
 
 ### 启动方式
 
-1. 打开 [Releases](https://github.com/JackWPP/buct-smartclass/releases/latest)，下载 `BUCT-SmartClass-0.3.0-portable.exe`。
+1. 打开 [Releases](https://github.com/JackWPP/buct-smartclass/releases/latest)，下载 `BUCT-SmartClass-0.4.0-portable.exe`。
 2. 可选：用 Release 中的 `.sha256` 文件核对下载完整性。
 3. 双击运行。程序为未签名构建，Windows 可能提示“未知发布者”，选择“更多信息 → 仍要运行”即可。
 4. 首次启动需要解压内置运行时，通常等待 10–20 秒；之后会看到扫码登录页。
@@ -57,6 +57,23 @@
 ### 切换账号
 
 点击左下角账号卡片右侧的切换图标：扫描新账号并确认后，新会话会替换当前登录态；若点击登录页“返回课程库”则不改变原账号。
+
+## 2.5 校外访问：WebVPN 透传
+
+![WebVPN 设置弹窗（合成演示状态）](assets/screenshot-webvpn.webp)
+
+在校外或直连/Clash DNS 受限时，桌面端可以完整经 BUCT 网页版 VPN（`w.buct.edu.cn`）访问智慧课堂：
+
+1. 点击顶部 **WebVPN**，或登录页下方的“校外访问 · 配置 WebVPN 透传”。
+2. 选择 **统一身份认证**：输入学号和统一身份认证密码。密码只用于本次 AES 加密登录，不保存到本机；若学校要求，程序会自动发送短信验证码并切换到验证码输入步骤（可重新发送或返回重新登录）。
+3. 也可以切换到 **导入浏览器 Ticket**：先在浏览器登录 WebVPN，再从开发者工具复制 Cookie 中 `wengine_vpn_ticket*` 条目粘贴验证。
+4. 认证成功后自动启用透传，顶部入口显示 **WebVPN 已启用**。之后扫码登录、课程列表、录播解析、轨道探测与 MP4 下载（含 `:8010` 非标准端口和重定向）全部经 WebVPN；已有智慧课堂会话可直接复用。
+5. 再次打开 WebVPN 弹窗可以：检查 ticket 状态、切换透传开关、更新凭据（重新认证/导入）或退出 WebVPN。
+
+- **静默续签**：统一身份认证成功后，程序会留存非 ticket 的 SSO Cookie；ticket 过期时先尝试静默换新，失败才要求重新认证。
+- **下载恢复**：WebVPN 认证失效导致的失败任务会标记 `WEBVPN_AUTH_REQUIRED`，下载卡片提供“重新认证 WebVPN”；认证成功后会自动继续这些任务。正在下载的任务沿用启动时的通道，新任务遵循最新开关。
+- **凭据隔离**：WebVPN ticket 与 SSO Cookie 由 Electron `safeStorage`（Windows DPAPI）加密保存到独立 `webvpn.bin`；渲染进程与日志均不接触其值。退出 WebVPN 不会退出智慧课堂账号。
+- Clash/系统代理环境也可优先尝试直连 DNS；如果校园 DNS 被阻断或资源仍无法访问，再启用 WebVPN。WebVPN 仅透传本项目所需的校园站点（`*.smartclass.cn`、`w.buct.edu.cn` 等），不是通用代理。
 
 ## 3. 课程库
 
@@ -160,9 +177,10 @@
 | 文件 | 内容 |
 |---|---|
 | `session.bin` | 经 Electron `safeStorage`（DPAPI）加密的会话 Cookie（勿分享） |
+| `webvpn.bin` | 经 `safeStorage` 加密的 WebVPN ticket 与可选 SSO 续签 Cookie（勿分享） |
 | `favorites.json` | 收藏课程快照 |
 | `downloads.json` | 下载任务、进度、输出路径、错误/完成信息 |
-| `settings.json` | 保存目录等界面设置 |
+| `settings.json` | 保存目录、WebVPN 透传开关等界面设置 |
 | `startup-error.log` | 仅当通过命令行导入会话失败时写入的诊断信息 |
 
 下载的成片位于你设置的保存目录或默认的 `Downloads\BUCT智慧课堂录播`。
@@ -178,6 +196,9 @@
 | 二维码不显示或扫码没反应 | 点击“刷新二维码”；确认手机端登录的是有权限的账号；检查网络与系统时间 |
 | 提示“登录已过期/请重新扫码” | 服务端会话约 1 小时失效；重新扫码，随后到下载管理点击失败任务的“继续” |
 | 点击下载后失败，提示“需要重新登录” | 先在下载管理点“重新登录”，扫码后再点“继续” |
+| 直连失败或提示 DNS/198.18 伪 IP；网络在校外 | 保持直连 DNS 默认设置；点击顶部 **WebVPN** 完成统一认证或导入 ticket，认证成功后自动切到透传，列表会自动刷新 |
+| 提示“WebVPN 凭据已失效/需要重新认证” | 打开顶部 WebVPN 弹窗，点击“更新凭据”重新认证或导入新 ticket；下载失败任务认证后会自动继续 |
+| 登录二维码提示需要 WebVPN 认证 | 先完成 WebVPN 弹窗认证，程序会自动重新生成扫码二维码 |
 | 下载到一半暂停后继续没有反应？ | 暂停/继续有很短的状态切换时间，稍等 1 秒；若仍无变化可看任务状态是否已变回“排队中/下载中” |
 | 合并失败：没有找到 ffmpeg | 便携版已内置 FFmpeg；请使用最新 Release。开发版请从 `desktop` 执行 `npm run dist` 后使用自带二进制 |
 | 合并后时长偏差警告 | 分段保留在 `parts/`，可尝试重新下载或手动用 FFmpeg 检查；不要直接删除 `.part`/分段 |
@@ -190,8 +211,8 @@
 ## 9. 更新、卸载与隐私
 
 - **更新**：关闭应用，下载新版便携版覆盖旧文件即可；用户数据位于 `userData/data`，不会因替换程序而丢失。
-- **清理登录状态**：在应用内切换账号只覆盖旧会话；若需彻底退出，删除 `userData/data/session.bin`。
+- **清理登录状态**：在应用内切换账号只覆盖旧会话；若需彻底退出，删除 `userData/data/session.bin`。WebVPN 凭据独立保存在 `webvpn.bin`，可在 WebVPN 弹窗点击“退出 WebVPN”，或直接删除该文件。
 - **清理收藏/下载记录**：删除对应 `favorites.json` / `downloads.json`；不会删除已下载文件。
 - **卸载**：删除便携版 `.exe` 与 `userData` 目录（保留下载目录中想保留的视频）。
 
-桌面端不会向任何非 `smartclass.cn` 域名发送登录凭据；原始课程学习数据仍以学校平台为准。本项目与北京化工大学及平台运营方无关，请仅用于自己有权限访问的课程。
+桌面端直连时只向 `smartclass.cn` 相关站点发送智慧课堂 Cookie；启用 WebVPN 时，WebVPN ticket / SSO Cookie 仅发送给 `w.buct.edu.cn` / `sidportal.buct.edu.cn`，智慧课堂 Cookie 则经 WebVPN 透传给校园目标站点，不会发往其它第三方。原始课程学习数据仍以学校平台为准。本项目与北京化工大学及平台运营方无关，请仅用于自己有权限访问的课程。

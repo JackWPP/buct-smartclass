@@ -8,7 +8,7 @@
 ## 1. 提交 Issue 前
 
 1. 搜索现有 Issues，避免重复。
-2. 确认使用最新 Release（当前 v0.3.0）；旧版本问题可能已修复。
+2. 确认使用最新 Release（当前 v0.4.0）；旧版本问题可能已修复。
 3. 准备好最小复现信息：系统版本、入口（桌面端 / CLI / Skill）、操作步骤、实际与预期结果、完整报错文字。
 4. **先脱敏**：删除姓名、学号、账号 ID、Cookie、二维码、`session.json`、带有个人信息的截图。请不要把 `session.json` 或二维码内容贴进 Issue。
 
@@ -27,7 +27,7 @@ cd buct-smartclass
 # Python CLI 离线测试（22 项）
 python -m unittest discover -s tests -v
 
-# Electron 桌面端测试（8 项）
+# Electron 桌面端测试（23 项）
 cd desktop
 npm install
 node node_modules\electron\install.js   # 仅当 npm 禁止安装脚本、electron.exe 缺失时

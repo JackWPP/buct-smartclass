@@ -36,6 +36,55 @@ class JsonStore {
   }
 }
 
+class SecureJsonStore {
+  constructor(filePath, safeStorage) {
+    this.filePath = filePath;
+    this.safeStorage = safeStorage;
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  }
+
+  save(data) {
+    const payload = JSON.stringify(data);
+    let filePayload;
+    if (this.safeStorage.isEncryptionAvailable()) {
+      filePayload = `enc:${this.safeStorage.encryptString(payload).toString('base64')}`;
+    } else {
+      filePayload = `plain:${Buffer.from(payload, 'utf8').toString('base64')}`;
+    }
+    const tmp = `${this.filePath}.tmp`;
+    fs.writeFileSync(tmp, filePayload, { encoding: 'utf8', mode: 0o600 });
+    fs.renameSync(tmp, this.filePath);
+  }
+
+  load() {
+    if (!fs.existsSync(this.filePath)) return null;
+    try {
+      const raw = fs.readFileSync(this.filePath, 'utf8');
+      let json;
+      if (raw.startsWith('enc:')) {
+        if (!this.safeStorage.isEncryptionAvailable()) return null;
+        json = this.safeStorage.decryptString(Buffer.from(raw.slice(4), 'base64'));
+      } else if (raw.startsWith('plain:')) {
+        json = Buffer.from(raw.slice(6), 'base64').toString('utf8');
+      } else {
+        json = raw;
+      }
+      const parsed = JSON.parse(json);
+      return parsed && typeof parsed === 'object' ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+
+  clear() {
+    try {
+      fs.rmSync(this.filePath, { force: true });
+    } catch {
+      // 忽略清理失败
+    }
+  }
+}
+
 class CredentialStore {
   constructor(directory, safeStorage) {
     this.filePath = path.join(directory, 'session.bin');
@@ -88,4 +137,4 @@ class CredentialStore {
   }
 }
 
-module.exports = { JsonStore, CredentialStore };
+module.exports = { JsonStore, SecureJsonStore, CredentialStore };

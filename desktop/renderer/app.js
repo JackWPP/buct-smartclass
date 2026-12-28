@@ -73,6 +73,8 @@ const state = {
   detail: { open: false, course: null, info: null, modes: {}, segmentCount: 0, loading: false, error: null, mode: 'auto' },
   detailToken: 0,
   login: { token: 0, status: 'idle', dataUrl: null, guid: null, ttl: 90, expiresAt: 0, error: null, reason: '' },
+  webvpn: { enabled: false, hasTicket: false, ssoSaved: false, state: 'missing', detail: '', lastValidatedAt: null, checking: false },
+  webvpnModal: { open: false, tab: 'login', showForm: true, busy: false, error: '', needsSms: false, maskedPhone: '', smsMessage: '', afterAuth: null },
   downloadsSignature: '',
   downloadDirLabel: '',
 };
@@ -95,7 +97,16 @@ function cleanError(error) {
 
 function isAuthError(error) {
   const raw = String(error && error.message ? error.message : error || '');
+  const code = error && error.code ? String(error.code) : '';
+  if (code.startsWith('WEBVPN_') || raw.includes('WEBVPN_')) return false;
   return raw.includes('AUTH_REQUIRED::') || /登录.*(失效|过期)|会话已失效/.test(raw);
+}
+
+function isWebVpnAuthError(error) {
+  const raw = String(error && error.message ? error.message : error || '');
+  return Boolean(error && error.code === 'WEBVPN_AUTH_REQUIRED')
+    || raw.includes('WEBVPN_AUTH_REQUIRED::')
+    || raw.includes('WEBVPN_AUTH_REQUIRED:');
 }
 
 function sleep(ms) {
@@ -415,6 +426,9 @@ async function startLoginFlow() {
     state.login.status = 'error';
     state.login.error = cleanError(error);
     renderLogin();
+    if (isWebVpnAuthError(error)) {
+      openWebVpnModal({ afterAuth: 'login', error: state.login.error, check: false });
+    }
   }
 }
 
@@ -473,6 +487,407 @@ async function importSessionFromCli() {
     showToast(`会话导入成功，欢迎 ${userName(user)}`, 'success');
   } catch (error) {
     showToast(cleanError(error), 'error');
+  }
+}
+
+// ------------------------------------------------------------------ webvpn
+function webVpnStatusMeta(vpn) {
+  if (vpn.checking) {
+    return { cls: '', title: '正在检查 WebVPN 状态…', detail: '正在验证 ticket 与门户连通性，请稍候。' };
+  }
+  if (!vpn.hasTicket) {
+    return {
+      cls: '',
+      title: '尚未配置 WebVPN',
+      detail: '在校外或 Clash 环境下，完成一次学校统一身份认证即可透传智慧课堂与视频点播。',
+    };
+  }
+  if (vpn.state === 'expired') {
+    return { cls: 'warning', title: 'WebVPN 凭据已失效', detail: vpn.detail || '请重新完成统一身份认证或导入新的 ticket。' };
+  }
+  if (vpn.state === 'offline') {
+    return { cls: 'warning', title: '暂时无法验证 WebVPN', detail: vpn.detail || '请检查网络；已保存的凭据不会被删除。' };
+  }
+  if (vpn.enabled) {
+    return { cls: 'enabled', title: 'WebVPN 透传已启用', detail: vpn.detail || '课程、登录与视频下载将经 w.buct.edu.cn 透传。' };
+  }
+  if (vpn.state === 'unchecked') {
+    return { cls: '', title: '已保存 WebVPN 凭据', detail: '尚未验证；启用时会自动检查 ticket 是否有效。' };
+  }
+  return { cls: '', title: 'WebVPN 凭据已就绪', detail: vpn.detail || '开启透传后，课程与下载将经校外通道访问。' };
+}
+
+function updateWebVpnTrigger() {
+  const button = $('#webvpnBtn');
+  const label = $('#webvpnBtnLabel');
+  if (!button || !label) return;
+  const vpn = state.webvpn;
+  let text = 'WebVPN';
+  let cls = '';
+  if (vpn.checking) {
+    text = 'WebVPN 检查中';
+  } else if (vpn.enabled) {
+    if (!vpn.hasTicket || ['expired', 'offline'].includes(vpn.state)) {
+      text = 'WebVPN 需更新';
+      cls = 'warn';
+    } else {
+      text = 'WebVPN 已启用';
+      cls = 'on';
+    }
+  } else if (vpn.hasTicket && ['expired', 'offline'].includes(vpn.state)) {
+    text = 'WebVPN 需更新';
+    cls = 'warn';
+  } else if (vpn.hasTicket) {
+    text = 'WebVPN 已配置';
+  }
+  label.textContent = text;
+  button.classList.toggle('on', cls === 'on');
+  button.classList.toggle('warn', cls === 'warn');
+  button.title = vpn.enabled ? 'WebVPN 透传已启用，点击管理' : '配置校外访问 WebVPN';
+}
+
+function applyWebVpnStatus(status) {
+  if (!status || typeof status !== 'object') return;
+  state.webvpn = { ...state.webvpn, ...status };
+  if (status.enabled !== undefined) state.settings.webvpnEnabled = Boolean(status.enabled);
+  updateWebVpnTrigger();
+  if (state.webvpnModal.open) renderWebVpnModal();
+}
+
+async function refreshWebVpnStatus() {
+  if (state.webvpn.checking) return;
+  state.webvpn.checking = true;
+  updateWebVpnTrigger();
+  if (state.webvpnModal.open) renderWebVpnModal();
+  try {
+    const info = await api.webvpnStatus();
+    applyWebVpnStatus(info);
+  } catch (error) {
+    if (state.webvpnModal.open) state.webvpnModal.error = cleanError(error);
+  } finally {
+    state.webvpn.checking = false;
+    updateWebVpnTrigger();
+    if (state.webvpnModal.open) renderWebVpnModal();
+  }
+}
+
+function openWebVpnModal({ afterAuth = null, error = '', check = true, showForm = null } = {}) {
+  const modal = state.webvpnModal;
+  modal.open = true;
+  modal.error = error || '';
+  modal.busy = false;
+  modal.afterAuth = afterAuth || (state.user ? (state.page === 'downloads' ? 'downloads' : 'courses') : 'login');
+  if (showForm !== null) modal.showForm = Boolean(showForm);
+  else if (!state.webvpn.hasTicket) modal.showForm = true;
+  else if (!error) modal.showForm = false;
+  if (!state.webvpn.hasTicket) modal.tab = 'login';
+  const backdrop = $('#webvpnBackdrop');
+  backdrop.classList.remove('hidden');
+  backdrop.setAttribute('aria-hidden', 'false');
+  renderWebVpnModal();
+  if (check && state.webvpn.hasTicket) refreshWebVpnStatus();
+}
+
+function closeWebVpnModal({ force = false } = {}) {
+  const modal = state.webvpnModal;
+  if (!modal.open) return;
+  if (modal.busy && !force) return;
+  if (modal.needsSms) {
+    modal.needsSms = false;
+    modal.maskedPhone = '';
+    modal.smsMessage = '';
+    api.webvpnCancelSms().catch(() => {});
+  }
+  modal.open = false;
+  modal.busy = false;
+  modal.error = '';
+  modal.afterAuth = null;
+  const backdrop = $('#webvpnBackdrop');
+  backdrop.classList.add('hidden');
+  backdrop.setAttribute('aria-hidden', 'true');
+}
+
+function renderWebVpnModal() {
+  const modal = state.webvpnModal;
+  if (!modal.open) return;
+  const vpn = state.webvpn;
+  const meta = webVpnStatusMeta(vpn);
+  const disabled = modal.busy ? 'disabled' : '';
+  const showForms = !vpn.hasTicket || modal.showForm;
+  let html = `<button class="vpn-close" data-vpn-action="close" type="button" title="关闭" aria-label="关闭 WebVPN 设置">×</button>
+    <div class="vpn-head">
+      <div class="vpn-icon">${ICONS.shield}</div>
+      <div>
+        <span class="vpn-eyebrow">OFF-CAMPUS ACCESS</span>
+        <h3 id="webvpnDialogTitle">校外访问 · WebVPN</h3>
+        <p>一次统一身份认证，把扫码登录、课程列表、解析与 MP4 下载统一经校园 WebVPN 透传。</p>
+      </div>
+    </div>
+    <div class="vpn-body">
+      <div class="vpn-status-card ${meta.cls}">
+        <span class="vpn-status-dot"></span>
+        <div class="vpn-status-copy">
+          <strong>${escapeHtml(meta.title)}</strong>
+          <span>${escapeHtml(meta.detail)}</span>
+        </div>
+      </div>`;
+  if (modal.error) html += `<div class="vpn-error">${escapeHtml(modal.error)}</div>`;
+  if (vpn.hasTicket && !showForms) {
+    html += `<div class="vpn-switch-row">
+        <div class="vpn-switch-copy">
+          <strong>启用 WebVPN 透传</strong>
+          <span>${vpn.ssoSaved ? '已留存 SSO 会话，可在 ticket 过期时尝试静默续签。' : '当前为 ticket 模式；过期后请重新认证或导入。'} 正在下载的任务继续使用启动时的通道。</span>
+        </div>
+        <label class="vpn-switch" title="启用或关闭 WebVPN 透传">
+          <input id="vpnEnableToggle" type="checkbox" ${vpn.enabled ? 'checked' : ''} ${disabled} aria-label="启用 WebVPN 透传">
+          <span class="vpn-switch-track"></span>
+        </label>
+      </div>
+      <div class="vpn-row">
+        <button class="ghost-btn" data-vpn-action="status" type="button" ${disabled}>${vpn.checking ? '检查中…' : '检查 ticket 状态'}</button>
+        <button class="ghost-btn" data-vpn-action="show-form" type="button" ${disabled}>更新凭据</button>
+        <button class="ghost-btn danger-link" data-vpn-action="logout" type="button" ${disabled}>退出 WebVPN</button>
+      </div>
+      <div class="vpn-checks">
+        <span class="vpn-check">${ICONS.check}学号密码不保存</span>
+        <span class="vpn-check">${ICONS.check}系统安全存储加密</span>
+        <span class="vpn-check">${ICONS.check}全链路 API / MP4 透传</span>
+      </div>`;
+    if (vpn.lastValidatedAt) {
+      html += `<p class="vpn-note">上次验证：${escapeHtml(formatLocalDateTime(vpn.lastValidatedAt))}。关闭弹窗后可在顶部 WebVPN 入口随时切换直连。</p>`;
+    } else {
+      html += '<p class="vpn-note">关闭弹窗后可在顶部 WebVPN 入口随时切换直连。</p>';
+    }
+  }
+  if (showForms) {
+    if (vpn.hasTicket && modal.showForm) {
+      html += `<div class="vpn-row"><button class="ghost-btn" data-vpn-action="cancel-form" type="button" ${disabled}>← 返回 WebVPN 状态</button></div>`;
+    }
+    if (!modal.needsSms) {
+      html += `<div class="vpn-tabs" role="tablist" aria-label="WebVPN 认证方式">
+          <button class="vpn-tab ${modal.tab === 'login' ? 'active' : ''}" data-vpn-tab="login" type="button" ${disabled}>统一身份认证</button>
+          <button class="vpn-tab ${modal.tab === 'cookie' ? 'active' : ''}" data-vpn-tab="cookie" type="button" ${disabled}>导入浏览器 Ticket</button>
+        </div>`;
+    }
+    if (modal.needsSms) {
+      html += `<div class="vpn-message">${escapeHtml(modal.smsMessage || `短信验证码已发送到 ${modal.maskedPhone || '绑定手机'}，请查看手机短信。`)}</div>
+        <form class="vpn-form" data-vpn-form="sms">
+          <div class="vpn-field">
+            <label for="vpnSmsCode">短信验证码${modal.maskedPhone ? ` · ${escapeHtml(modal.maskedPhone)}` : ''}</label>
+            <input class="vpn-input vpn-code-input" id="vpnSmsCode" name="code" type="text" inputmode="numeric" maxlength="8" autocomplete="one-time-code" placeholder="请输入验证码" required ${disabled}>
+          </div>
+          <button class="primary-btn vpn-wide" type="submit" ${disabled}>${modal.busy ? '正在验证…' : '验证并启用 WebVPN'}</button>
+          <div class="vpn-inline-actions">
+            <button class="vpn-text-btn" data-vpn-action="resend-sms" type="button" ${disabled}>重新发送验证码</button>
+            <button class="vpn-text-btn" data-vpn-action="restart-login" type="button" ${disabled}>返回重新登录</button>
+          </div>
+        </form>`;
+    } else if (modal.tab === 'cookie') {
+      html += `<form class="vpn-form" data-vpn-form="cookie">
+          <div class="vpn-field">
+            <label for="vpnCookieText">浏览器 Cookie 中的 wengine_vpn_ticket* 条目</label>
+            <textarea class="vpn-input" id="vpnCookieText" name="cookieText" spellcheck="false" autocomplete="off" placeholder="wengine_vpn_ticketw_buct_edu_cn=..." required ${disabled}></textarea>
+          </div>
+          <button class="primary-btn vpn-wide" type="submit" ${disabled}>${modal.busy ? '正在验证 ticket…' : '验证并导入 WebVPN'}</button>
+          <p class="vpn-note">在浏览器完成学校 WebVPN 登录后，从开发者工具复制 Cookie 里的 wengine_vpn_ticket* 一项即可；无需填写学号密码。该 ticket 等同登录态，请勿发送给他人。</p>
+        </form>`;
+    } else {
+      html += `<form class="vpn-form" data-vpn-form="login">
+          <div class="vpn-field">
+            <label for="vpnUsername">学号 / 统一身份认证账号</label>
+            <input class="vpn-input" id="vpnUsername" name="username" type="text" autocomplete="off" placeholder="请输入学号" required ${disabled}>
+          </div>
+          <div class="vpn-field">
+            <label for="vpnPassword">统一身份认证密码</label>
+            <input class="vpn-input" id="vpnPassword" name="password" type="password" autocomplete="off" placeholder="密码只用于本次加密认证" required ${disabled}>
+          </div>
+          <button class="primary-btn vpn-wide" type="submit" ${disabled}>${modal.busy ? '正在登录统一身份认证…' : '登录并启用 WebVPN'}</button>
+          <div class="vpn-checks">
+            <span class="vpn-check">${ICONS.check}密码仅用于本次认证，不落盘</span>
+            <span class="vpn-check">${ICONS.check}支持短信二次认证</span>
+            <span class="vpn-check">${ICONS.check}成功后自动启用透传</span>
+          </div>
+        </form>`;
+    }
+  }
+  html += `<p class="vpn-note">WebVPN 仅用于访问学校允许的智慧课堂资源。凭据与可选的 SSO 会话保存在本机由系统安全存储加密的独立文件中，不写入日志，也不会上传到第三方。</p></div>`;
+  $('#webvpnModalBody').innerHTML = html;
+}
+
+async function finishWebVpnAuth(status) {
+  const modal = state.webvpnModal;
+  const after = modal.afterAuth;
+  modal.busy = false;
+  modal.needsSms = false;
+  modal.maskedPhone = '';
+  modal.smsMessage = '';
+  modal.showForm = false;
+  modal.error = '';
+  modal.afterAuth = null;
+  applyWebVpnStatus(status);
+  closeWebVpnModal({ force: true });
+  showToast('WebVPN 认证成功，已启用透传', 'success');
+  if (!state.user) {
+    state.login.token += 1;
+    if (after === 'login' || ($('#loginView') && !$('#loginView').classList.contains('hidden'))) startLoginFlow();
+    return;
+  }
+  if (after === 'downloads') {
+    const failed = (state.tasks || []).filter((task) => task.state === 'failed' && task.errorCode === 'WEBVPN_AUTH_REQUIRED');
+    let resumed = 0;
+    for (const task of failed) {
+      try {
+        if (await api.resumeDownload(task.id)) resumed += 1;
+      } catch {
+        // 单个任务恢复失败不阻断其余任务。
+      }
+    }
+    if (resumed) showToast(`WebVPN 通道已恢复，正在继续 ${resumed} 个下载任务`, 'success');
+    await loadCourses();
+    return;
+  }
+  await loadCourses();
+}
+
+async function handleWebVpnPasswordLogin(username, password) {
+  const modal = state.webvpnModal;
+  if (!username.trim() || !password) {
+    modal.error = '请输入学号和统一身份认证密码。';
+    renderWebVpnModal();
+    return;
+  }
+  modal.busy = true;
+  modal.error = '';
+  modal.tab = 'login';
+  renderWebVpnModal();
+  try {
+    const result = await api.webvpnLogin(username.trim(), password);
+    if (result.needsSms) {
+      modal.busy = false;
+      modal.needsSms = true;
+      modal.maskedPhone = result.maskedPhone || '';
+      modal.smsMessage = result.message || '短信验证码已发送，请查看手机短信。';
+      applyWebVpnStatus(result.status);
+      renderWebVpnModal();
+      return;
+    }
+    await finishWebVpnAuth(result.status);
+  } catch (error) {
+    modal.busy = false;
+    modal.error = cleanError(error);
+    renderWebVpnModal();
+  }
+}
+
+async function handleWebVpnSmsSubmit(code) {
+  const modal = state.webvpnModal;
+  if (!String(code || '').trim()) {
+    modal.error = '请输入短信验证码。';
+    renderWebVpnModal();
+    return;
+  }
+  modal.busy = true;
+  modal.error = '';
+  renderWebVpnModal();
+  try {
+    const result = await api.webvpnSubmitSms(String(code).trim());
+    await finishWebVpnAuth(result.status);
+  } catch (error) {
+    modal.busy = false;
+    modal.error = cleanError(error);
+    renderWebVpnModal();
+  }
+}
+
+async function handleWebVpnResendSms() {
+  const modal = state.webvpnModal;
+  try {
+    const result = await api.webvpnResendSms();
+    modal.smsMessage = result.message || '短信验证码已重新发送。';
+    modal.error = '';
+    renderWebVpnModal();
+    showToast('验证码已重新发送，请查看手机短信', 'success');
+  } catch (error) {
+    modal.error = cleanError(error);
+    renderWebVpnModal();
+  }
+}
+
+async function handleWebVpnRestartLogin() {
+  const modal = state.webvpnModal;
+  if (modal.needsSms) {
+    try {
+      await api.webvpnCancelSms();
+    } catch {
+      // 主进程暂无待处理的短信会话也允许返回登录表单。
+    }
+  }
+  modal.needsSms = false;
+  modal.maskedPhone = '';
+  modal.smsMessage = '';
+  modal.error = '';
+  modal.tab = 'login';
+  renderWebVpnModal();
+}
+
+async function handleWebVpnImport(cookieText) {
+  const modal = state.webvpnModal;
+  if (!cookieText.trim()) {
+    modal.error = '请粘贴包含 wengine_vpn_ticket* 的 Cookie 条目。';
+    renderWebVpnModal();
+    return;
+  }
+  modal.busy = true;
+  modal.error = '';
+  renderWebVpnModal();
+  try {
+    const status = await api.webvpnImportTicket(cookieText.trim());
+    await finishWebVpnAuth(status);
+  } catch (error) {
+    modal.busy = false;
+    modal.error = cleanError(error);
+    renderWebVpnModal();
+  }
+}
+
+async function handleWebVpnToggle(enabled) {
+  const modal = state.webvpnModal;
+  modal.busy = true;
+  modal.error = '';
+  renderWebVpnModal();
+  try {
+    const status = await api.setWebVpnEnabled(enabled);
+    modal.busy = false;
+    applyWebVpnStatus(status);
+    showToast(enabled ? 'WebVPN 透传已启用，课程与下载将走校外通道' : '已切回直连模式', enabled ? 'success' : 'info');
+    if (state.webvpnModal.open) renderWebVpnModal();
+    if (state.user) await loadCourses();
+  } catch (error) {
+    modal.busy = false;
+    modal.error = cleanError(error);
+    if (isWebVpnAuthError(error)) modal.showForm = true;
+    renderWebVpnModal();
+  }
+}
+
+async function handleWebVpnLogout() {
+  const modal = state.webvpnModal;
+  modal.busy = true;
+  modal.error = '';
+  renderWebVpnModal();
+  try {
+    const status = await api.webvpnLogout();
+    modal.busy = false;
+    modal.needsSms = false;
+    modal.showForm = true;
+    modal.tab = 'login';
+    applyWebVpnStatus(status);
+    renderWebVpnModal();
+    showToast('已退出 WebVPN 并切回直连；智慧课堂登录会话仍保留', 'info');
+  } catch (error) {
+    modal.busy = false;
+    modal.error = cleanError(error);
+    renderWebVpnModal();
   }
 }
 
@@ -620,6 +1035,13 @@ async function loadCourses() {
     state.coursesError = cleanError(error);
     if (isAuthError(error)) {
       handleAuthExpired(state.coursesError);
+      return;
+    }
+    if (isWebVpnAuthError(error)) {
+      if (state.page === 'courses') renderCurrentList();
+      else renderCurrentList();
+      updateBadges();
+      openWebVpnModal({ afterAuth: state.user ? 'courses' : 'login', error: state.coursesError, check: false });
       return;
     }
     if (state.page === 'courses') renderCurrentList();
@@ -831,6 +1253,11 @@ async function loadDetail(course) {
       handleAuthExpired(state.detail.error);
       return;
     }
+    if (isWebVpnAuthError(error)) {
+      closeDrawer();
+      openWebVpnModal({ afterAuth: 'courses', error: state.detail.error, check: false });
+      return;
+    }
     renderDrawer();
   }
 }
@@ -880,6 +1307,11 @@ async function enqueueCurrent() {
     if (isAuthError(error)) {
       closeDrawer();
       handleAuthExpired(cleanError(error));
+      return;
+    }
+    if (isWebVpnAuthError(error)) {
+      closeDrawer();
+      openWebVpnModal({ afterAuth: 'courses', error: cleanError(error), check: false });
       return;
     }
     showToast(cleanError(error), 'error');
@@ -945,7 +1377,9 @@ function downloadActions(task) {
   if (task.state === 'paused' || task.state === 'failed') {
     const auth = task.errorCode === 'AUTH_REQUIRED'
       ? `<button class="action-btn soft" data-action="login" type="button">重新登录</button>` : '';
-    return `${auth}<button class="action-btn primary" data-action="resume" data-id="${id}" type="button">${ICONS.play}继续</button><button class="action-btn danger" data-action="remove" data-id="${id}" type="button" title="移除记录，文件会保留">${ICONS.trash}移除</button>`;
+    const vpnAuth = task.errorCode === 'WEBVPN_AUTH_REQUIRED'
+      ? `<button class="action-btn soft" data-action="webvpn" type="button">重新认证 WebVPN</button>` : '';
+    return `${auth}${vpnAuth}<button class="action-btn primary" data-action="resume" data-id="${id}" type="button">${ICONS.play}继续</button><button class="action-btn danger" data-action="remove" data-id="${id}" type="button" title="移除记录，文件会保留">${ICONS.trash}移除</button>`;
   }
   return `<button class="action-btn primary" data-action="openfile" data-id="${id}" type="button">${ICONS.play}播放</button>
     <button class="action-btn soft" data-action="showfolder" data-id="${id}" type="button">${ICONS.folder}打开文件夹</button>
@@ -1140,6 +1574,10 @@ $('#drawerBackdrop').addEventListener('click', (event) => {
 });
 
 document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && state.webvpnModal.open) {
+    closeWebVpnModal();
+    return;
+  }
   if (event.key === 'Escape' && state.detail.open) closeDrawer();
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f' && !$('#mainView').classList.contains('hidden')) {
     event.preventDefault();
@@ -1169,8 +1607,12 @@ $('#downloadsGrid').addEventListener('click', async (event) => {
     } else if (action === 'openfile') await api.openDownloadFile(id);
     else if (action === 'showfolder') await api.showDownloadInFolder(id);
     else if (action === 'login') showLogin('下载任务需要重新登录，扫码后请回到下载管理点击“继续”。');
+    else if (action === 'webvpn') {
+      openWebVpnModal({ afterAuth: 'downloads', error: '下载任务需要重新认证 WebVPN；认证完成后会自动继续失败的任务。', check: false });
+    }
   } catch (error) {
     if (isAuthError(error)) handleAuthExpired(cleanError(error));
+    else if (isWebVpnAuthError(error)) openWebVpnModal({ afterAuth: 'downloads', error: cleanError(error), check: false });
     else showToast(cleanError(error), 'error');
   }
 });
@@ -1197,6 +1639,52 @@ $('#changeDirBtn').addEventListener('click', chooseDownloadDir);
 $('#importBtn').addEventListener('click', importSessionFromCli);
 $('#loginImportBtn').addEventListener('click', importSessionFromCli);
 $('#loginRefreshBtn').addEventListener('click', startLoginFlow);
+$('#webvpnBtn').addEventListener('click', () => openWebVpnModal());
+$('#loginWebVpnBtn').addEventListener('click', () => openWebVpnModal({ afterAuth: 'login' }));
+$('#webvpnBackdrop').addEventListener('click', (event) => {
+  if (event.target === $('#webvpnBackdrop')) closeWebVpnModal();
+});
+$('#webvpnModalBody').addEventListener('click', (event) => {
+  const tab = event.target.closest('[data-vpn-tab]');
+  if (tab) {
+    if (state.webvpnModal.busy) return;
+    state.webvpnModal.tab = tab.dataset.vpnTab;
+    state.webvpnModal.error = '';
+    renderWebVpnModal();
+    return;
+  }
+  const button = event.target.closest('[data-vpn-action]');
+  if (!button) return;
+  const action = button.dataset.vpnAction;
+  if (action === 'close') closeWebVpnModal();
+  else if (action === 'status') refreshWebVpnStatus();
+  else if (action === 'show-form') {
+    state.webvpnModal.showForm = true;
+    state.webvpnModal.error = '';
+    state.webvpnModal.tab = 'login';
+    renderWebVpnModal();
+  } else if (action === 'cancel-form') {
+    state.webvpnModal.showForm = false;
+    state.webvpnModal.error = '';
+    renderWebVpnModal();
+  } else if (action === 'logout') handleWebVpnLogout();
+  else if (action === 'resend-sms') handleWebVpnResendSms();
+  else if (action === 'restart-login') handleWebVpnRestartLogin();
+});
+$('#webvpnModalBody').addEventListener('change', (event) => {
+  if (event.target && event.target.id === 'vpnEnableToggle') handleWebVpnToggle(event.target.checked);
+});
+$('#webvpnModalBody').addEventListener('submit', (event) => {
+  const form = event.target.closest('form[data-vpn-form]');
+  if (!form) return;
+  event.preventDefault();
+  if (state.webvpnModal.busy) return;
+  const data = new FormData(form);
+  const kind = form.dataset.vpnForm;
+  if (kind === 'login') handleWebVpnPasswordLogin(String(data.get('username') || ''), String(data.get('password') || ''));
+  else if (kind === 'sms') handleWebVpnSmsSubmit(String(data.get('code') || ''));
+  else if (kind === 'cookie') handleWebVpnImport(String(data.get('cookieText') || ''));
+});
 $('#loginBackBtn').addEventListener('click', () => {
   state.login.token += 1;
   state.login.reason = '';
@@ -1214,6 +1702,13 @@ window.smartclass.onAuthRequired((message) => {
   if (state.user) handleAuthExpired('登录状态已失效，请重新扫码后在下载管理中点击“继续”。');
   else showToast(message || '请重新登录后继续下载。', 'warn');
 });
+window.smartclass.onWebVpnRequired((message) => {
+  openWebVpnModal({
+    afterAuth: 'downloads',
+    error: message || '下载任务需要重新认证 WebVPN；认证完成后会自动继续失败的任务。',
+    check: false,
+  });
+});
 
 (async function boot() {
   try {
@@ -1223,11 +1718,19 @@ window.smartclass.onAuthRequired((message) => {
     state.tasks = Array.isArray(info.downloads) ? info.downloads : [];
     state.settings = info.settings || { downloadDir: '' };
     state.ffmpegAvailable = Boolean(info.ffmpegAvailable);
+    state.webvpn = {
+      ...state.webvpn,
+      enabled: Boolean(state.settings.webvpnEnabled),
+      ...(info.webvpn || {}),
+    };
+    if (info.webvpn && info.webvpn.enabled !== undefined) state.settings.webvpnEnabled = Boolean(info.webvpn.enabled);
     updateAccount();
     updateBadges();
     updateDownloadDirLabels();
+    updateWebVpnTrigger();
     if (state.user) enterApp();
     else showLogin(info.startupError || '');
+    if (state.webvpn.hasTicket) refreshWebVpnStatus();
   } catch (error) {
     showLogin('无法读取本地状态，请重新扫码登录。');
     showToast(cleanError(error), 'error');

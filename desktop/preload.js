@@ -20,6 +20,14 @@ contextBridge.exposeInMainWorld('smartclass', {
   pollQr: (guid) => call('auth:pollQr', { guid }),
   importSession: () => call('auth:importSession'),
   logout: () => call('auth:logout'),
+  webvpnStatus: () => call('webvpn:status'),
+  webvpnLogin: (username, password) => call('webvpn:login', { username, password }),
+  webvpnSubmitSms: (code) => call('webvpn:submitSms', { code }),
+  webvpnResendSms: () => call('webvpn:resendSms'),
+  webvpnCancelSms: () => call('webvpn:cancelSms'),
+  webvpnImportTicket: (cookieText) => call('webvpn:importTicket', { cookieText }),
+  webvpnLogout: () => call('webvpn:logout'),
+  setWebVpnEnabled: (enabled) => call('webvpn:setEnabled', { enabled }),
   listCourses: (options) => call('courses:list', options),
   inspectCourse: (newId) => call('course:inspect', { newId }),
   listFavorites: () => call('favorites:list'),
@@ -43,5 +51,10 @@ contextBridge.exposeInMainWorld('smartclass', {
     const listener = (_event, message) => callback(message);
     ipcRenderer.on('auth:required', listener);
     return () => ipcRenderer.removeListener('auth:required', listener);
+  },
+  onWebVpnRequired: (callback) => {
+    const listener = (_event, message) => callback(message);
+    ipcRenderer.on('webvpn:required', listener);
+    return () => ipcRenderer.removeListener('webvpn:required', listener);
   },
 });

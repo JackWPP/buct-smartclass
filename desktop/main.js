@@ -20,12 +20,14 @@ const {
   inspectVideo,
   publicInfo,
   sanitizeCourse,
+  WebVpnAuthRequired,
 } = require('./src/core');
-const { JsonStore, CredentialStore } = require('./src/store');
+const { JsonStore, SecureJsonStore, CredentialStore } = require('./src/store');
 const { DownloadManager, resolveBinary } = require('./src/download-manager');
+const { WebVpnManager } = require('./src/webvpn');
+const { version: APP_VERSION } = require('./package.json');
 
 const APP_NAME = 'BUCT 智慧课堂录播下载器';
-const APP_VERSION = '0.3.0';
 
 const cliArgs = process.argv.slice(app.isPackaged ? 1 : 2);
 function argValue(name) {
@@ -40,6 +42,7 @@ let mainWindow = null;
 let credentials = null;
 let favoritesStore = null;
 let settingsStore = null;
+let webvpn = null;
 let manager = null;
 let loginState = null;
 let startupError = null;
@@ -68,6 +71,21 @@ function storedCookie() {
   return credentials.load()?.cookieHeader || '';
 }
 
+function webVpnEnabled() {
+  return Boolean(settingsStore && settingsStore.get().webvpnEnabled);
+}
+
+function createClient(cookieHeader = storedCookie()) {
+  return new SmartClassClient({
+    cookieHeader,
+    webvpn: webVpnEnabled() ? webvpn : null,
+  });
+}
+
+function webVpnInfo() {
+  return { ...webvpn.describe(), enabled: webVpnEnabled() };
+}
+
 function ensureDownloadDir() {
   const dir = settingsStore.get().downloadDir;
   fs.mkdirSync(dir, { recursive: true });
@@ -78,7 +96,7 @@ async function importCliSession(filePath) {
   const raw = JSON.parse(fs.readFileSync(filePath, 'utf8'));
   if (!raw || !Array.isArray(raw.cookies)) throw new Error('不是有效的 CLI 会话文件。');
   const cookieHeader = raw.cookies.map((cookie) => `${cookie.name}=${cookie.value}`).join('; ');
-  const client = new SmartClassClient({ cookieHeader });
+  const client = createClient(cookieHeader);
   await client.syncClock();
   const user = await client.whoami();
   if (!user) throw new Error('导入的会话已失效，请重新扫码登录。');
@@ -124,7 +142,7 @@ function registerIpc() {
     let user = null;
     if (credentials.load()) {
       try {
-        const client = new SmartClassClient({ cookieHeader: storedCookie() });
+        const client = createClient();
         await client.syncClock();
         user = await client.whoami();
         if (!user) {
@@ -146,7 +164,8 @@ function registerIpc() {
       user,
       favorites: favoritesStore.get(),
       downloads: manager.list(),
-      settings: { downloadDir: ensureDownloadDir() },
+      settings: { downloadDir: ensureDownloadDir(), webvpnEnabled: webVpnEnabled() },
+      webvpn: webVpnInfo(),
       ffmpegAvailable,
       platform: process.platform,
       startupError,
@@ -155,7 +174,7 @@ function registerIpc() {
 
   handle('auth:whoami', async () => {
     if (!credentials.load()) return null;
-    const client = new SmartClassClient({ cookieHeader: storedCookie() });
+    const client = createClient();
     await client.syncClock();
     try {
       const user = await client.whoami();
@@ -172,7 +191,7 @@ function registerIpc() {
   });
 
   handle('auth:startQr', async () => {
-    const client = new SmartClassClient({ cookieHeader: storedCookie() });
+    const client = createClient();
     const value = await client.createGuid();
     loginState = { client, guid: value.guid, createdAt: Date.now(), ttl: Number(value.ttlSeconds) || 90 };
     const payload = QR_PAYLOAD_TEMPLATE.replace('{guid}', value.guid);
@@ -223,9 +242,57 @@ function registerIpc() {
     return true;
   });
 
+  handle('webvpn:status', async () => {
+    await webvpn.validateSaved();
+    return webVpnInfo();
+  });
+
+  handle('webvpn:login', async ({ username, password } = {}) => {
+    const result = await webvpn.login(username, password);
+    if (!result.needsSms) {
+      settingsStore.set({ ...settingsStore.get(), webvpnEnabled: true });
+    }
+    return { ...result, status: webVpnInfo() };
+  });
+
+  handle('webvpn:submitSms', async ({ code } = {}) => {
+    const result = await webvpn.submitSms(code);
+    settingsStore.set({ ...settingsStore.get(), webvpnEnabled: true });
+    return { ...result, status: webVpnInfo() };
+  });
+
+  handle('webvpn:resendSms', async () => webvpn.resendSms());
+
+  handle('webvpn:cancelSms', async () => {
+    webvpn.cancelPendingSms();
+    return true;
+  });
+
+  handle('webvpn:importTicket', async ({ cookieText } = {}) => {
+    await webvpn.importTicket(cookieText);
+    settingsStore.set({ ...settingsStore.get(), webvpnEnabled: true });
+    return webVpnInfo();
+  });
+
+  handle('webvpn:logout', async () => {
+    webvpn.clear();
+    settingsStore.set({ ...settingsStore.get(), webvpnEnabled: false });
+    return webVpnInfo();
+  });
+
+  handle('webvpn:setEnabled', async ({ enabled } = {}) => {
+    const next = Boolean(enabled);
+    if (next) {
+      const check = await webvpn.validateSaved();
+      if (check.state !== 'valid') throw new WebVpnAuthRequired(check.detail || 'WebVPN 尚未认证或凭据已失效。');
+    }
+    settingsStore.set({ ...settingsStore.get(), webvpnEnabled: next });
+    return webVpnInfo();
+  });
+
   handle('courses:list', async ({ sort = 'StartTime' } = {}) => {
     if (!credentials.load()) throw new SessionExpired();
-    const client = new SmartClassClient({ cookieHeader: storedCookie() });
+    const client = createClient();
     await client.syncClock();
     try {
       const items = await client.getMyVideos({ sort, order: 1 });
@@ -239,7 +306,7 @@ function registerIpc() {
 
   handle('course:inspect', async ({ newId }) => {
     if (!credentials.load()) throw new SessionExpired();
-    const client = new SmartClassClient({ cookieHeader: storedCookie() });
+    const client = createClient();
     await client.syncClock();
     try {
       const { info, segments, modes } = await inspectVideo(client, newId);
@@ -368,17 +435,30 @@ async function setup() {
   favoritesStore = new JsonStore(path.join(dataPath, 'favorites.json'), () => []);
   settingsStore = new JsonStore(path.join(dataPath, 'settings.json'), () => ({
     downloadDir: path.join(app.getPath('downloads'), 'BUCT智慧课堂录播'),
+    webvpnEnabled: false,
   }));
   if (!settingsStore.get().downloadDir) {
-    settingsStore.set({ ...settingsStore.get(), downloadDir: path.join(app.getPath('downloads'), 'BUCT智慧课堂录播') });
+    settingsStore.set({
+      ...settingsStore.get(),
+      downloadDir: path.join(app.getPath('downloads'), 'BUCT智慧课堂录播'),
+      webvpnEnabled: Boolean(settingsStore.get().webvpnEnabled),
+    });
+  } else if (typeof settingsStore.get().webvpnEnabled !== 'boolean') {
+    settingsStore.set({ ...settingsStore.get(), webvpnEnabled: false });
   }
   fs.mkdirSync(settingsStore.get().downloadDir, { recursive: true });
+  webvpn = new WebVpnManager({
+    store: new SecureJsonStore(path.join(dataPath, 'webvpn.bin'), safeStorage),
+    timeout: 30000,
+  });
   manager = new DownloadManager({
     storePath: path.join(dataPath, 'downloads.json'),
     getCookieHeader: storedCookie,
+    getWebVpn: () => (webVpnEnabled() ? webvpn : null),
   });
   manager.on('update', (tasks) => send('downloads:update', tasks));
   manager.on('auth-required', (message) => send('auth:required', message));
+  manager.on('webvpn-required', (message) => send('webvpn:required', message));
 
   const importFile = argValue('--import-session') || process.env.BUCT_IMPORT_SESSION;
   if (importFile && fs.existsSync(importFile)) {

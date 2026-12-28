@@ -36,10 +36,12 @@ desktop/
   main.js                   Electron 主进程与 IPC
   preload.js                contextBridge 受限 API
   src/core.js               站点协议与解析
-  src/store.js              JsonStore / CredentialStore
+  src/webvpn.js             WebVPN wengine / SSO / 短信 / 凭据管理
+  src/store.js              JsonStore / SecureJsonStore / CredentialStore
   src/download-manager.js   队列、Range 续传、FFmpeg 合并
   renderer/                 index.html + styles.css + app.js
   tests/core.test.js        Node 单测
+  tests/webvpn.test.js      WebVPN 与下载透传单测
   package.json              Electron Builder 配置
 skills/buct-smartclass/     Agent Skill（含 start-login / diagnose / verify-download 助手）
 scripts/install-skill.ps1   Skill 安装/修复器
@@ -96,12 +98,13 @@ cd desktop
 npm test
 ```
 
-Node 测试使用内置 `node:test`，目前 8 项：CSRF 映射、humanSize/humanDuration、safeFilename、Index JSON、Cookie 解析、轨道回退、课程清洗、DNS 伪 IP 过滤/回退。测试不加载 Electron，可在纯 Node 环境运行。
+Node 测试使用内置 `node:test`，目前 **23 项**：`core.test.js` 8 项覆盖 CSRF、大小/时长、文件名、Index JSON、Cookie 解析、轨道回退、课程清洗、DNS 伪 IP 过滤/回退；`webvpn.test.js` 15 项覆盖 wengine AES-CFB 向量、AES-ECB 密码向量、端口/URL 重写与重定向分类、Cookie 域/路径隔离、HTML 字段、ticket 校验、统一认证表单加密、短信二次认证状态机、错误密码、SSO 静默续签、rawRequest 注入/轮换 ticket、过期自动续签、下载器经 WebVPN 重定向并 Range 续传、`SecureJsonStore` 加密往返与清理。测试不加载 Electron，可在纯 Node 环境运行。
 
 ### 手工功能验证清单
 
 - 首次启动：登录页会自动生成二维码，过期后自动刷新；`等待扫码` → `已扫码，请在手机上确认` → 自动进入课程库。
 - 顶部“导入会话”：选择一个有效 CLI `session.json` 后进入课程库。
+- WebVPN 弹窗：顶部/登录页入口、统一认证与 ticket 导入切换、短信步骤、状态检查、启用/关闭透传、退出；无效 ticket 应显示明确错误且不启用透传。凭据仅在 `webvpn.bin`，不出现于日志/渲染状态。
 - 课程库 897 条、首屏 24 张卡片、真实封面加载、搜索/排序/加载更多。
 - 我的收藏：卡片星标切换、收藏页筛选与重启持久化。
 - 详情面板：三档选择的文件数与大小、保存目录更改、点击“加入下载队列”。
@@ -114,7 +117,7 @@ Node 测试使用内置 `node:test`，目前 8 项：CSRF 映射、humanSize/hum
 ```powershell
 cd desktop
 npm run pack    # 仅解包目录：release\win-unpacked\
-npm run dist    # 单文件便携版：release\BUCT-SmartClass-0.3.0-portable.exe
+npm run dist    # 单文件便携版：release\BUCT-SmartClass-0.4.0-portable.exe
 ```
 
 构建说明：
@@ -124,12 +127,12 @@ npm run dist    # 单文件便携版：release\BUCT-SmartClass-0.3.0-portable.ex
 - `extraResources` 把根目录 `LICENSE`、`THIRD_PARTY_NOTICES.md` 与 `third_party/licenses/` 复制到 `resources/`；发布时必须保留这些文件。
 - 当前 `signExecutable: false`（不做代码签名）。若配置证书，可改为签名并更新 SMARTSCREEN 说明。
 - 构建产物由 `.gitignore` 忽略（`release/`），不提交到 Git；通过 GitHub Releases 分发。
-- 版本号位置：`desktop/package.json`、`desktop/package-lock.json`、`desktop/main.js` 的 `APP_VERSION`、`README.md` 徽章/表格、`CHANGELOG.md`。发布前保持同步，或由发布脚本统一更新。
+- 版本号位置：`desktop/package.json`、`desktop/package-lock.json`（主进程 `main.js` 直接读取 package version）、`desktop/renderer/index.html` 侧栏底部版本、`smartclass.py` 的 `CLI_VERSION`、`README.md` 徽章/表格、`CHANGELOG.md`、用户指南/排查中的便携版文件名。发布前保持同步。
 
 ### 构建产物自检
 
 ```powershell
-$exe = "release\BUCT-SmartClass-0.3.0-portable.exe"
+$exe = "release\BUCT-SmartClass-0.4.0-portable.exe"
 Get-Item $exe | Select-Object Length
 Get-FileHash -Algorithm SHA256 $exe
 # 生成校验文件
@@ -137,7 +140,7 @@ $hash = (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLower()
 "$hash  $(Split-Path $exe -Leaf)" | Set-Content -Encoding ascii "$exe.sha256"
 ```
 
-便携版首次启动会解压内置运行时（约 10–20 秒），自动化冒烟可临时用 `--remote-debugging-port` 打开 DevTools 目标并验证版本、FFmpeg 可用性与二维码登录页（注意清理测试数据目录）。
+便携版首次启动会解压内置运行时（约 10–20 秒），自动化冒烟可临时用 `--remote-debugging-port` 打开 DevTools 目标并验证版本、FFmpeg 可用性、二维码登录页与 WebVPN 弹窗/无效 ticket 错误（注意清理测试数据目录）。完整自动化测试：`cd desktop; npm test`（23 项）与仓库根 `python -m unittest discover -s tests -v`（22 项）。
 
 ## 6. Skill 安装、修复与发布
 
@@ -166,7 +169,7 @@ Skill 辅助脚本新增/修改后至少执行一次 PowerShell 语法解析（`
 
 - **严禁在文档、测试、截图、Issue 中放入真实姓名、学号、账号 ID、Cookie、`session.json`、未过期二维码、真实课堂画面**。
 - README/用户指南使用的截图位于 `docs/assets/`，使用合成演示数据通过 Electron DevTools 注入状态后截取；账号显示为“演示同学”，课程为通用示例，封面为渐变占位图。
-- 截图统一缩小到 1600px 宽并转为 WebP（质量 ~88），单张约 50–90 KB，减少克隆体积。
+- 截图统一缩小到 1600px 宽并转为 WebP（质量 ~88），单张约 45–90 KB，减少克隆体积。
 - 文档链接使用相对路径（`docs/...`），便于在 GitHub、本地 Markdown 阅读器与克隆仓库中通用。
 - 更新功能时同步检查：README 功能表、`docs/user-guide.md`、`docs/cli.md`、`docs/architecture.md`、`CHANGELOG.md`、Skill 的 SKILL/CLI 参考。
 
@@ -181,29 +184,29 @@ Skill 辅助脚本新增/修改后至少执行一次 PowerShell 语法解析（`
 
 ## 8. 发布新版本流程
 
-1. 更新版本号：`desktop/package.json`（及 lock）、`desktop/main.js` `APP_VERSION`、README 徽章/Release 表格、CHANGELOG。
-2. 运行全部测试：Python 22 项、Node 8 项、手工冒烟（含二维码页与至少一次真实下载/续传）。
+1. 更新版本号：`desktop/package.json`（及 lock）、`desktop/renderer/index.html` 页脚、`smartclass.py` `CLI_VERSION`、README 徽章/Release 表格、CHANGELOG 与文档中的便携版文件名。
+2. 运行全部测试：Python 22 项、Node 23 项、手工/自动冒烟（含二维码页、WebVPN 弹窗与至少一次真实下载/续传，若有有效会话）。
 3. 构建：`cd desktop && npm run dist`；生成 `.sha256`。
 4. 撰写 Release Notes（面向用户：亮点、下载方式、校验值、已知限制、许可证/第三方声明变更）。
 5. 提交并推送：
    ```powershell
-   git add -A; git commit -m "release: v0.3.1"; git push origin main
-   git tag -a v0.3.1 -m "v0.3.1"; git push origin v0.3.1
+   git add -A; git commit -m "release: v0.4.0"; git push origin main
+   git tag -a v0.4.0 -m "v0.4.0"; git push origin v0.4.0
    ```
 6. 发布 GitHub Release：
    ```powershell
-   gh release create v0.3.1 release\BUCT-SmartClass-0.3.1-portable.exe `
-     release\BUCT-SmartClass-0.3.1-portable.exe.sha256 `
+   gh release create v0.4.0 release\BUCT-SmartClass-0.4.0-portable.exe `
+     release\BUCT-SmartClass-0.4.0-portable.exe.sha256 `
      THIRD_PARTY_NOTICES.md LICENSE third_party\licenses\ffmpeg-GPL-3.0.txt `
-     --title "v0.3.1" --notes-file release\RELEASE_NOTES_v0.3.1.md --latest
+     --title "v0.4.0" --notes-file release\RELEASE_NOTES_v0.4.0.md --latest
    ```
    以上为单行 PowerShell 示例（换行仅排版）。若没有新版本可先不发布。
-7. 验证：`gh release view v0.3.1` 所有 assets 状态 `uploaded`；从原始 URL 下载 `.sha256` 与本地/远端哈希一致。
+7. 验证：`gh release view v0.4.0` 所有 assets 状态 `uploaded`；从原始 URL 下载 `.sha256` 与本地/远端哈希一致。
 
 ## 9. Git 与发布卫生
 
 - `.gitignore` 忽略：`.smartclass/`、`downloads/`、`artifacts/`、`desktop/node_modules/`、`release/`、`__pycache__` 等。
-- **不要**把 `session.bin`、`session.json`、`startup-error.log`、真实截图或测试 data-dir 加入 Git。
+- **不要**把 `session.bin`、`session.json`、`webvpn.bin`、`webvpn.json`、`startup-error.log`、真实截图或测试 data-dir 加入 Git。
 - 本项目公开历史已经过隐私清理；日后若误提交凭据，应立即清历史并通知维护者，单纯删除最新 commit 不够。
 - 提交前运行：
   ```powershell

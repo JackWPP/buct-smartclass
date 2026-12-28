@@ -2,13 +2,13 @@
 
 [← 返回文档中心](README.md)
 
-遇到问题时先确认：使用的是 **v0.3.0**（桌面端可在左下角版本号查看；CLI 看 `sc.cmd --help`），且没有把真实 Cookie、二维码或 `session.json` 内容粘贴到 Issue 中。
+遇到问题时先确认：使用的是 **v0.4.0**（桌面端可在左下角版本号查看；CLI 看 `sc.cmd --help` 或 `./sc --version`），且没有把真实 Cookie、ticket、密码、短信验证码、二维码或 `session.json` 内容粘贴到 Issue 中。
 
 ## 0. Clash / 代理导致 DNS 解析失败
 
 ### 现象：浏览器/脚本提示无法解析 `buct.smartclass.cn`、点播子域或 `w.buct.edu.cn`，或系统解析到 `198.18.x.x`
 
-CLI 已内置直连 DNS：默认直接询问校园 DNS `202.4.130.101`，回退 `223.5.5.5`、`119.29.29.29`；过滤 Clash/TUN 常用的 `198.18.0.0/15` 伪 IP，并用解析出的真实 IP 建立 HTTPS（保留原 Host/SNI）。同时显式绕过 `HTTP(S)_PROXY/ALL_PROXY` 环境变量。
+CLI 与桌面端 Node 内核均已内置直连 DNS：默认直接询问校园 DNS `202.4.130.101`，回退 `223.5.5.5`、`119.29.29.29`；过滤 Clash/TUN 常用的 `198.18.0.0/15` 伪 IP，并用解析出的真实 IP 建立 HTTPS（保留原 Host/SNI）。同时显式绕过 `HTTP(S)_PROXY/ALL_PROXY` 环境变量。
 
 先运行：
 
@@ -43,7 +43,16 @@ CLI 支持通过 `w.buct.edu.cn` 访问智慧课堂 API 与视频点播，需要
 - 已有有效智慧课堂 session 通常会直接复用（只需多一步 WebVPN 认证）。若站点 session 过期，执行 `.\sc.cmd --webvpn login` 重新扫码。
 - `webvpn status` 提示 `expired`：ticket 过期且 SSO 无法静默续签，重新运行 `webvpn login`；`missing`：尚未认证；`offline`：当前无法验证/续签（网络问题）。
 - `webvpn logout` 仅清除 `.smartclass\webvpn.json` 的 ticket，不删除智慧课堂登录会话。
-- Electron 桌面端目前已接入直连 DNS 绕过，但 GUI 暂未提供 WebVPN 登录入口；校外下载请使用 CLI/Skill（或等待桌面端后续版本）。
+
+桌面端同样支持完整 WebVPN：
+
+1. 点击顶部 **WebVPN**（或登录页底部“校外访问 · 配置 WebVPN 透传”）。
+2. 在弹窗中选择 **统一身份认证** 输入学号/密码，按提示完成短信验证码；或选择 **导入浏览器 Ticket** 粘贴 `wengine_vpn_ticket*` Cookie 条目。
+3. 认证成功后自动启用透传，顶部入口显示“WebVPN 已启用”；扫码登录、列表、解析、下载都会走 `w.buct.edu.cn`。
+4. 弹窗内可“检查 ticket 状态”、切换透传开关、更新凭据或退出 WebVPN。凭据由 Electron `safeStorage` 加密保存在桌面端 `userData/data/webvpn.bin`，不写日志。
+5. 若状态显示 `expired` 或任务提示 `WEBVPN_AUTH_REQUIRED`：打开 WebVPN 弹窗点“更新凭据”重新认证；认证成功后，因此失败的下载任务会自动继续。若状态 `offline`，先检查 WebVPN/校园网络连通性，已保存凭据不会被删除。
+
+> 桌面端与 CLI 的 WebVPN 凭据相互独立：CLI 认证不会自动写入桌面端 `webvpn.bin`，反之亦然。桌面端认证密码不会保存；如令牌/密码疑似泄露，请在弹窗点击“退出 WebVPN”并修改学校统一身份认证密码。
 
 ## 1. 桌面端启动问题
 
@@ -71,7 +80,7 @@ npm start
 
 ### 首次启动等待较久或看起来没反应
 
-便携版首次运行会把 Electron 与 FFmpeg 释放到临时目录，通常需要 10–20 秒。等待片刻；若超过 1 分钟仍无窗口，检查任务管理器中是否有 `BUCT-SmartClass-0.3.0-portable.exe` / `BUCT Smart Class.exe` 进程并查看 `userData/data/startup-error.log`（仅命令行导入会话失败时生成）。
+便携版首次运行会把 Electron 与 FFmpeg 释放到临时目录，通常需要 10–20 秒。等待片刻；若超过 1 分钟仍无窗口，检查任务管理器中是否有 `BUCT-SmartClass-0.4.0-portable.exe` / `BUCT Smart Class.exe` 进程并查看 `userData/data/startup-error.log`（仅命令行导入会话失败时生成）。
 
 ### 报错包含 `(electron) 'safeStorage.*' is deprecated`
 
@@ -201,6 +210,7 @@ CLI 的 `.smartclass/session.json` 过期或不是本账号的当前会话。先
 |---|---|
 | `%USERPROFILE%\Downloads\BUCT智慧课堂录播`（或自定义目录） | 删除已下载视频、`.part`、分段 |
 | Electron `userData/data/session.bin` | 桌面端退出登录 |
+| Electron `userData/data/webvpn.bin` | WebVPN 弹窗“退出 WebVPN”（仅清理 WebVPN，不影响智慧课堂登录） |
 | Electron `userData/data/favorites.json` | 清空收藏 |
 | Electron `userData/data/downloads.json` | 清空下载任务记录（不删文件） |
 | 仓库 `.smartclass/` | 清除 CLI 会话、二维码与列表缓存 |
@@ -210,8 +220,8 @@ Windows 的 `userData` 通常位于 `%APPDATA%\BUCT Smart Class`；便携版内�
 
 ### 提交 Issue 前需要附什么？
 
-- 操作系统、应用版本（v0.3.0）、使用入口（桌面端 / CLI / Skill）。
+- 操作系统、应用版本（v0.4.0）、使用入口（桌面端 / CLI / Skill）。
 - 复现步骤、预期与实际结果、错误文字。
-- **必须打码**：姓名、学号、账号 ID、课程链接中的私有参数、Cookie、二维码、任何 `session.json` 内容、真实课堂截图。
+- **必须打码**：姓名、学号、账号 ID、课程链接中的私有参数、Cookie、WebVPN ticket、密码、短信验证码、二维码、任何 `session.json` / `webvpn.json` / `webvpn.bin` 内容、真实课堂截图。
 
 仍然无法解决？请到 [GitHub Issues](https://github.com/JackWPP/buct-smartclass/issues) 搜索或新建（先阅读 [贡献指南](../CONTRIBUTING.md)）。安全漏洞请不要公开提交，按 [安全策略](../SECURITY.md) 私下报告。
