@@ -2,7 +2,7 @@
 
 [← 返回文档中心](README.md)
 
-本文说明 v0.4.0 的模块划分、请求链路、本地存储与安全边界，帮助维护者判断改动应落在哪一层。
+本文说明 v0.4.1 的模块划分、请求链路、本地存储与安全边界，帮助维护者判断改动应落在哪一层。
 
 ## 1. 总览
 
@@ -10,7 +10,7 @@
 
 ```mermaid
 flowchart LR
-    subgraph Desktop["Electron 桌面端 (Windows)"]
+    subgraph Desktop["Electron 桌面端 (macOS arm64 / Windows)"]
         R["Renderer<br/>HTML/CSS/JS"] -->|"contextBridge IPC"| P["Preload<br/>有限 API"]
         P --> M["Main Process<br/>认证 / 设置 / 文件系统"]
         M --> C["Node Core<br/>API + CSRF + 录播解析"]
@@ -18,10 +18,10 @@ flowchart LR
         M --> W["WebVPN Manager<br/>wengine / SSO / 短信 / 续签"]
         C --> W
         D --> W
-        M --> S[("DPAPI safeStorage<br/>session.bin")]
-        M --> SV[("DPAPI safeStorage<br/>webvpn.bin")]
+        M --> S[("safeStorage<br/>DPAPI / Keychain<br/>session.bin")]
+        M --> SV[("safeStorage<br/>DPAPI / Keychain<br/>webvpn.bin")]
         M --> J[("JSON 存储<br/>favorites/downloads/settings")]
-        D --> FF["FFmpeg / FFprobe<br/>随包二进制"]
+        D --> FF["FFmpeg / FFprobe<br/>Windows: npm 包<br/>macOS: media-tools"]
     end
 
     subgraph CLI["Python CLI"]
@@ -54,12 +54,14 @@ flowchart LR
 
 职责：
 
-1. **应用生命周期**：单实例锁、创建 `BrowserWindow`、窗口最小化恢复、关闭时结束下载线程。
+1. **应用生命周期**：单实例锁（第二次启动在窗口不存在时重建窗口，否则恢复/聚焦）、`BrowserWindow` 创建与窗口最小化恢复；macOS 使用 `appMenu`/`editMenu`/`windowMenu` 标准应用菜单并设置 Dock 图标，`activate` 重建窗口，`window-all-closed` 在非 Darwin 平台退出；`before-quit` 若存在 `manager.activeTask()` 会 `pause()` 活动任务（取消请求、终止 FFmpeg、持久化 paused），避免 `Cmd+Q` 留下孤儿进程。窗口按主屏 `workAreaSize` 动态限制最小/初始尺寸并居中，避免小工作区（如 1280×800）裁切。
 2. **本地存储**：
-   - `CredentialStore`（`desktop/src/store.js`）用 `safeStorage.encryptString` 加密 Cookie 与用户信息，写入 `userData/data/session.bin`。
-   - `SecureJsonStore` 以同样方式加密 WebVPN ticket 与可选 SSO 续签 Cookie，写入独立 `userData/data/webvpn.bin`。
+   - `CredentialStore`（`desktop/src/store.js`）用 `safeStorage.encryptString` 加密 Cookie 与用户信息，写入 `userData/data/session.bin`；安全存储不可用时**失败关闭**，`save()` 抛错且不写入 `plain:` Base64。
+   - `SecureJsonStore` 以同样方式加密 WebVPN ticket 与可选 SSO 续签 Cookie，写入独立 `userData/data/webvpn.bin`；`load()` 只接受 `enc:` 前缀，旧版 `plain:` 或未标记 JSON 返回 `null` 并重新登录。
    - `WebVpnManager`（`desktop/src/webvpn.js`）负责登录、ticket 校验、静默续签、轮换与状态；不保存学号/密码/短信验证码。
-   - `JsonStore` 原子写入 `favorites.json`、`downloads.json`、`settings.json`（先写 `.tmp` 再重命名）。
+   - `JsonStore` 原子写入 `favorites.json`、`downloads.json`、`settings.json`（先写 `.tmp` 再重命名）；凭据文件保持 `0600`。
+   - `ensureDownloadDir()` 负责创建/验证下载目录（`mkdirSync`），将 `EACCES/EPERM` 等错误包装为“无法创建或访问下载目录…”提示；启动/bootstrap/`settings:get` 只返回默认路径而不创建目录；入队、打开目录和更改目录时校验。
+   - 媒体工具：Windows 使用 `ffmpeg-static`/`ffprobe-static`；macOS 打包态从 `process.resourcesPath/media-tools/{ffmpeg,ffprobe}` 解析（无扩展名），`BUCT_FFMPEG_PATH`/`BUCT_FFPROBE_PATH` 始终最高优先级，PATH 回退会实际执行 `-version` 检查。
 3. **IPC 网关**：渲染进程的所有动作通过 `ipcMain.handle` 调用；统一返回 `{ok:true,data}` 或 `{ok:false,error:{code,message}}`。
 4. **站点网络请求**：只由主进程/Node 层发出，渲染进程不直接访问网络。
 5. **系统集成**：`shell.openPath` 打开成片/目录、`shell.showItemInFolder` 定位文件、系统目录选择框。
@@ -73,7 +75,7 @@ flowchart LR
 
 | 通道 | 作用 |
 |---|---|
-| `app:bootstrap` | 启动时校验会话，返回用户、收藏、下载任务、设置、版本、ffmpeg 可用性 |
+| `app:bootstrap` | 启动时校验会话，返回用户、收藏、下载任务、设置、版本、`ffmpegAvailable`（ffmpeg 与 ffprobe 均实际可执行）、`secureStorageAvailable`（`safeStorage.isEncryptionAvailable()`） |
 | `auth:startQr` / `auth:pollQr` | 生成登录二维码 / 轮询扫码状态，成功后加密保存会话 |
 | `auth:whoami` / `auth:importSession` / `auth:logout` | 会话校验、导入 CLI 的 `session.json`、退出 |
 | `webvpn:status` / `webvpn:login` / `webvpn:submitSms` / `webvpn:resendSms` / `webvpn:cancelSms` | 检查 ticket、统一身份认证、短信二次认证/重发/取消 |
@@ -94,9 +96,9 @@ flowchart LR
 ## 4. Node 内核（`desktop/src/core.js` + `desktop/src/webvpn.js`）
 
 - `csrfToken(key, timestamp)`：BigInt 实现的 13 位十进制数字 → `csrkKey[digit]` 映射，避免 JavaScript 数值精度问题。
-- `SmartClassClient`：
+  - `SmartClassClient`：
   - 维护 `Map` 形式的 Cookie；解析 `set-cookie`、删除空值或 `Max-Age=0`。
-  - `syncClock()` 用站点 `Date` 响应头校准 CSRF 时间偏差。
+  - `syncClock()` 在直连时用站点 `Date` 响应头校准 CSRF 时间偏差；WebVPN 回源时间可能严重偏差，透传模式统一使用本机时间。
   - `_json()` 自动附加 `csrkToken`、识别 `text/html` 登录页并抛出 `SessionExpired`；遇到“验证不通过”时重试一次。
   - 业务：`createGuid()`、`pollLogin()`、`whoami()`、`getMyVideos()`、`getVideoInfo()`、`discoverSegments()`、`probeTrack()`。
 - `rawRequest()` 与下载器的 HTTPS 请求都注入 `dnsResolver.lookup`：默认直接向校园 DNS `202.4.130.101`（回退公共 DNS）查询 A 记录并拒绝 `198.18.0.0/15` 等伪 IP，支持 `BUCT_DNS_SERVERS=system` 回退系统解析。
@@ -107,6 +109,7 @@ flowchart LR
   - `SsoBrowser`/`CookieJar` 实现统一身份认证的 Cookie 域/路径隔离、表单两阶段登录、短信 `sendSmsCode` / `checkToken` / `smsLogin` 状态机；只把非 ticket 的 sidportal Cookie 保存用于静默续签。
   - `WebVpnManager` 在 `validateTicket` 中以真实受保护目标页验证 ticket，处理门户轮换；`validateSaved` 返回 `valid / expired / missing / offline`，离线不删除已存凭据；`absorbSetCookies` 在透传请求中跟随服务端轮换 ticket。
 - **WebVPN 媒体下载**：下载器使用 `openStream` 而非直接 `https.request`，在 302/断点续传/暂停恢复时与 API 使用同一 ticket、重定向改写与 Range 语义；失败任务带 `WEBVPN_AUTH_REQUIRED` 时可从界面重新认证并自动继续。
+- `safeFilename(name, maxLength = 120)`：按 **UTF-8 字节**上限截断（Node 用 `Buffer.byteLength` 配合按完整码点截断），保留非法字符/Windows 保留名规则，截断后再清理尾部点/空格，空结果回退 `untitled`，不会产生半个代理对。
 - `parseIndexJson()` 解析 `var Info={...}` 形式的 `Index.json`。
 - `chooseTracks(segments, mode)`：`auto`/`VGA` 的优先级回退及 `all` 的全部轨道展开。
 - `inspectVideo(client, newId)`：详情解析 + 对所有轨道 HEAD 探测大小，计算三档预计字节数。
@@ -166,6 +169,7 @@ flowchart LR
 ### 合并与校验 `_processMerge`
 
 - 仅当“多段且每段一个轨道且模式不是 `all`”时合并。
+- 合并文件名对完整 `${task.title}__${trackSeq}` 调用 `safeFilename(..., 240)` 后再追加 `.mp4`，避免长中文标题在 APFS 255 字节限制处失败；分段文件名继续用默认 120 字节。
 - 生成临时 `.concat.txt`，各段使用相对路径并转义单引号。
 - 调用随包 `ffmpeg`：`-f concat -safe 0 -i list -c copy -movflags +faststart temp.merging.mp4`。
 - 成功后原子重命名；随后用随包 `ffprobe` 读取成片时长，与分段总时长对比；偏差超过 `max(10s, 3%)` 时保留分段并写 `warning`。
@@ -177,7 +181,8 @@ flowchart LR
 单个脚本包含：
 
 - 常量：站点 URL、默认 CSRF key、二维码 payload 模板、轨道顺序；
-- 工具：文件名清理、大小/时长格式化、二维码 PNG 写入（vendor qrcode + 标准库 zlib PNG 编码）；
+- 数据目录：`default_user_data_dir(platform, home, environ)` 决定 wheel/frozen 形态的用户数据目录（Windows `LOCALAPPDATA/BUCTSmartClass`、macOS `~/Library/Application Support/BUCTSmartClass`、其它 `XDG_DATA_HOME/BUCTSmartClass` 或 `~/.local/share/BUCTSmartClass`）；源码检出（`BASE_DIR/sc` 为文件且非 frozen）继续使用仓库根以保持 `.smartclass/`、`downloads/` 契约。`DEFAULT_SESSION` 等从 `DATA_DIR` 派生。
+- 工具：文件名清理（`safe_filename` 按 UTF-8 字节 120 上限截断；多段合并名对完整 `标题__轨道序列` 用 240 字节上限后加 `.mp4`）、大小/时长格式化、二维码 PNG 写入（vendor qrcode + 标准库 zlib PNG 编码）；
 - `SmartClassClient`：urllib + CookieJar，含 SSL 放行、`_sync_clock`、CSRF 自动追加、重试/登录过期检测；
 - 命令处理：`cmd_login`（二维码轮询）、`cmd_whoami`、`cmd_courses`、`cmd_inspect`、`cmd_download`；
 - 下载：`download_file_with_resume`（Range 续传、进度回调、协作式取消、可选日志回调）、`ffmpeg_concat`、`ffprobe_duration`；
@@ -187,8 +192,9 @@ flowchart LR
 
 - CLI 是单线程顺序下载，不支持运行中暂停菜单（用 Ctrl+C 中断，重跑续传）。
 - CLI 只续传 `.part`，没有桌面端的任务队列/失败自动重排/进度可视化。
-- CLI 的合并需要 PATH 中安装 ffmpeg/ffprobe；桌面端打包了静态二进制。
-- CLI 使用 `.smartclass/session.json` 明文 Cookie（仅本机）；桌面端使用 DPAPI 加密。
+- CLI 的合并需要 PATH 中安装 ffmpeg/ffprobe；桌面端随包内置媒体工具（Windows 为 npm `ffmpeg-static`/`ffprobe-static`，macOS 为 `Contents/Resources/media-tools/` 下的 FFmpeg/FFprobe 9.1）。
+- CLI 使用 `.smartclass/session.json` 明文 Cookie（仅本机）；桌面端使用系统安全存储（Windows DPAPI / macOS Keychain）加密。
+- CLI 可由 uv/hatchling 打包为 wheel/sdist（root 模块与 `vendor/qrcode/` 直接进入包）；安装后入口 `buct-smartclass` 与 `uv run --frozen buct-smartclass` 运行同一 `main`，数据写入用户目录而非 `site-packages`。
 
 ## 6.5 网络安全层（`buct_net.py`，CLI）
 
@@ -215,12 +221,14 @@ flowchart LR
 | WebVPN 凭据 | `.smartclass/webvpn.json` | 高（bearer ticket + SSO Cookie） | 0600；Git 忽略；绝不打印 ticket 值 |
 | CLI 列表缓存 | `.smartclass/courses.json` | 中（课程标题/教师） | 可重建 |
 | CLI 下载 | `downloads/` 或 `--out` | 中（课程视频） | 含 `video.json` |
-| 桌面会话 | `userData/data/session.bin` | 高 | DPAPI 加密 |
-| 桌面 WebVPN 凭据 | `userData/data/webvpn.bin` | 高（bearer ticket + SSO Cookie） | `SecureJsonStore` 加密；退出 WebVPN 时清除；不写日志 |
+| 桌面会话 | `userData/data/session.bin` | 高 | DPAPI / Keychain 加密；安全存储不可用时拒绝写入 |
+| 桌面 WebVPN 凭据 | `userData/data/webvpn.bin` | 高（bearer ticket + SSO Cookie） | `SecureJsonStore` 加密；仅接受 `enc:`；退出 WebVPN 时清除；不写日志 |
+| 桌面数据目录 | Windows `%APPDATA%\BUCT SmartClass\data`；macOS `~/Library/Application Support/BUCT SmartClass/data` | 中 | 可用 `--data-dir` 覆盖 |
 | 桌面收藏 | `userData/data/favorites.json` | 低-中（课程元数据） | 不含 Cookie |
 | 桌面下载任务 | `userData/data/downloads.json` | 中（路径/标题） | 不含 Cookie |
 | 桌面设置 | `userData/data/settings.json` | 低 | 保存目录与 `webvpnEnabled` 开关 |
-| Release 二进制 | GitHub Releases | 公开 | 未签名；内置 ffmpeg/ffprobe |
+| Release 二进制 | GitHub Releases | 公开 | Windows 便携版未签名；macOS arm64 DMG/ZIP 为 ad-hoc 签名、未公证；均内置媒体工具（macOS 为 FFmpeg/FFprobe 9.1，附 `SOURCE-OFFER.txt`） |
+| CLI 用户数据（wheel） | Windows `%LOCALAPPDATA%\BUCTSmartClass`；macOS `~/Library/Application Support/BUCTSmartClass`；Linux `$XDG_DATA_HOME/BUCTSmartClass` 或 `~/.local/share/BUCTSmartClass` | 中 | 不写入安装目录 |
 
 ## 9. 安全边界与已知限制
 
@@ -231,13 +239,16 @@ flowchart LR
 - **IPC 输入校验**：`downloads:enqueue` 仅接受固定模式 `auto/VGA/all`；打开文件路径来自本地持久化任务，不接受渲染进程任意路径（`shell.openPath` 仅对任务字段调用）。
 - **FFmpeg 参数固定**：通过 `spawn` 参数数组调用，不经过 shell；分段路径由本地文件名生成并转义。
 - **明文缓存**：CLI 会话是明文 JSON，桌面任务/收藏是明文 JSON；请按个人凭据保护，切勿提交或分享。
-- **未签名发布**：Windows 可能弹出 SmartScreen；生产分发建议配置代码签名。
-- **许可证边界**：MITNC-1.0 限制 Anthropic/Claude 相关方使用；第三方 FFmpeg 二进制为 GPL-3.0-or-later，详见 [许可证说明](license.md) 与 [第三方声明](../THIRD_PARTY_NOTICES.md)。
+- **签名状态**：Windows 便携版未签名，可能弹出 SmartScreen；macOS arm64 为 ad-hoc 签名、未公证、未启用 Hardened Runtime，Gatekeeper 会拦截，需用户按版本文档手动放行；生产分发建议配置代码签名/公证。
+- **系统安全存储**：桌面端凭据只写入 `safeStorage` 密文；不可用时失败关闭，不接受旧版 `plain:`/未标记明文文件，也不把凭据暴露给渲染进程。
+- **macOS 媒体工具合规门**：`scripts/fetch-mac-media-tools.sh` 从 Martin Riedl 的固定 build `1795207104_9.1` 下载并校验 SHA-256，要求 configuration 同时含 `--enable-gpl`、`--enable-version3` 且不含 `--enable-nonfree`、arm64、动态库仅系统路径；输出 `LICENSE.txt`、`SOURCE-OFFER.txt`、`VERSION.txt` 随包。不使用 `ffmpeg-static` 的 darwin 构建。
+- **长文件名边界**：Node/Python 两侧对文件名按 UTF-8 字节截断（120/240 上限），不会因字节截断产生无效 UTF-8 或半个代理对。
+- **许可证边界**：MITNC-1.0 限制 Anthropic/Claude 相关方使用；第三方 FFmpeg 二进制为 GPL-3.0-or-later（Windows 6.1.1；macOS arm64 9.1），详见 [许可证说明](license.md) 与 [第三方声明](../THIRD_PARTY_NOTICES.md)。
 
 ## 10. 扩展方向
 
 - 统一 Electron 与 Python 的协议测试夹具（录播 JSON / Index.json 快照）。
 - 并发分段下载调度与全局带宽限制（需保持 Range 续传和暂停语义）。
-- macOS/Linux 构建与菜单/路径适配（当前只发布 Windows）。
+- Linux 构建与菜单/路径适配（macOS arm64 已完成；当前仅发布 Windows 与 macOS）。
 - 可选的多账号隔离配置文件、代理支持与更细的日志级别。
 - 从站点 `config.json` 自动更新 `csrkKey`，降低站点轮换后的维护成本。

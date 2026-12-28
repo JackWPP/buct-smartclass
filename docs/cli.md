@@ -8,11 +8,11 @@
 
 ## 1. 环境要求
 
-- **Python 3.10+**。Windows 用 `sc.cmd`（优先 DSH 自带 Python，否则 `python`）；macOS / Linux 用 `./sc`（优先 `python3`，可用 `BUCT_SMARTCLASS_PYTHON` 指定解释器）。
+- **Python 3.10+**（uv 项目通过 `.python-version` 固定 3.12）。Windows 用 `sc.cmd`（优先 DSH 自带 Python，否则 `python`，行为不变）；macOS / Linux 用 `./sc`，启动优先级为 `BUCT_SMARTCLASS_PYTHON` > `uv`（存在 `uv` 与 `pyproject.toml` 时执行 `uv run --project "$SCRIPT_DIR" --frozen python smartclass.py`）> `python3`/`python`；回退解释器低于 3.10 时报错退出 1。可用 `uv sync --locked` 准备锁定环境，或直接 `uv run --frozen buct-smartclass <命令>`。
 - 跨平台终端：Windows Terminal / PowerShell 7、macOS Terminal / iTerm2、Linux 常见 UTF-8 终端均可显示终端内二维码（`login` 默认自动）；无 TTY 或脚本环境退回只保存 PNG。
 - 可选：`ffmpeg` 与 `ffprobe` 在 PATH 中。仅多段合并和时长校验需要；单段下载、列表与解析不需要。
 - 能访问 `https://buct.smartclass.cn` 及返回的 `.smartclass.cn` 点播子域。
-- 校外访问使用 WebVPN（CLI 内置，见第 9 节）；Electron 桌面端当前仅发布 Windows x64。
+- 校外访问使用 WebVPN（CLI 内置，见第 9 节）；Electron 桌面端提供 macOS 13+ Apple Silicon（v0.4.1，ad-hoc 签名未公证）与 Windows x64 便携版（公开下载 v0.4.0）。
 
 ## 2. 第一次使用
 
@@ -29,7 +29,21 @@ cd buct-smartclass
 ```
 
 ```bash
-# macOS / Linux / WSL
+# 推荐：uv 锁定环境（跨平台，仓库根执行）
+uv sync --locked
+uv run --frozen buct-smartclass --version     # BUCT SmartClass CLI 0.4.1
+uv run --frozen buct-smartclass doctor
+uv run --frozen buct-smartclass login
+uv run --frozen buct-smartclass courses --search "概率论" --limit 10
+uv run --frozen buct-smartclass inspect 1
+uv run --frozen buct-smartclass download 1
+
+# 构建并安装本项目的 wheel/sdist
+uv build --out-dir release
+```
+
+```bash
+# macOS / Linux / WSL（存在 uv 与 pyproject.toml 时 ./sc 自动走 uv run --frozen）
 chmod +x sc
 ./sc doctor
 ./sc login
@@ -42,7 +56,7 @@ sh scripts/install-cli.sh
 # Windows 等价：pwsh -File scripts/install-cli.ps1
 ```
 
-- Windows `sc.cmd <参数>`、POSIX `./sc <参数>` 都等价于 `python smartclass.py <参数>`；也可输入 `python3 smartclass.py`。
+- Windows `sc.cmd <参数>`、POSIX `./sc <参数>` 与 `uv run --frozen buct-smartclass <参数>` 都执行同一套 CLI；也可显式运行 `python3 smartclass.py <参数>`。POSIX `sc` 的 `BUCT_SMARTCLASS_PYTHON` 仍具有最高优先级，其次是 `uv run --project "$SCRIPT_DIR" --frozen`，最后回退 `python3`/`python`。
 - `login` 会保存 `.smartclass/login_qr.png`，并在交互终端直接绘制可扫描的二维码（UTF-8 终端用半高块 ANSI，否则无颜色字符）；过期自动刷新并重绘。用手机扫码并确认后，会话写入 `.smartclass/session.json`。`--qr-render none` 可只保留 PNG；`--open-qr` 会尝试用系统查看器/浏览器打开 PNG（Windows/macOS/Linux）。
 - 首次下载前先 `inspect`，确认分段数、可用轨道与各档体积。
 
@@ -62,7 +76,7 @@ sh scripts/install-cli.sh
 | `sc.cmd login --open-qr` | 生成后用系统默认图片查看器/浏览器打开 PNG（跨平台，失败不致命） |
 | `sc.cmd login --cookie "PowerCreatorCMSAuthenticationID=..."` | 从已有 Cookie 导入会话（请勿在共享终端/日志中暴露） |
 
-会话默认保存在 `.smartclass/session.json`，服务端会话约 1 小时过期；过期后重新 `login` 即可。
+会话默认保存在 `.smartclass/session.json`（源码检出时）；通过 wheel 安装运行时会改用系统用户数据目录（见第 6 节）。服务端会话约 1 小时过期；过期后重新 `login` 即可。
 
 > macOS/Linux 下把示例中的 `sc.cmd` 替换为 `./sc` 即可。登录二维码不依赖浏览器或图形桌面，SSH 终端里也能直接显示。
 
@@ -163,6 +177,7 @@ downloads/
 - 计划阶段会先 HEAD 探测所选轨道大小、计算本次还需下载的字节并检查目标磁盘可用空间；明显不足会立即报错，不会先下载再失败。
 - HTTP 401/403（签名过期）会立即报“签名链接已过期”并保留 `.part`，重跑同一命令会换新链接续传；HTTP 416 自动重置无效断点，404 直接报资源不存在。其余网络错误自动重试（默认 4 次，指数退避）；`--retries N` 可调。
 - 长时下载建议放后台/终端复用；按 `Ctrl+C` 退出码为 130，`.part` 会保留。
+- 长中文文件名按 **UTF-8 字节**截断：单段文件名/目录名上限 120 字节；多段合并名对完整 `标题__轨道序列` 使用 240 字节上限后再追加 `.mp4`，避免超过 APFS 255 字节限制（Linux/其它文件系统同样生效）。
 - 关于多线程：当前下载为单连接顺序流，稳定且易于续传；不要同时启动多个相同输出目录的下载进程。
 
 ## 4. 退出码
@@ -195,7 +210,15 @@ pwsh -File .\skills\buct-smartclass\scripts\verify-download.ps1 -Path "D:\BUCT\<
 
 ## 6. 状态文件与检查
 
-| 路径 | 作用 | 是否可安全删除 |
+默认数据目录（`DATA_DIR`）的选择规则：
+
+- **源码检出**（仓库根存在 `sc` 且非 frozen）：仍为仓库根，保持 `.smartclass/`、`downloads/` 与 Agent 现有契约；`uv run` 的可编辑源码运行也写仓库。
+- **wheel 安装或 frozen 发行**：使用用户数据目录，不写入 `site-packages`：
+  - Windows：`%LOCALAPPDATA%\BUCTSmartClass`（未设置时 `~\\AppData\\Local\\BUCTSmartClass`）
+  - macOS：`~/Library/Application Support/BUCTSmartClass`
+  - 其它平台：`$XDG_DATA_HOME/BUCTSmartClass`（未设置时 `~/.local/share/BUCTSmartClass`）
+
+| 路径（默认 `DATA_DIR/`） | 作用 | 是否可安全删除 |
 |---|---|---|
 | `.smartclass/session.json` | 登录 Cookie（敏感） | 仅在要退出登录/重建会话时删除 |
 | `.smartclass/courses.json` | 最近课程列表缓存 | 可随时删除，`courses` 会重建 |

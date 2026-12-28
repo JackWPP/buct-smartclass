@@ -2,6 +2,48 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 的基本格式，版本号使用语义化版本。
 
+## [0.4.1] - 2026-12-29
+
+**macOS Apple Silicon 桌面端、uv 项目环境与可安装 Python 发行包。**
+
+### Added
+
+- 新增 macOS 13+ arm64 的 DMG/ZIP 构建，保留 Windows x64 便携版构建；macOS 使用 ad-hoc 签名，不做 Apple 公证。
+- macOS 使用固定版本与 SHA-256 的 Martin Riedl FFmpeg/FFprobe 9.1 静态二进制，打包前强制检查 GPL/version3、nonfree、架构、动态库依赖与源码获取信息。
+- 新增 `pyproject.toml`、`.python-version` 与 `uv.lock`：Python 3.10+、uv 环境/测试/构建、`uv run buct-smartclass` 入口及 wheel/sdist 产物。
+- wheel 安装后，CLI 数据写入平台用户数据目录；源码检出仍使用仓库 `.smartclass/` 与 `downloads/`。
+- POSIX `sc` 启动器支持 `BUCT_SMARTCLASS_PYTHON > uv > python3/python` 优先级，并检查回退解释器为 Python 3.10+。
+- 桌面端启动时实际检查 FFmpeg 与 FFprobe 是否可执行，版本号由主进程同步到侧栏。
+
+### Fixed
+
+- macOS 恢复应用/编辑/窗口菜单和标准 `Cmd` 快捷键；窗口按工作区限制尺寸，关窗后可通过 Dock 或第二次启动重建，退出时暂停活动下载并终止媒体子进程。
+- `start:dev` 改用跨平台 `--devtools` 参数，不再依赖 Windows `set` 语法。
+- Node 与 Python 文件名清理改为按 UTF-8 字节截断，长中文/emoji 标题及完整合并文件名不会突破 APFS 255 字节限制。
+- 下载目录只在实际使用时创建；macOS 下载目录权限失败不再被误报为登录状态读取失败。
+- `ffmpegAvailable` 同时验证 FFmpeg/FFprobe 的真实启动结果，PATH 回退不再无条件报告可用。
+- 短信二次认证跳转 WebVPN 门户失败时保留本次短信会话，并明确提示门户恢复后直接重试，无需重新输入学号密码。
+- 修复桌面端 WebVPN 模式下手机扫码流程：手机二维码与扫码状态轮询保持 `test1` 直连，登录成功后的 `whoami`、课程、解析和下载继续走 WebVPN，避免手机无法识别包装地址及跨通道状态不一致。
+- WebVPN 模式不再使用回源站点可能严重偏差的 `Date` 校准 CSRF，统一使用本机时间，修复登录后课程接口持续“验证不通过”。
+
+### Security
+
+- 桌面端系统安全存储不可用时拒绝保存凭据，不再降级为 `plain:` Base64；旧明文/未标记凭据文件不再读取，需重新登录。
+- macOS 凭据由基于 Keychain 的 Electron `safeStorage` 保护；未使用 Developer ID 签名的构建仍需用户按 Gatekeeper 指引放行。
+
+### Verified
+
+- Python 25 项、Node 27 项测试通过；wheel 独立安装与平台数据目录验证通过。
+- 最终 arm64 应用及媒体二进制 ad-hoc 签名、DMG/ZIP 完整性和四个主资产 SHA-256 校验通过。
+- 最终包内确认 Keychain 与媒体工具可用；实际完成 WebVPN 下手机扫码确认并进入主界面，随后课程列表经 WebVPN 返回 897 条。
+- 随包 FFmpeg 在中文/空格/单引号路径下完成两段合并，FFprobe 时长为 2 秒；长中文目录/合并名在 APFS 实际创建与重命名通过。
+- 未使用真实账号完成课程文件全量下载，未验证 Intel Mac、Windows 0.4.1 安装包或 Apple 公证。
+
+### Notes
+
+- 本次 GitHub Release 提供 macOS arm64 与 Python 产物；Windows 0.4.1 安装包未重建，Windows 下载继续使用 v0.4.0。
+- macOS 不再打包 npm `ffmpeg-static`/`ffprobe-static`，避免将 nonfree 构建随公开 Release 再分发；随包提供 GPLv3 文本与 `FFmpeg-SOURCE-OFFER`。
+
 ## [0.4.0] - 2026-12-28
 
 **全量 WebVPN、跨平台 CLI 与新版桌面端。** 桌面端与 CLI 现在都能只认证一次 WebVPN，并以 `w.buct.edu.cn` 透传扫码登录、课程列表、录播解析、轨道探测与 MP4 下载；同时升级桌面端界面、CLI 下载体验与发布版本。
@@ -97,5 +139,6 @@
 - `.smartclass/`、`downloads/`、`artifacts/`、`desktop/node_modules/`、`release/` 均在 `.gitignore` 中。
 - 站点私有证书仅在 `*.smartclass.cn` 范围内兼容放行。
 
+[0.4.1]: https://github.com/JackWPP/buct-smartclass/releases/tag/v0.4.1
 [0.4.0]: https://github.com/JackWPP/buct-smartclass/releases/tag/v0.4.0
 [0.3.0]: https://github.com/JackWPP/buct-smartclass/releases/tag/v0.3.0

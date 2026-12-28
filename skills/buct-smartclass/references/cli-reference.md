@@ -1,7 +1,7 @@
 # BUCT 智慧课堂 CLI 参考（供 Agent / 维护者查阅）
 
-入口：仓库根目录的 `sc.cmd`（优先本机 DSH 自带 Python，否则 PATH 中的 `python`）或 `python smartclass.py`。
-本文件描述的命令行接口以仓库当前 `smartclass.py` 的 argparse 定义为准；如二者不一致，以 `sc.cmd <命令> --help` 与源码为准。
+入口：仓库根目录的 `sc.cmd`（Windows，优先本机 DSH 自带 Python，否则 PATH 中的 `python`）、`./sc`（macOS/Linux/WSL，优先级 `BUCT_SMARTCLASS_PYTHON` > `uv` > `python3`/`python`；存在 `uv` 与 `pyproject.toml` 时执行 `uv run --project "$SCRIPT_DIR" --frozen python "$SCRIPT_DIR/smartclass.py"`），或 `uv run --frozen buct-smartclass <命令>` / `python smartclass.py <命令>`。`uv sync --locked` 建立锁定环境（Python 3.12），`uv build --out-dir release` 生成 wheel/sdist。
+本文件描述的命令行接口以仓库当前 `smartclass.py` 的 argparse 定义为准；如二者不一致，以 `sc.cmd <命令> --help`、`./sc <命令> --help` 与源码为准。
 
 ## 全局选项（写在子命令之前）
 
@@ -13,7 +13,7 @@
 | `--csrf-key KEY` | 内置 BUCT 当前 key | 站点轮换 csrkKey 时才需要覆盖 |
 | `--timeout SECONDS` | `30` | HTTP 超时 |
 | `--verbose` | 关 | 打印请求 URL（不打印 Cookie） |
-| `--version` | — | 打印 `BUCT SmartClass CLI 0.4.0` |
+| `--version` | — | 打印 `BUCT SmartClass CLI 0.4.1` |
 | `--webvpn` | 关 | 通过 `w.buct.edu.cn` 透传所有 API 与 MP4 请求（需先 `webvpn login`） |
 | `--dns-server LIST` | 环境 `BUCT_DNS_SERVERS`，否则 `202.4.130.101,223.5.5.5,119.29.29.29` | 绕过系统/代理 DNS 的直连解析服务器；`system` 表示放弃直连 DNS |
 | `--no-direct-dns` | 关 | 禁用直连 DNS 覆盖，使用系统 DNS（排查用） |
@@ -91,7 +91,7 @@
 
 | 选项 | 默认 | 说明 |
 |---|---|---|
-| `--out, -o DIR` | `<仓库>\downloads` | 输出根目录 |
+| `--out, -o DIR` | `<DATA_DIR>/downloads`（源码检出席为 `<仓库>/downloads`） | 输出根目录 |
 | `--track, -t MODE` | `auto` | 见下表 |
 | `--no-merge` | 合并开启 | 多段只下载到 `parts\`，不合并 |
 | `--keep-parts` | 关 | 合并成功后仍保留 `parts\` 分段 |
@@ -163,7 +163,9 @@
 
 `download` 实际运行时还会向 `video.json` 追加：`selected_tracks`（每段选中的 `{name, src, url(不含签名查询串), size}`）与 `resolved_at`。`url` 去掉了 `timestamp/authKey` 签名，不能当下载链接复用；每次运行由 CLI 重新换取。
 
-## 状态文件（默认都在 `<仓库>\.smartclass\`）
+## 状态文件（源码检出默认在 `<仓库>\.smartclass\`；wheel/frozen 安装在平台用户数据目录）
+
+数据目录（`DATA_DIR`）选择：源码检出（`BASE_DIR/sc` 是文件且非 frozen）仍为仓库根；wheel/frozen 使用用户数据目录——Windows `%LOCALAPPDATA%\BUCTSmartClass`（未设置时 `~\AppData\Local\BUCTSmartClass`）、macOS `~/Library/Application Support/BUCTSmartClass`、其它 `$XDG_DATA_HOME/BUCTSmartClass`（未设置时 `~/.local/share/BUCTSmartClass`）。`--session`/`--catalog`/`--out` 可显式覆盖；不会写入 `site-packages`。
 
 | 文件 | 内容 | 敏感性 |
 |---|---|---|
@@ -187,7 +189,7 @@
         └── seg02_Video1.mp4             # 仅 --no-merge / all / 合并失败 / --keep-parts
 ```
 
-标题经 `safe_filename` 处理（去除 `<>:"/\|?*` 与控制字符、合并空白、截断 120 字符）；目录名用“清理后的标题 + `__` + NewID 前 8 位”，因此只凭标题可能无法精确预测目录，以 `[计划] 输出目录：` 或 `[产物]` 行为准。
+标题经 `safe_filename` 处理（去除 `<>:"/\|?*` 与控制字符、合并空白，按 **UTF-8 字节**截断到 120 字节，按完整 Unicode 码点截断，不会产生半个代理对或无效 UTF-8）；多段合并名对完整 `标题__轨道序列` 使用 240 字节上限后再追加 `.mp4`（避免 APFS 255 字节限制）。目录名用“清理后的标题 + `__` + NewID 前 8 位”，因此只凭标题可能无法精确预测目录，以 `[计划] 输出目录：` 或 `[产物]` 行为准。
 
 ## 接口速查（站点改版时维护用）
 

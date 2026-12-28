@@ -1,6 +1,6 @@
 {
   "name": "buct-smartclass-desktop",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "BUCT 智慧课堂 Electron 桌面客户端：扫码登录、WebVPN 校外透传、课程搜索、收藏与下载管理",
   "main": "main.js",
   "author": "Jack Wang",
@@ -16,9 +16,13 @@
   "private": true,
   "scripts": {
     "start": "electron .",
-    "start:dev": "set BUCT_DEVTOOLS=1&& electron .",
+    "start:dev": "electron . --devtools",
     "pack": "electron-builder --win dir --x64",
     "dist": "electron-builder --win portable --x64",
+    "prepack:mac": "sh ../scripts/fetch-mac-media-tools.sh",
+    "pack:mac": "electron-builder --mac dir --arm64 --publish never",
+    "predist:mac": "sh ../scripts/fetch-mac-media-tools.sh",
+    "dist:mac": "electron-builder --mac --arm64 --publish never",
     "test": "node --test tests/core.test.js tests/webvpn.test.js"
   },
   "dependencies": {
@@ -79,6 +83,56 @@
     },
     "portable": {
       "artifactName": "BUCT-SmartClass-${version}-portable.exe"
+    },
+    "mac": {
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "arm64"
+          ]
+        }
+      ],
+      "artifactName": "BUCT-SmartClass-${version}-macOS-${arch}.${ext}",
+      "category": "public.app-category.education",
+      "minimumSystemVersion": "13.0",
+      "identity": "-",
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false,
+      "notarize": false,
+      "files": [
+        "main.js",
+        "preload.js",
+        "src/**/*",
+        "renderer/**/*",
+        "assets/**/*",
+        "package.json",
+        "!node_modules/ffmpeg-static${/*}",
+        "!node_modules/ffprobe-static${/*}"
+      ],
+      "extraResources": [
+        {
+          "from": "build/macos-arm64",
+          "to": "media-tools",
+          "filter": [
+            "ffmpeg",
+            "ffprobe",
+            "LICENSE.txt",
+            "SOURCE-OFFER.txt",
+            "VERSION.txt"
+          ]
+        }
+      ],
+      "binaries": [
+        "Contents/Resources/media-tools/ffmpeg",
+        "Contents/Resources/media-tools/ffprobe"
+      ]
     }
   }
 }

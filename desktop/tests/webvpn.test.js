@@ -9,6 +9,7 @@ const path = require('node:path');
 const {
   WebVpnAuthError,
   WebVpnExpired,
+  NetworkError,
   rawRequest,
 } = require('../src/core');
 const {
@@ -23,7 +24,7 @@ const {
   WebVpnManager,
 } = require('../src/webvpn');
 const { DownloadManager } = require('../src/download-manager');
-const { SecureJsonStore } = require('../src/store');
+const { SecureJsonStore, CredentialStore } = require('../src/store');
 
 class MemoryStore {
   constructor() {
@@ -57,7 +58,9 @@ class FakeBrowser {
   async follow(url, options = {}) {
     this.followCalls.push({ url, options });
     if (!this.followResponses.length) throw new Error('unexpected follow call');
-    return this.followResponses.shift();
+    const next = this.followResponses.shift();
+    if (next instanceof Error) throw next;
+    return next;
   }
 
   async postJson(url, payload) {
@@ -228,6 +231,38 @@ test('manager completes SMS second-factor challenge and validates code', async (
   assert.equal(browser.followCalls[2].options.form.type, 'smsLogin');
   assert.equal(browser.followCalls[2].options.form.password, '123456');
   assert.equal(store.data.ticketValue, 'ticket-2');
+});
+
+test('SMS login preserves the pending challenge when the WebVPN portal resets', async () => {
+  const store = new MemoryStore();
+  const browser = new FakeBrowser(SSO_COOKIE);
+  browser.followResponses.push(
+    {
+      status: 200,
+      text: `<p id="login-croypto">${ZERO_KEY}</p><p id="login-page-flowkey">flow-1</p>`,
+      tickets: [],
+    },
+    {
+      status: 200,
+      text: '<p id="current-login-type">smsLogin</p><p id="second-auth-user-id">2026000001</p><p id="phone-number">13800138000</p><p id="login-page-flowkey">flow-2</p>',
+      tickets: [],
+    },
+    new NetworkError('网络请求失败：socket hang up'),
+  );
+  browser.postResponses.push(
+    { status: 200, data: { code: 200, message: 'OK' } },
+    { status: 200, data: { code: 200 } },
+  );
+  const manager = new WebVpnManager({ store, browserFactory: () => browser });
+  await manager.login('2026000001', 'secret');
+  await assert.rejects(
+    () => manager.submitSms('123456'),
+    /WebVPN 门户连接失败.*短信认证会话已保留.*无需重新输入学号密码/,
+  );
+  assert.ok(manager.pendingSms);
+  assert.equal(manager.pendingSms.execution, 'flow-2');
+  assert.equal(manager.hasTicket, false);
+  assert.equal(browser.followCalls.length, 3);
 });
 
 test('manager reports wrong credentials without storing a ticket', async () => {
@@ -429,6 +464,28 @@ test('download manager resumes media through WebVPN redirects with rotated ticke
     assert.equal(ticket, 'rotated-ticket');
   } finally {
     await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test('credential stores refuse plaintext when secure storage is unavailable', () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'buct-insecure-store-'));
+  try {
+    const unavailable = { isEncryptionAvailable: () => false };
+    const webFile = path.join(temp, 'webvpn.bin');
+    const webStore = new SecureJsonStore(webFile, unavailable);
+    assert.throws(() => webStore.save({ ticketValue: 'synthetic-secret' }), /系统安全存储不可用/);
+    assert.equal(fs.existsSync(webFile), false);
+
+    const credentials = new CredentialStore(temp, unavailable);
+    assert.throws(() => credentials.save('session=synthetic', { Name: 'Smoke' }), /系统安全存储不可用/);
+    assert.equal(fs.existsSync(path.join(temp, 'session.bin')), false);
+
+    fs.writeFileSync(webFile, `plain:${Buffer.from('{"ticketValue":"synthetic"}').toString('base64')}`);
+    assert.equal(webStore.load(), null);
+    fs.writeFileSync(webFile, '{"ticketValue":"synthetic"}');
+    assert.equal(webStore.load(), null);
+  } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }
 });

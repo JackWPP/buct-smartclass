@@ -225,7 +225,16 @@ function safeFilename(name, maxLength = 120) {
     .replace(/[. ]+$/g, '');
   if (!cleaned) cleaned = 'untitled';
   if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(cleaned)) cleaned = `_${cleaned}`;
-  return cleaned.slice(0, maxLength).replace(/[. ]+$/g, '');
+  const limit = Math.max(1, Math.floor(Number(maxLength)) || 120);
+  let result = '';
+  let bytes = 0;
+  for (const char of cleaned) {
+    const size = Buffer.byteLength(char, 'utf8');
+    if (bytes + size > limit) break;
+    result += char;
+    bytes += size;
+  }
+  return result.replace(/[. ]+$/g, '') || 'untitled';
 }
 
 function parseIndexJson(text) {
@@ -527,8 +536,18 @@ class SmartClassClient {
   }
 
   async syncClock() {
+    // WebVPN 回源站点的 Date 可能严重偏差，CSRF 在透传模式下统一使用本机时间。
+    if (this.webvpn) {
+      this.clockOffset = 0;
+      return;
+    }
     try {
       const response = await rawRequest(this._url('/UserSpace/CourseList.aspx').toString(), {
+        headers: {
+          'Cache-Control': 'no-cache, no-store, max-age=0',
+          Pragma: 'no-cache',
+          Expires: '0',
+        },
         timeout: this.timeout,
         webvpn: this.webvpn,
       });

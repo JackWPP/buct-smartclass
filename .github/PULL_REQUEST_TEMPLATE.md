@@ -14,9 +14,9 @@
 
 请列出实际执行的命令或手动步骤：
 
-- [ ] Python：`python -m unittest discover -s tests -v`（22 项）
-- [ ] Node：`cd desktop; npm test`（23 项）
-- [ ] Electron 手工冒烟 / 截图核对（如涉及界面）
+- [ ] Python：`uv sync --locked && uv run --frozen python -m unittest discover -s tests -v`
+- [ ] Node：`cd desktop && npm test`
+- [ ] Electron 手工冒烟 / 截图核对（如涉及界面；macOS 需注明 Gatekeeper 放行、Keychain、`Cmd` 快捷键与 `npm run dist:mac` 结果）
 - [ ] 真实下载、暂停续传或合并验证（如涉及下载管理，注明是否受限于有效账号/会话）
 - [ ] 文档链接与截图脱敏检查（如涉及文档）
 
@@ -25,8 +25,8 @@
 ## 隐私确认
 
 - [ ] 不包含 Cookie、`session.json`、二维码、真实姓名/学号、账号 ID 或未脱敏截图/课程画面
-- [ ] 未提交 `.smartclass/`、`downloads/`、`artifacts/`、`node_modules/`、`release/` 或测试用户数据
-- [ ] 新增或修改的第三方资源已更新 `THIRD_PARTY_NOTICES.md`（如适用）
+- [ ] 未提交 `.smartclass/`、`downloads/`、`artifacts/`、`.venv/`、`node_modules/`、`desktop/build/`、`release/` 或测试用户数据
+- [ ] 新增或修改的第三方资源已更新 `THIRD_PARTY_NOTICES.md`（如适用；macOS 媒体工具保持固定版本与校验，Windows 公开下载链接仍指向 v0.4.0）
 
 ## 许可
 

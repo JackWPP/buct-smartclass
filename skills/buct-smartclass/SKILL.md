@@ -1,6 +1,6 @@
 ---
 name: buct-smartclass
-description: "使用本仓库的 BUCT 智慧课堂 CLI（sc.cmd / python smartclass.py）完成网络诊断、WebVPN 认证、扫码登录、课程检索、录播解析、断点续传/跳过已完成文件与多段合并校验。当用户要查看 buct.smartclass.cn 的本人录播、下载课程录播（主画面/课件录屏/全部机位）、在校外经 WebVPN 访问，或排查 DNS/代理、登录、下载、合并问题时使用。"
+description: "使用本仓库的 BUCT 智慧课堂 CLI（sc.cmd / ./sc / python smartclass.py / uv run --frozen buct-smartclass）完成网络诊断、WebVPN 认证、扫码登录、课程检索、录播解析、断点续传/跳过已完成文件与多段合并校验。当用户要查看 buct.smartclass.cn 的本人录播、下载课程录播（主画面/课件录屏/全部机位）、在校外经 WebVPN 访问，或排查 DNS/代理、登录、下载、合并问题时使用。"
 ---
 
 # BUCT 智慧课堂录播下载（Agent Skill）
@@ -8,7 +8,7 @@ description: "使用本仓库的 BUCT 智慧课堂 CLI（sc.cmd / python smartcl
 把 BUCT 智慧课堂（`buct.smartclass.cn`）的本地 CLI 串成一条可自动执行的工作流：
 **（可选）doctor 诊断 → whoami →（需要时）扫码登录/WebVPN 认证 → courses 检索 → inspect 解析 → download 下载/合并 → 校验 → 汇报**。
 
-所有网络、下载、断点续传、合并、校验逻辑都在仓库的 `smartclass.py` + `buct_net.py` 里（Windows 由 `sc.cmd`、macOS/Linux/WSL 由 `sc` 启动）。本 skill 只提供操作顺序、约束、少量包装脚本（后台登录、诊断、只读校验），不重复实现核心逻辑。
+所有网络、下载、断点续传、合并、校验逻辑都在仓库的 `smartclass.py` + `buct_net.py` 里（Windows 由 `sc.cmd`、macOS/Linux/WSL 由 `sc` 启动；POSIX `sc` 优先 `BUCT_SMARTCLASS_PYTHON` > `uv` > `python3`/`python`，存在 uv 与 `pyproject.toml` 时执行 `uv run --project "$SCRIPT_DIR" --frozen python smartclass.py`；也可直接 `uv run --frozen buct-smartclass`）。本 skill 只提供操作顺序、约束、少量包装脚本（后台登录、诊断、只读校验），不重复实现核心逻辑。
 
 ## 何时使用
 
@@ -24,15 +24,15 @@ description: "使用本仓库的 BUCT 智慧课堂 CLI（sc.cmd / python smartcl
 
 ## 配套桌面 GUI（面向不写命令的用户）
 
-- 用户明确要“打开界面/点几下下载/管理收藏”时，运行仓库根的 `sc-gui.cmd`（优先启动 `release\BUCT-SmartClass-*-portable.exe`，否则启动 `desktop` 的 Electron 开发版）。自动化全流程仍用本 Skill 的 CLI 步骤，不依赖 GUI。
-- Electron 界面提供：扫码登录、导入本 CLI 的 `.smartclass/session.json`、课程搜索、收藏、主画面/课件录屏/全部机位选择、下载队列、暂停/继续、播放与打开文件夹。
-- 桌面端有自己的运行数据目录（Electron `userData/data`：加密的 `session.bin`、`webvpn.bin`、`favorites.json`、`downloads.json`、`settings.json`），与仓库 `.smartclass/` 不共享。界面里“导入会话”读取的是本 CLI 的 `session.json`，不会把它复制到 Git 或日志。桌面端也支持完整 WebVPN：顶部 **WebVPN** 弹窗可完成统一身份认证/短信二次认证或导入浏览器 ticket，认证成功后扫码、列表、解析、下载全链路透传；桌面端与 CLI 的 WebVPN 凭据相互独立。
+- 用户明确要“打开界面/点几下下载/管理收藏”时，Windows 可运行仓库根的 `sc-gui.cmd`（优先启动 `release\BUCT-SmartClass-*-portable.exe`，否则启动 `desktop` 的 Electron 开发版）；macOS 13+ Apple Silicon 使用 v0.4.1 的 `BUCT-SmartClass-0.4.1-macOS-arm64.dmg`/`.zip`（ad-hoc 签名、未公证；Gatekeeper 13/14 右键“打开”，15+“系统设置 → 隐私与安全性 → 仍要打开”）。自动化全流程仍用本 Skill 的 CLI 步骤，不依赖 GUI。
+- Electron 界面提供：扫码登录、导入本 CLI 的 `.smartclass/session.json`、课程搜索、收藏、主画面/课件录屏/全部机位选择、下载队列、暂停/继续、播放与打开文件夹。macOS 支持 `Cmd+F`/`Cmd+W`/`Cmd+Q`（退出时暂停活动任务）等快捷键。
+- 桌面端有自己的运行数据目录（Electron `userData/data`：加密的 `session.bin`、`webvpn.bin`、`favorites.json`、`downloads.json`、`settings.json`；Windows `%APPDATA%\BUCT SmartClass\data`，macOS `~/Library/Application Support/BUCT SmartClass/data`，可用 `--data-dir` 覆盖），与仓库 `.smartclass/` 不共享。凭据由 Electron `safeStorage`（Windows DPAPI / macOS Keychain）加密；系统安全存储不可用时拒绝保存（不写明文），旧版 `plain:` 凭据不被接受。界面里“导入会话”读取的是本 CLI 的 `session.json`，不会把它复制到 Git 或日志。桌面端也支持完整 WebVPN：顶部 **WebVPN** 弹窗可完成统一身份认证/短信二次认证或导入浏览器 ticket，认证成功后扫码、列表、解析、下载全链路透传；桌面端与 CLI 的 WebVPN 凭据相互独立。
 - 桌面端改版/打包问题看 `README.md` 的 Desktop 章节；CLI 下载、合并与校验的约定仍是本 Skill 的核心。
 
 ## 前置条件
 
 - **CLI 本体跨平台**：Windows 10/11（PowerShell/CMD）、macOS、Linux、WSL。仓库根目录同时包含 `smartclass.py`、`buct_net.py`、`sc.cmd`、`sc`、`vendor/qrcode/`。
-- Windows 用 `sc.cmd`（优先本机 DSH Python，否则 PATH 的 `python`）；macOS/Linux/WSL 用 `./sc`（`chmod +x sc`；优先 `python3`，可用 `BUCT_SMARTCLASS_PYTHON` 指定解释器）。等价写法 `python3 smartclass.py <参数>`。只依赖 Python 标准库。
+- Windows 用 `sc.cmd`（优先本机 DSH Python，否则 PATH 的 `python`，行为不变）；macOS/Linux/WSL 用 `./sc`（`chmod +x sc`；启动优先级 `BUCT_SMARTCLASS_PYTHON` > `uv` > `python3`/`python`，回退解释器低于 3.10 会报错退出 1）。等价写法 `python3 smartclass.py <参数>` 或 `uv run --frozen buct-smartclass <参数>`。只依赖 Python 标准库；`uv sync --locked` 可建立锁定环境（固定 Python 3.12）。
 - Skill 的 PowerShell 助手脚本在 Windows 已实测；macOS/Linux 使用这些助手需要 PowerShell 7（`pwsh`），直接用 `./sc` 不需要 PowerShell。二维码 PNG 与终端 ANSI 半高块登录在跨平台终端均可显示（非 TTY 自动退化为 PNG）。
 - 合并与时长校验需要 PATH 中有 `ffmpeg` 与 `ffprobe`；单段下载、只看列表/解析时不需要（无 ffprobe 时合并会提示“未校验时长”）。
 - 能访问 `https://buct.smartclass.cn`，且**仅登录这一步**需要一位能手机扫码的人在场。
@@ -60,7 +60,7 @@ description: "使用本仓库的 BUCT 智慧课堂 CLI（sc.cmd / python smartcl
 .\sc.cmd download 1
 ```
 
-- 非交互写法：`python smartclass.py <同样参数>`（`python` 不在 PATH 时用 `sc.cmd`）。macOS/Linux 将下文 `.\sc.cmd` 替换为 `./sc`、反斜杠路径替换为 `/`；Agent 跨平台执行时先检测 `sc.cmd` 是否存在，否则用 `./sc` 或 `python3 smartclass.py`。全局选项（`--webvpn`、`--dns-server`、`--no-direct-dns`、`--session`、`--catalog`、`--base-url`、`--timeout`、`--verbose`）必须放在子命令**之前**；例如 `sc.cmd --webvpn --dns-server 202.4.130.101 courses`。
+- 非交互写法：`python smartclass.py <同样参数>`（`python` 不在 PATH 时用 `sc.cmd`），或 `uv run --frozen buct-smartclass <同样参数>`。macOS/Linux 将下文 `.\sc.cmd` 替换为 `./sc`、反斜杠路径替换为 `/`；Agent 跨平台执行时先检测 `sc.cmd` 是否存在，否则用 `./sc` 或 `python3 smartclass.py`。全局选项（`--webvpn`、`--dns-server`、`--no-direct-dns`、`--session`、`--catalog`、`--base-url`、`--timeout`、`--verbose`）必须放在子命令**之前**；例如 `sc.cmd --webvpn --dns-server 202.4.130.101 courses`。
 - 机器可读：`whoami --json`、`courses --json`、`inspect --json`；但 stdout 前后仍可能带人类可读行（如 `[解析] NewID=...`、`共 N 条...`），**整段 stdout 不是严格单一 JSON**。优先读文件：`.smartclass/courses.json`（`{base_url, saved_at, mode, count, items[]}`）和录播目录里的 `video.json`（`download --dry-run` 也会生成它）。
 - 退出码：`0` 成功（含 `--dry-run`、`--list-tracks`、`--track all` 完成、`doctor` 发现至少一条可用路径）；`1` 业务/网络/WebVPN 错误或 `doctor` 无可用路径；`2` 下载已落盘但合并或时长校验失败（参数用法错误也是 2，看输出区分）；`130` 被 Ctrl+C 中断，`.part` 保留。
 - `courses` 会把最近一次列表写入 `.smartclass/courses.json`；`inspect 1`/`download 1` 的序号只对这份**最近缓存**有效。`--limit` 会截断缓存；要下载更靠后的课，去掉 `--limit` 重跑 `courses`，或直接传 NewID / 播放页 URL。
@@ -223,7 +223,7 @@ pwsh -File "<本 skill 目录>\scripts\verify-download.ps1" -Path "<[产物] 路
 - `.smartclass/login_qr.png` / `login_qr.json`：登录二维码与元数据，过期即无效，不提交；不要把二维码内容 URL 当作可用凭据传播。
 - `.smartclass/agent-login.log` / `agent-login.err.log`：后台登录助手脚本写的日志（只含 CLI 普通输出，不含 Cookie），可随时覆盖。
 - `.part`、`.merging*.mp4`、`.concat.txt`：未完成产物或合并临时文件，重试前保留；只有用户确认不再续传/重试后才删除。
-- 所有写入都在仓库目录（`.smartclass\`、`downloads\`、`artifacts\`）或 `--out` 指定目录；不要动无关目录。Git 已忽略 `.smartclass/`、`downloads/`、`artifacts/`。
+- 源码检出时所有写入都在仓库目录（`.smartclass\`、`downloads\`、`artifacts\`）或 `--out` 指定目录；不要动无关目录。Git 已忽略 `.smartclass/`、`downloads/`、`artifacts/`。若 CLI 由 wheel 安装运行，数据/会话改写到用户数据目录（Windows `%LOCALAPPDATA%\BUCTSmartClass`、macOS `~/Library/Application Support/BUCTSmartClass`、Linux `$XDG_DATA_HOME/BUCTSmartClass` 或 `~/.local/share/BUCTSmartClass`），不会写进 `site-packages`；`--session`/`--catalog`/`--out` 可显式覆盖。
 
 ## 错误处理
 

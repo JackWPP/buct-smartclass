@@ -6,7 +6,8 @@
 
 | 版本 | 支持状态 |
 |---|---|
-| v0.3.x | ✅ 接收安全报告与修复 |
+| v0.4.x（v0.4.1 macOS arm64 / 跨平台 CLI；Windows 公开版 v0.4.0） | ✅ 接收安全报告与修复 |
+| v0.3.x | ⚠️ 仅关键安全修复 |
 | 更早版本 / 未发布分支 | ❌ 不保证 |
 
 ## 报告安全问题
@@ -30,7 +31,9 @@
 - 下载路径穿越、文件名注入、FFmpeg 参数注入、本地 HTTP 响应处理问题；
 - CLI 的 CSRF/登录处理、Cookie 文件权限、命令/参数注入；
 - Agent Skill 的脚本在非预期目录执行、覆盖无关文件、泄露敏感信息；
-- 依赖组件的已知高危漏洞（请附版本/公告链接）。
+- 依赖组件的已知高危漏洞（请附版本/公告链接）；
+- 系统安全存储失败时回退明文凭据、旧版 `plain:` 文件被静默加载或绕过 Keychain/DPAPI；
+- macOS 媒体工具来源/校验被绕过或随包二进制与 `SOURCE-OFFER.txt`/`VERSION.txt` 不一致。
 
 不在范围内的例子：
 
@@ -42,11 +45,13 @@
 
 ## 安全设计提醒
 
-- 桌面端 Cookie 用 Electron `safeStorage`（Windows DPAPI）加密；仍请保护好本机账户与 `userData/data/session.bin`。
-- CLI 的 `.smartclass/session.json` 是明文凭据，仅保存在你本机；不要提交、分享或贴入日志。
+- 桌面端 Cookie 与 WebVPN 凭据用 Electron `safeStorage`（Windows DPAPI / macOS Keychain）加密；安全存储不可用时失败关闭，不写入 `plain:` Base64，旧版明文凭据不会被加载。仍请保护好本机账户与 `userData/data/session.bin`、`webvpn.bin`（Windows `%APPDATA%\BUCT SmartClass\data`，macOS `~/Library/Application Support/BUCT SmartClass/data`）。
+- CLI 的 `.smartclass/session.json` 是明文凭据（wheel 安装时为平台用户数据目录），仅保存在你本机；不要提交、分享或贴入日志。
 - 便携版 / 源码不包含任何作者或用户的真实 Cookie、账号或课程数据。
-- 公开仓库的 Release 二进制目前未做代码签名；请从本仓库 Releases 下载并核对 `.sha256`。
+- 公开仓库的 Release 二进制：Windows 仍为未签名的 v0.4.0 便携版；macOS v0.4.1 为 **ad-hoc 签名、未公证**（不是 Developer ID 签名）。请从本仓库 Releases 下载并核对 SHA-256 校验文件（macOS：`BUCT-SmartClass-0.4.1-SHA256SUMS.txt`）；macOS 首次打开需要按 Gatekeeper 指引放行，不要全局关闭 Gatekeeper。
 
 ## 依赖与许可证
 
 第三方组件（Electron、FFmpeg/FFprobe、qrcode 等）的安全问题请同时参考其上游公告；许可证与分发义务见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 和 [docs/license.md](docs/license.md)。
+
+macOS v0.4.1 随包的 FFmpeg/FFprobe 9.1 arm64 来自 Martin Riedl 固定 build `1795207104_9.1`，构建脚本会校验下载 SHA-256、GPL/version3 配置（不含 `--enable-nonfree`）、arm64 与仅系统动态库，并随包提供 `LICENSE.txt`、`SOURCE-OFFER.txt`、`VERSION.txt`；Release 另附 `BUCT-SmartClass-0.4.1-FFmpeg-SOURCE-OFFER.txt`。Windows 包继续使用 `ffmpeg-static` 的 FFmpeg 6.1.1。

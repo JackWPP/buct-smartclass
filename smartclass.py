@@ -54,14 +54,31 @@ from buct_net import (
 )
 
 
+def default_user_data_dir(platform: str, home: Path, environ: dict[str, str]) -> Path:
+    if platform == "win32":
+        local_app_data = environ.get("LOCALAPPDATA")
+        base = Path(local_app_data) if local_app_data else home / "AppData" / "Local"
+        return base / "BUCTSmartClass"
+    if platform == "darwin":
+        return home / "Library" / "Application Support" / "BUCTSmartClass"
+    xdg_data_home = environ.get("XDG_DATA_HOME")
+    base = Path(xdg_data_home) if xdg_data_home else home / ".local" / "share"
+    return base / "BUCTSmartClass"
+
+
 IS_FROZEN = bool(getattr(sys, "frozen", False))
 if IS_FROZEN:
     # PyInstaller onefile 在临时目录解包，用户数据必须写到持久目录。
     BASE_DIR = Path(getattr(sys, "_MEIPASS", Path(sys.executable).resolve().parent))
-    DATA_DIR = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "BUCTSmartClass"
+    DATA_DIR = default_user_data_dir(sys.platform, Path.home(), dict(os.environ))
 else:
     BASE_DIR = Path(__file__).resolve().parent
-    DATA_DIR = BASE_DIR
+    # 源码检出（仓库内存在 sc 启动器）保持仓库内 .smartclass/ 与 downloads/ 契约；
+    # wheel 安装形态（site-packages 中无 sc 文件）写到平台用户数据目录，避免写入安装目录。
+    if (BASE_DIR / "sc").is_file():
+        DATA_DIR = BASE_DIR
+    else:
+        DATA_DIR = default_user_data_dir(sys.platform, Path.home(), dict(os.environ))
 if str(BASE_DIR / "vendor") not in sys.path:
     sys.path.insert(0, str(BASE_DIR / "vendor"))
 
@@ -79,7 +96,7 @@ USER_AGENT = (
 DEFAULT_CSRF_KEY = "s0k6e5a1t3i46kgl"
 QR_PAYLOAD_TEMPLATE = "https://test1.smartclass.cn:4430/scanLogin?guid={guid}&from=pc"
 TRACK_ORDER = ("Video1", "Video2", "Video3", "VGA")
-CLI_VERSION = "0.4.0"
+CLI_VERSION = "0.4.1"
 
 
 class SessionExpired(SmartClassError):
@@ -139,7 +156,7 @@ def safe_filename(name: str, max_len: int = 120) -> str:
         *{f"LPT{i}" for i in range(1, 10)},
     }:
         cleaned = "_" + cleaned
-    return cleaned[:max_len].rstrip(". ")
+    return cleaned.encode("utf-8")[:max_len].decode("utf-8", "ignore").rstrip(". ")
 
 
 def print_json(data: Any) -> None:
@@ -462,6 +479,10 @@ class SmartClassClient:
         self._apply_webvpn_ticket()
 
     def _sync_clock(self) -> None:
+        # WebVPN 回源站点的 Date 可能严重偏差，透传模式的 CSRF 统一使用本机时间。
+        if self.webvpn_enabled:
+            self.clock_offset = 0.0
+            return
         req = urllib.request.Request(self.base_url + "/UserSpace/CourseList.aspx", headers={"User-Agent": USER_AGENT})
         try:
             with self.opener.open(req, timeout=self.timeout) as resp:
@@ -687,6 +708,18 @@ def cmd_login(client: SmartClassClient, args: argparse.Namespace) -> int:
         print(f"Cookie 导入成功：{display_user(info)}；会话已保存到 {client.session_path}")
         return 0
 
+    qr_client = client
+    if client.webvpn_enabled:
+        qr_client = SmartClassClient(
+            base_url=client.base_url,
+            session_path=client.session_path,
+            csrf_key=client.csrf_key,
+            timeout=client.timeout,
+            verbose=client.verbose,
+            webvpn=False,
+            dns_servers=client.dns_resolver.servers,
+        )
+
     qr_path: Path = args.qr_file
     deadline = time.monotonic() + args.login_timeout
     last_state: str | None = None
@@ -700,7 +733,7 @@ def cmd_login(client: SmartClassClient, args: argparse.Namespace) -> int:
             and time.monotonic() - qr_created_at >= min(max(ttl - 8, 15), args.refresh)
         )
         if should_refresh:
-            value = client.create_guid()
+            value = qr_client.create_guid()
             guid = str(value["guid"])
             ttl = int(value.get("ttlSeconds") or 90)
             qr_created_at = time.monotonic()
@@ -731,7 +764,7 @@ def cmd_login(client: SmartClassClient, args: argparse.Namespace) -> int:
                 print("[等待] 请用手机端扫码并在手机确认，登录成功后会自动保存会话……", flush=True)
             last_state = None
         try:
-            status = client.poll_login(guid)
+            status = qr_client.poll_login(guid)
         except SmartClassError as exc:
             if args.verbose:
                 eprint(f"[poll] {exc}")
@@ -752,9 +785,11 @@ def cmd_login(client: SmartClassClient, args: argparse.Namespace) -> int:
             continue
         if state == "Success":
             user_min = {k: status.get(k) for k in ("name", "userType", "imageFileUri", "redirectUrl")}
-            client.saved_user = user_min
+            qr_client.saved_user = user_min
             # 关键：在进程退出前立即落盘，不依赖后续用户信息接口。
-            client.export_session(user_min)
+            qr_client.export_session(user_min)
+            if client.webvpn_enabled:
+                client._load_session()
             try:
                 info = client.whoami(raise_on_expired=False)
                 if info:
@@ -1931,7 +1966,7 @@ def cmd_download(client: SmartClassClient, args: argparse.Namespace) -> int:
     merged_preview: Path | None = None
     if merge_planned:
         track_seq_preview = "-".join(group[0].name for group in chosen if group)
-        merged_preview = work_dir / (safe_filename(title) + f"__{track_seq_preview}.mp4")
+        merged_preview = work_dir / (safe_filename(f"{title}__{track_seq_preview}", 240) + ".mp4")
         if args.force:
             merged_preview.unlink(missing_ok=True)
         elif merged_preview.exists() and merged_preview.stat().st_size > 0:
@@ -2074,7 +2109,7 @@ def cmd_download(client: SmartClassClient, args: argparse.Namespace) -> int:
 
     # 每段选了一个轨道且允许合并：无损拼成一个可连续播放的 MP4。
     track_seq = "-".join(t.name for _, t, _ in downloaded)
-    merged = work_dir / (safe_filename(title) + f"__{track_seq}.mp4")
+    merged = work_dir / (safe_filename(f"{title}__{track_seq}", 240) + ".mp4")
     try:
         ffmpeg_concat([p for _, _, p in downloaded], merged, work_dir, reencode=args.reencode, log=printer.log)
     except SmartClassError as exc:

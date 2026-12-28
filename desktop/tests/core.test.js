@@ -14,7 +14,15 @@ const {
   parseDnsServers,
   isFakeIp,
   DirectResolver,
+  SmartClassClient,
 } = require('../src/core');
+
+test('syncClock uses local time for WebVPN CSRF requests', async () => {
+  const client = new SmartClassClient({ webvpn: {} });
+  client.clockOffset = 123456;
+  await client.syncClock();
+  assert.equal(client.clockOffset, 0);
+});
 
 test('csrfToken maps each timestamp digit through csrkKey', () => {
   const key = '0123456789abcdefghj';
@@ -34,6 +42,16 @@ test('safeFilename removes Windows forbidden characters and reserved names', () 
   assert.equal(safeFilename('CON'), '_CON');
   assert.equal(safeFilename('name...  '), 'name');
   assert.equal(safeFilename(''), 'untitled');
+});
+
+test('safeFilename limits UTF-8 bytes without splitting code points', () => {
+  const chinese = safeFilename('课'.repeat(200));
+  assert.equal(Buffer.byteLength(chinese, 'utf8'), 120);
+  assert.equal(chinese, '课'.repeat(40));
+  assert.equal(safeFilename('😀'.repeat(40), 10), '😀'.repeat(2));
+  const merged = safeFilename(`${'课'.repeat(200)}__Video1-Video2`, 240);
+  assert.ok(Buffer.byteLength(merged, 'utf8') <= 240);
+  assert.equal(merged.includes('\uFFFD'), false);
 });
 
 test('parseIndexJson handles var prefix and BOM', () => {

@@ -2,6 +2,7 @@
 
 const path = require('node:path');
 const fs = require('node:fs');
+const { spawnSync } = require('node:child_process');
 const {
   app,
   BrowserWindow,
@@ -11,6 +12,7 @@ const {
   safeStorage,
   shell,
   nativeTheme,
+  screen,
 } = require('electron');
 const QRCode = require('qrcode');
 const {
@@ -86,10 +88,28 @@ function webVpnInfo() {
   return { ...webvpn.describe(), enabled: webVpnEnabled() };
 }
 
-function ensureDownloadDir() {
-  const dir = settingsStore.get().downloadDir;
-  fs.mkdirSync(dir, { recursive: true });
+function ensureDownloadDir(dir = settingsStore.get().downloadDir) {
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+  } catch (error) {
+    throw new Error(`无法创建或访问下载目录“${dir}”：${error.message}。请在下载管理中更改保存位置。`);
+  }
   return dir;
+}
+
+function binaryAvailable(kind) {
+  try {
+    const binary = resolveBinary(kind);
+    if (path.isAbsolute(binary)) fs.accessSync(binary, fs.constants.X_OK);
+    const result = spawnSync(binary, ['-version'], {
+      stdio: 'ignore',
+      windowsHide: true,
+      timeout: 10000,
+    });
+    return !result.error && result.status === 0;
+  } catch {
+    return false;
+  }
 }
 
 async function importCliSession(filePath) {
@@ -105,17 +125,35 @@ async function importCliSession(filePath) {
   return user;
 }
 
+function configureApplicationMenu() {
+  if (process.platform !== 'darwin') {
+    Menu.setApplicationMenu(null);
+    return;
+  }
+  Menu.setApplicationMenu(Menu.buildFromTemplate([
+    { role: 'appMenu' },
+    { role: 'editMenu' },
+    { role: 'windowMenu' },
+  ]));
+}
+
 function createWindow() {
   nativeTheme.themeSource = 'light';
+  const { width: workWidth, height: workHeight } = screen.getPrimaryDisplay().workAreaSize;
+  const minWidth = Math.min(1120, workWidth);
+  const minHeight = Math.min(720, workHeight);
+  const width = Math.max(minWidth, Math.min(1440, workWidth - 80));
+  const height = Math.max(minHeight, Math.min(920, workHeight - 80));
   mainWindow = new BrowserWindow({
-    width: 1440,
-    height: 920,
-    minWidth: 1120,
-    minHeight: 720,
+    width,
+    height,
+    minWidth,
+    minHeight,
+    center: true,
     show: false,
     backgroundColor: '#F5F7FB',
     title: APP_NAME,
-    icon: path.join(__dirname, 'assets', 'icon.ico'),
+    icon: path.join(__dirname, 'assets', process.platform === 'win32' ? 'icon.ico' : 'icon.png'),
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -131,7 +169,9 @@ function createWindow() {
     if (!url.startsWith('file:')) event.preventDefault();
   });
   mainWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'));
-  if (process.env.BUCT_DEVTOOLS === '1') mainWindow.webContents.openDevTools({ mode: 'detach' });
+  if (process.env.BUCT_DEVTOOLS === '1' || cliArgs.includes('--devtools')) {
+    mainWindow.webContents.openDevTools({ mode: 'detach' });
+  }
   mainWindow.on('closed', () => {
     mainWindow = null;
   });
@@ -156,17 +196,17 @@ function registerIpc() {
         user = null;
       }
     }
-    const ffmpegBin = resolveBinary('ffmpeg');
-    const ffmpegAvailable = path.isAbsolute(ffmpegBin) ? fs.existsSync(ffmpegBin) : true;
+    const ffmpegAvailable = binaryAvailable('ffmpeg') && binaryAvailable('ffprobe');
     return {
       appName: APP_NAME,
       version: APP_VERSION,
       user,
       favorites: favoritesStore.get(),
       downloads: manager.list(),
-      settings: { downloadDir: ensureDownloadDir(), webvpnEnabled: webVpnEnabled() },
+      settings: { downloadDir: settingsStore.get().downloadDir, webvpnEnabled: webVpnEnabled() },
       webvpn: webVpnInfo(),
       ffmpegAvailable,
+      secureStorageAvailable: safeStorage.isEncryptionAvailable(),
       platform: process.platform,
       startupError,
     };
@@ -191,7 +231,8 @@ function registerIpc() {
   });
 
   handle('auth:startQr', async () => {
-    const client = createClient();
+    // 手机扫码页只识别 test1 直连地址；扫码登录与后续校园 API 的 WebVPN 通道分离。
+    const client = new SmartClassClient({ cookieHeader: '', webvpn: null });
     const value = await client.createGuid();
     loginState = { client, guid: value.guid, createdAt: Date.now(), ttl: Number(value.ttlSeconds) || 90 };
     const payload = QR_PAYLOAD_TEMPLATE.replace('{guid}', value.guid);
@@ -210,15 +251,16 @@ function registerIpc() {
     }
     const result = await loginState.client.pollLogin(guid);
     if (result.status === 'Success') {
+      const client = createClient(loginState.client.getCookieHeader());
       let user = null;
       try {
-        user = await loginState.client.whoami();
+        user = await client.whoami();
       } catch {
         // 如果资料接口偶发失败，仍可用扫码响应中的基础身份。
       }
-      if (!loginState.client.hasAuthCookie()) throw new Error('登录响应缺少会话 Cookie，请刷新二维码重试。');
+      if (!client.hasAuthCookie()) throw new Error('登录响应缺少会话 Cookie，请刷新二维码重试。');
       if (!user) user = { Name: result.name || '智慧课堂用户', UserType: result.userType || 0 };
-      credentials.save(loginState.client.getCookieHeader(), user);
+      credentials.save(client.getCookieHeader(), user);
       loginState = null;
       return { status: 'Success', user };
     }
@@ -351,17 +393,17 @@ function registerIpc() {
     return { favorites: list, added };
   });
 
-  handle('settings:get', async () => ({ downloadDir: ensureDownloadDir() }));
+  handle('settings:get', async () => ({ downloadDir: settingsStore.get().downloadDir }));
 
   handle('settings:chooseDownloadDir', async () => {
     const picked = await dialog.showOpenDialog(mainWindow, {
       title: '选择录播保存目录',
-      defaultPath: ensureDownloadDir(),
+      defaultPath: settingsStore.get().downloadDir,
       properties: ['openDirectory', 'createDirectory'],
     });
     if (picked.canceled || !picked.filePaths.length) return null;
     const dir = picked.filePaths[0];
-    fs.mkdirSync(dir, { recursive: true });
+    ensureDownloadDir(dir);
     const settings = { ...settingsStore.get(), downloadDir: dir };
     settingsStore.set(settings);
     return { downloadDir: dir };
@@ -446,7 +488,6 @@ async function setup() {
   } else if (typeof settingsStore.get().webvpnEnabled !== 'boolean') {
     settingsStore.set({ ...settingsStore.get(), webvpnEnabled: false });
   }
-  fs.mkdirSync(settingsStore.get().downloadDir, { recursive: true });
   webvpn = new WebVpnManager({
     store: new SecureJsonStore(path.join(dataPath, 'webvpn.bin'), safeStorage),
     timeout: 30000,
@@ -491,10 +532,18 @@ if (!gotLock) {
   app.quit();
 } else {
   app.on('second-instance', () => {
-    if (mainWindow) {
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.focus();
+    if (!app.isReady()) return;
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      createWindow();
+      return;
     }
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.focus();
+  });
+
+  app.on('before-quit', () => {
+    const active = manager && manager.activeTask();
+    if (active) manager.pause(active.id);
   });
 
   app.on('certificate-error', (event, _webContents, url, _error, _certificate, callback) => {
@@ -512,7 +561,10 @@ if (!gotLock) {
   });
 
   app.whenReady().then(async () => {
-    Menu.setApplicationMenu(null);
+    configureApplicationMenu();
+    if (process.platform === 'darwin' && !app.isPackaged) {
+      app.dock.setIcon(path.join(__dirname, 'assets', 'icon.png'));
+    }
     await setup();
     registerIpc();
     createWindow();

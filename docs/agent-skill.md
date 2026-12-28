@@ -2,9 +2,9 @@
 
 [← 返回文档中心](README.md)
 
-本仓库提供了可移植的 Agent Skill：`skills/buct-smartclass/`。它把命令行工具（`sc.cmd` / `python smartclass.py`）的完整能力——网络诊断、直连 DNS 绕过、WebVPN 认证、扫码登录、检索课程、解析录播轨道、跳过已完成/断点续传下载、多段合并与校验——整理成一份 AI Agent 和人类都能照着执行的说明，并附带几个很小的 PowerShell 助手脚本。
+本仓库提供了可移植的 Agent Skill：`skills/buct-smartclass/`。它把命令行工具（Windows `sc.cmd`，macOS/Linux/WSL `./sc` 或 `uv run --frozen buct-smartclass`）的完整能力——网络诊断、直连 DNS 绕过、WebVPN 认证、扫码登录、检索课程、解析录播轨道、跳过已完成/断点续传下载、多段合并与校验——整理成一份 AI Agent 和人类都能照着执行的说明，并附带几个很小的 PowerShell 助手脚本。
 
-Skill 不复制核心逻辑：所有网络请求、会话、下载、合并、校验仍然由 `smartclass.py` 完成；会话与产物仍保存在仓库的 `.smartclass/` 与 `downloads/`（或 `--out` 指定的目录）。安装 Skill 只是把说明文件放到 Agent 能发现的位置，不会改动系统其它部分。
+Skill 不复制核心逻辑：所有网络请求、会话、下载、合并、校验仍然由 `smartclass.py` 完成；源码检出时会话与产物保存在仓库的 `.smartclass/` 与 `downloads/`（或 `--out` 指定的目录），通过 wheel 安装时改用系统用户数据目录。安装 Skill 只是把说明文件放到 Agent 能发现的位置，不会改动系统其它部分。
 
 ## 目录结构
 
@@ -24,7 +24,9 @@ docs/agent-skill.md                # 本文档
 
 ## 本地安装
 
-要求：Windows + PowerShell 7（`pwsh`）或 Windows PowerShell 5.1；在仓库根目录执行。安装器只写入你指定的技能目录（默认 `%USERPROFILE%\.agents\skills`）。
+要求：Windows + PowerShell 7（`pwsh`）或 Windows PowerShell 5.1；在仓库根目录执行。安装器只写入你指定的技能目录（默认 `%USERPROFILE%\.agents\skills`）。macOS/Linux 可直接使用 `./sc` 或 `uv run --frozen buct-smartclass` 执行同样的 CLI 工作流，但本节的 PowerShell 安装/助手脚本需要 `pwsh` 7。
+
+CLI 启动器优先级：`BUCT_SMARTCLASS_PYTHON` > `uv`（存在 `uv` 与 `pyproject.toml` 时自动 `uv run --project ... --frozen`）> `python3`/`python`；Windows `sc.cmd` 行为不变。
 
 ```powershell
 Set-Location .\buct-smartclass
@@ -164,14 +166,14 @@ pwsh -File .\skills\buct-smartclass\scripts\verify-download.ps1 -Path "D:\BUCT\<
 
 仓库同时提供一个面向普通用户的 Electron 桌面客户端，入口：
 
-- 直接运行打包成品：`release\BUCT-SmartClass-0.4.0-portable.exe`（单文件便携版，内置 Electron、ffmpeg 与 ffprobe）。
-- 或运行仓库根目录的 `sc-gui.cmd`，它会优先启动成品，不存在时回退到 `desktop\node_modules\electron\dist\electron.exe` 开发模式。
-- 重新构建：`cd desktop; npm install; npm run dist`（本机 npm 若禁止安装脚本，需要先运行 `node node_modules\electron\install.js` 下载 Electron 二进制）。
+- macOS 13+ Apple Silicon（v0.4.1）：从 Release 下载 `BUCT-SmartClass-0.4.1-macOS-arm64.dmg`（或 `.zip`），安装 `BUCT SmartClass.app`；为 ad-hoc 签名、未公证，首次打开按 Gatekeeper 指引放行（13/14 右键“打开”；15+“系统设置 → 隐私与安全性 → 仍要打开”）。
+- Windows（公开下载 v0.4.0）：运行 `release\BUCT-SmartClass-0.4.0-portable.exe`（单文件便携版，内置 Electron、FFmpeg 6.1.1 与 FFprobe）；或运行仓库根目录的 `sc-gui.cmd`。
+- 重新构建：macOS 执行 `cd desktop && npm ci && npm run dist:mac`（会先下载并校验固定版本的 arm64 FFmpeg/FFprobe 9.1）；Windows 执行 `cd desktop && npm install && npm run dist`（本机 npm 若禁止安装脚本，需要先运行 `node node_modules/electron/install.js` 下载 Electron 二进制）。0.4.1 不发布 Windows 安装包。
 
 桌面客户端与 CLI 的关系：
 
 - **共享同一套站点协议与下载规则**，但桌面端用 Node.js 独立实现（`desktop/src/core.js`、`desktop/src/webvpn.js`、`desktop/src/download-manager.js`），不要求终端用户安装 Python；CLI 仍由 `smartclass.py` + `buct_net.py` 提供。
-- 桌面端首次打开进入扫码页，也可点击“导入会话”选择本 CLI 登录后的 `.smartclass/session.json`。桌面端自己的会话用 Electron `safeStorage` 加密后写入其 `userData/data/session.bin`，与 CLI 会话相互独立；两边过期后都只需重新扫码。
+- 桌面端首次打开进入扫码页，也可点击“导入会话”选择本 CLI 登录后的 `.smartclass/session.json`。桌面端自己的会话用 Electron `safeStorage`（Windows DPAPI / macOS Keychain）加密后写入其 `userData/data/session.bin`（Windows `%APPDATA%\BUCT SmartClass\data`，macOS `~/Library/Application Support/BUCT SmartClass/data`），与 CLI 会话相互独立；安全存储不可用时拒绝保存，需先解锁系统安全存储；两边过期后都只需重新扫码。
 - 桌面端支持课程搜索、**我的收藏**、录播详情滑出面板、三档下载内容选择、下载队列、暂停/继续、完成记录、播放与打开文件夹。下载任务和收藏保存在 Electron `userData/data/` 下的 `downloads.json` 与 `favorites.json`，不会进入 Git。
 - Agent 自动执行时仍推荐使用本 Skill 的 CLI 流程（输出可解析、状态在 `.smartclass/`）；只有用户明确希望使用图形界面时才启动 `sc-gui.cmd`，桌面端故障与 CLI 排障互不影响。
 - 桌面端与 CLI 均支持直连 DNS 绕过和全量 WebVPN：桌面端从顶部 **WebVPN** 弹窗完成统一身份认证（含短信二次认证）或导入 ticket，认证成功后扫码/列表/解析/下载全部透传；凭据独立保存在 `webvpn.bin`（CLI 为 `.smartclass/webvpn.json`），两边互不共享。

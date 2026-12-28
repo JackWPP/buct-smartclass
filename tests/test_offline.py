@@ -3,6 +3,7 @@ import io
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -21,6 +22,43 @@ class HelpersTest(unittest.TestCase):
         self.assertEqual(sc.safe_filename("CON"), "_CON")
         self.assertEqual(sc.safe_filename("name... "), "name")
         self.assertEqual(sc.safe_filename("   "), "untitled")
+
+    def test_safe_filename_utf8_byte_limits(self):
+        chinese = sc.safe_filename("中" * 200)
+        self.assertEqual(chinese, "中" * 40)
+        self.assertLessEqual(len(chinese.encode("utf-8")), 120)
+
+        emoji = sc.safe_filename("😀" * 10, 10)
+        self.assertEqual(emoji, "😀" * 2)
+        self.assertLessEqual(len(emoji.encode("utf-8")), 10)
+
+        track_seq = "Video1-Video2-Video3-VGA"
+        merged_name = sc.safe_filename(f"{'中' * 200}__{track_seq}", 240) + ".mp4"
+        self.assertLessEqual(len(merged_name.encode("utf-8")), 244)
+        self.assertTrue(merged_name.endswith(".mp4"))
+
+    def test_default_user_data_dir(self):
+        home = Path("/home/alice")
+        self.assertEqual(
+            sc.default_user_data_dir("win32", home, {"LOCALAPPDATA": "/var/appdata"}),
+            Path("/var/appdata/BUCTSmartClass"),
+        )
+        self.assertEqual(
+            sc.default_user_data_dir("win32", home, {}),
+            home / "AppData" / "Local" / "BUCTSmartClass",
+        )
+        self.assertEqual(
+            sc.default_user_data_dir("darwin", home, {}),
+            home / "Library" / "Application Support" / "BUCTSmartClass",
+        )
+        self.assertEqual(
+            sc.default_user_data_dir("linux", home, {"XDG_DATA_HOME": "/var/xdg"}),
+            Path("/var/xdg/BUCTSmartClass"),
+        )
+        self.assertEqual(
+            sc.default_user_data_dir("linux", home, {}),
+            home / ".local" / "share" / "BUCTSmartClass",
+        )
 
     def test_parse_index_json_with_var_prefix(self):
         raw = '\ufeffvar Info={"Video1":{"Src":"Video1.mp4","StartTime":0,"Width":1920,"Height":1080}};'
@@ -65,6 +103,13 @@ class HelpersTest(unittest.TestCase):
         self.assertEqual([len(g) for g in picks], [3, 1])
         with self.assertRaises(sc.SmartClassError):
             sc.choose_tracks(segments, "NotATrack")
+
+    def test_webvpn_csrf_uses_local_clock(self):
+        client = sc.SmartClassClient(webvpn=True)
+        client.clock_offset = 123456.0
+        with mock.patch.object(client.opener, "open", side_effect=AssertionError("unexpected network call")):
+            client._sync_clock()
+        self.assertEqual(client.clock_offset, 0.0)
 
     def test_qr_png_writer(self):
         out = ROOT / "tests" / "_tmp_qr.png"

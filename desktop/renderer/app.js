@@ -1718,6 +1718,13 @@ window.smartclass.onWebVpnRequired((message) => {
     state.tasks = Array.isArray(info.downloads) ? info.downloads : [];
     state.settings = info.settings || { downloadDir: '' };
     state.ffmpegAvailable = Boolean(info.ffmpegAvailable);
+    $('#appVersion').textContent = `v${info.version}`;
+    if (!info.secureStorageAvailable) {
+      showToast('系统安全存储不可用：登录和 WebVPN 凭据将不会被保存。', 'error');
+    }
+    if (!info.ffmpegAvailable) {
+      showToast('内置 FFmpeg/FFprobe 不可用：多段合并与时长校验不可用。', 'error');
+    }
     state.webvpn = {
       ...state.webvpn,
       enabled: Boolean(state.settings.webvpnEnabled),

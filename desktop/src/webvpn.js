@@ -751,11 +751,22 @@ class WebVpnManager {
       geolocation: '',
       execution: pending.execution,
     };
-    const page = await pending.browser.follow(pending.loginUrl, {
-      method: 'POST',
-      form,
-      headers: { Referer: pending.loginUrl },
-    });
+    let page;
+    try {
+      page = await pending.browser.follow(pending.loginUrl, {
+        method: 'POST',
+        form,
+        headers: { Referer: pending.loginUrl },
+      });
+    } catch (error) {
+      if (error instanceof NetworkError) {
+        throw new NetworkError(
+          `WebVPN 门户连接失败：${error.message}。短信认证会话已保留，请稍后直接重试，无需重新输入学号密码。`,
+          error.code,
+        );
+      }
+      throw error;
+    }
     const session = await this._sessionFromCandidates(pending.browser, page.tickets);
     if (!session) throw new WebVpnAuthError('短信验证完成，但网页版 VPN 没有生效，请重试或导入浏览器 ticket。');
     this.pendingSms = null;

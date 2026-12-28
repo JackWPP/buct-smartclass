@@ -5,13 +5,13 @@
   <p>面向 BUCT 智慧课堂的桌面客户端、Python CLI 与 Agent Skill。<br/>扫码登录 · 全链路 WebVPN · 智能 DNS · 课程收藏 · 断点续传 · 多段合并</p>
   <p>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.0-orange.svg" alt="License: MITNC-1.0"></a>
-    <a href="https://github.com/JackWPP/buct-smartclass/releases/latest"><img src="https://img.shields.io/badge/Release-v0.4.0-4f7cff.svg" alt="Release v0.4.0"></a>
-    <a href="#-快速开始"><img src="https://img.shields.io/badge/Desktop-Windows%20%7C%20CLI-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-0ea5e9.svg" alt="Windows desktop, cross-platform CLI"></a>
+    <a href="https://github.com/JackWPP/buct-smartclass/releases/latest"><img src="https://img.shields.io/badge/Release-v0.4.1-4f7cff.svg" alt="Release v0.4.1"></a>
+    <a href="#-快速开始"><img src="https://img.shields.io/badge/Desktop-macOS%20arm64%20%7C%20Windows-0ea5e9.svg" alt="macOS Apple Silicon and Windows desktop"></a>
     <a href="desktop/"><img src="https://img.shields.io/badge/Desktop-Electron%2045-478cbf.svg" alt="Electron 45"></a>
     <a href="smartclass.py"><img src="https://img.shields.io/badge/CLI-Python%203.10%2B-3776ab.svg" alt="Python 3.10+"></a>
   </p>
   <p>
-    <a href="https://github.com/JackWPP/buct-smartclass/releases/latest"><strong>⬇️ 下载 Windows 便携版</strong></a> ·
+    <a href="https://github.com/JackWPP/buct-smartclass/releases/latest"><strong>⬇️ 下载桌面端（macOS arm64 v0.4.1 / Windows v0.4.0）</strong></a> ·
     <a href="docs/user-guide.md">📖 用户指南</a> ·
     <a href="docs/README.md">🗂 文档中心</a> ·
     <a href="docs/agent-skill.md">🧩 Agent Skill</a>
@@ -41,11 +41,11 @@
 
 | 你是…… | 推荐入口 | 你能得到 |
 |---|---|---|
-| **普通同学 / 不想碰命令行** | **Electron 桌面端** · [下载便携版](https://github.com/JackWPP/buct-smartclass/releases/latest) | 图形化扫码登录、WebVPN 统一认证/短信 2FA/ticket 导入、搜索、收藏、选轨、下载队列、暂停续传、播放 |
+| **普通同学 / 不想碰命令行** | **Electron 桌面端** · [下载 macOS arm64 DMG/ZIP](https://github.com/JackWPP/buct-smartclass/releases/latest) 或 [Windows 便携版 v0.4.0](https://github.com/JackWPP/buct-smartclass/releases/tag/v0.4.0) | 图形化扫码登录、WebVPN 统一认证/短信 2FA/ticket 导入、搜索、收藏、选轨、下载队列、暂停续传、播放 |
 | **开发者 / 自动化脚本** | **Python CLI** · `sc.cmd`（Win）/ `./sc`（macOS、Linux）/ `smartclass.py` · [CLI 手册](docs/cli.md) | 无需 Node；终端完成扫码、WebVPN、收藏、列表、解析、续传、合并与校验 |
 | **AI Agent 使用者** | **Agent Skill** · `skills/buct-smartclass/` · [Skill 说明](docs/agent-skill.md) | Agent 按标准工作流自动跑完，仅在扫码时请你确认一次 |
 
-桌面端与 CLI 各自独立实现（Node / Python），都围绕同一套站点协议与下载规则；便携版内置 Electron、FFmpeg、FFprobe，**普通用户无需安装任何运行环境**。
+桌面端与 CLI 各自独立实现（Node / Python），都围绕同一套站点协议与下载规则；桌面端内置 Electron、FFmpeg、FFprobe，**普通用户无需安装任何运行环境**。macOS 版支持 macOS 13+ 的 Apple Silicon（arm64），为 ad-hoc 签名且未公证的构建；Windows 公开下载仍为 v0.4.0 便携版。
 
 ## 🖥️ 界面预览
 
@@ -74,7 +74,7 @@
 - **我的收藏**：星标一键收藏，独立页面筛选；本地持久化，重启保留。
 - **WebVPN 校外访问**：顶部常驻入口 + 品牌化配置弹窗；支持统一身份认证（学号/密码 + 可选短信验证码）、浏览器 ticket 导入、状态检查、静默续签、透传开关与退出。认证成功后自动进入 WebVPN 模式，扫码登录、列表、解析、探测与下载全部经 `w.buct.edu.cn`。
 - **下载管理**：串行队列；实时百分比、已下载/总大小、速度、剩余时间、当前文件序号；已完成任务可播放/打开文件夹/移除记录。
-- **现代 UI 细节**：深色侧栏、柔和渐变、响应式网格、空状态/骨架屏/Toast 提示、键盘 `Ctrl+F` 搜索与 `Esc` 关闭详情。
+- **现代 UI 细节**：深色侧栏、柔和渐变、响应式网格、空状态/骨架屏/Toast 提示、键盘 `Ctrl+F`（macOS `Cmd+F`）搜索与 `Esc` 关闭详情；macOS 支持 `Cmd+W` 关窗、`Cmd+Q` 退出（自动暂停活动任务）与 `Cmd+H/M` 原生窗口行为。
 - **CLI 全流程与跨平台**：Windows `sc.cmd` / macOS、Linux、WSL `./sc`；登录时终端直接绘制可扫码 QR（UTF-8 半高块/无颜色字符，过期自动重绘）并保存 PNG；`favorites` 本地收藏、`history` 下载历史、`doctor` 诊断、WebVPN 透传一应俱全。
 
 ### 📥 把下载做扎实
@@ -96,21 +96,22 @@
 - **Clash 伪 IP 绕过**：CLI 与 Electron 内核默认直接查询校园 DNS `202.4.130.101`（回退公共 DNS），过滤 `198.18.0.0/15` 伪 IP，并将真实 IP 固定到保留 SNI/Host 的 HTTPS 连接；同时绕过 `HTTP(S)_PROXY`，减少代理对 DNS/下载的干扰。
 - **`sc.cmd doctor` 一键诊断**：检查各关键域名直连/系统解析、直连 HTTPS、WebVPN 门户/ticket、登录会话、代理环境变量、FFmpeg/FFprobe 与可用磁盘空间；支持 `--json` 供 Agent 使用。
 - **Electron / CLI / Skill 全量 WebVPN**：参考 [`buct-graduate-helper`](https://github.com/JackWPP/buct-graduate-helper) 的 wengine 方案。桌面端点击顶部 **WebVPN** 即可完成统一身份认证（学号/密码，按学校要求触发短信二次认证）或导入浏览器 `wengine_vpn_ticket*`；认证成功自动启用，所有接口与点播 MP4（含 `:8010` 非标准端口）经 `w.buct.edu.cn` 透传。CLI 对应 `sc.cmd webvpn login` 与全局 `--webvpn`（macOS/Linux 用 `./sc`）。
-- **凭据安全**：桌面端 WebVPN ticket 与可选 SSO 续签 Cookie 由 Electron `safeStorage` 加密保存在独立 `webvpn.bin`，不保存学号/密码，也不把凭据返回给渲染进程；CLI 保存在权限受控的 `.smartclass/webvpn.json`。ticket 过期时可自动尝试 SSO 静默续签，下载任务认证失效后界面可一键重新认证并自动继续。
+- **凭据安全**：桌面端 WebVPN ticket、可选 SSO 续签 Cookie 与会话由 Electron `safeStorage`（Windows DPAPI / macOS Keychain）加密保存到独立文件，不保存学号/密码，也不把凭据返回给渲染进程；系统安全存储不可用时拒绝落盘（不退回明文），CLI 保存在权限受控的 `.smartclass/webvpn.json`。ticket 过期时可自动尝试 SSO 静默续签，下载任务认证失效后界面可一键重新认证并自动继续。
 
 详见 [桌面端用户指南](docs/user-guide.md)、[CLI 手册](docs/cli.md) 与 [故障排查](docs/troubleshooting.md)。
 
 ### 🔐 隐私与安全
 
 - **不保存账号密码**；智慧课堂通过手机扫码或显式导入 CLI 会话登录；WebVPN 统一认证的学号/密码仅用于本次加密登录请求，不落盘，短信验证码也不保存。
-- 桌面端会话由 Electron `safeStorage`（Windows DPAPI）加密保存到本机 `session.bin`；WebVPN ticket/SSO Cookie 加密保存到独立 `webvpn.bin`；渲染进程拿不到 Cookie 或 ticket 值。
+- 桌面端会话由 Electron `safeStorage`（Windows DPAPI / macOS Keychain）加密保存到本机 `session.bin`；WebVPN ticket/SSO Cookie 加密保存到独立 `webvpn.bin`；渲染进程拿不到 Cookie 或 ticket 值。系统安全存储不可用时桌面端拒绝写入并提示，不再接受旧版明文凭据。
 - 渲染进程启用 `contextIsolation`、禁用 `nodeIntegration`，并设置严格 CSP；网络请求只发生在主进程/Node 内核。
-- CLI 仅在仓库 `.smartclass/` 保存会话；`.smartclass/`、`downloads/`、`artifacts/`、`node_modules/`、`release/` 均被 Git 忽略。
+- CLI 在源码检出中仅在仓库 `.smartclass/` 保存会话；通过 wheel 安装时写入系统用户数据目录（不写安装目录）。`.smartclass/`、`downloads/`、`artifacts/`、`node_modules/`、`release/` 均被 Git 忽略。
 - 公开仓库/Release 不包含真实姓名、学号、账号 ID、Cookie、二维码、课堂截图或任何用户数据。
 
 ### 📦 开箱即用的交付
 
-- **Windows 便携版**：单文件约 197 MB，内置 Electron + FFmpeg + FFprobe；首次启动自动解压（约 10–20 秒）。
+- **Windows 便携版（v0.4.0）**：单文件约 197 MB，内置 Electron + FFmpeg 6.1.1 + FFprobe；首次启动自动解压（约 10–20 秒）。
+- **macOS Apple Silicon（v0.4.1）**：`BUCT-SmartClass-0.4.1-macOS-arm64.dmg` 与 `.zip`，面向 macOS 13+ arm64；内置 Electron 与 FFmpeg/FFprobe 9.1（GPLv3）。ad-hoc 签名、未公证，首次打开需按 Gatekeeper 指引放行。
 - **Agent Skill**：标准 `SKILL.md` + CLI 参考 + 后台扫码/只读校验脚本 + 幂等安装器；安装到 `~/.agents/skills/buct-smartclass` 即可被发现。
 - **许可证透明**：原创代码/文档采用 MITNC-1.0；第三方组件许可文本随仓库与 Release 分发。
 
@@ -118,35 +119,56 @@
 
 ### 方式 A：直接下载桌面端（推荐）
 
-1. 打开 **[Releases · v0.4.0](https://github.com/JackWPP/buct-smartclass/releases/tag/v0.4.0)**，下载 `BUCT-SmartClass-0.4.0-portable.exe`。
-2. 可选：核对同页 `.sha256` 校验文件。
-3. 双击运行，用手机智慧课堂扫码并确认；随后搜索课程 → 点击卡片 → 选下载内容 → 加入下载队列。
-4. 校外/直连受限：点击顶部 **WebVPN**，用统一身份认证（学号/密码 + 按需短信验证码）或浏览器 ticket 导入完成一次认证；成功后扫码、列表、解析与下载自动透传。
+**macOS 13+ Apple Silicon（v0.4.1）**
 
-> 当前为未签名构建，Windows 可能提示“未知发布者”；确认来自本仓库 Release 后选择“仍要运行”。<br>
+1. 打开 **[Releases](https://github.com/JackWPP/buct-smartclass/releases/latest)**，下载 `BUCT-SmartClass-0.4.1-macOS-arm64.dmg`（或 `.zip`）。
+2. 可选：用 `shasum -a 256 -c` 核对同页 `BUCT-SmartClass-0.4.1-SHA256SUMS.txt`。
+3. 打开 DMG，将 `BUCT SmartClass.app` 拖入“应用程序”；首次启动若被 Gatekeeper 拦截：
+   - macOS 13 / 14：在“应用程序”中右键点击应用 →“打开”→ 再次确认“打开”。
+   - macOS 15 及以上：打开“系统设置 → 隐私与安全性”，在“已阻止打开”处点击“仍要打开”。
+4. 用手机智慧课堂扫码并确认；随后搜索课程 → 点击卡片 → 选下载内容 → 加入下载队列。
+5. 校外/直连受限：点击顶部 **WebVPN**，用统一身份认证（学号/密码 + 按需短信验证码）或浏览器 ticket 导入完成一次认证；成功后扫码、列表、解析与下载自动透传。
+
+> macOS 版为 **ad-hoc 签名、未公证**（不是 Developer ID 签名，也不启用 Hardened Runtime）；请仅从本仓库 Release 下载并核对校验值。需要 macOS 13+、Apple Silicon（arm64），不提供 Intel/Universal 构建。<br>
+> 当前公开的 Windows Release 为 **[v0.4.0](https://github.com/JackWPP/buct-smartclass/releases/tag/v0.4.0)** 的 `BUCT-SmartClass-0.4.0-portable.exe`（未签名，Windows 可能提示“未知发布者”，确认来源后选择“仍要运行”）；本次不提供 Windows 0.4.1 在线下载。<br>
 > 详细操作见 **[桌面端用户指南](docs/user-guide.md)**。
 
 ### 方式 B：从源码运行 / 构建
 
-```powershell
+```bash
 git clone https://github.com/JackWPP/buct-smartclass.git
 cd buct-smartclass
 
-# 有 Release 成品时：.\sc-gui.cmd 会优先启动便携版
-# 仅源码开发：
+# 有 Release 成品时：Windows 用 sc-gui.cmd 优先启动便携版
+# 仅源码开发（Windows / macOS）：
 cd desktop
 npm install
-node node_modules\electron\install.js   # 仅当 npm 未下载 electron.exe 时需要
-$env:ELECTRON_RUN_AS_NODE = $null
 npm start
 
-# 或构建单文件便携版
-npm run dist     # -> ..\release\BUCT-SmartClass-0.4.0-portable.exe
+# macOS 发布包（arm64；先自动下载并校验固定版本的 FFmpeg/FFprobe）
+npm run dist:mac   # -> ../release/BUCT-SmartClass-0.4.1-macOS-arm64.dmg + .zip
+
+# Windows 本地构建单文件便携版（仅本地构建，未随 0.4.1 发布）
+npm run dist       # -> ..\release\BUCT-SmartClass-0.4.1-portable.exe
 ```
 
-环境与打包细节见 **[开发与发布指南](docs/development.md)**。
+Windows 某些 npm 配置会禁止安装脚本，导致 Electron 二进制缺失；此时执行 `node node_modules\electron\install.js`，并从 IDE/终端启动时先清除继承的 `ELECTRON_RUN_AS_NODE`。环境与打包细节见 **[开发与发布指南](docs/development.md)**。
 
 ### 方式 C：Python CLI
+
+```bash
+# 推荐：uv 环境（锁定 Python 3.12 与无运行时依赖；生成 buct-smartclass 入口）
+uv sync --locked
+uv run --frozen buct-smartclass --version
+uv run --frozen buct-smartclass doctor
+uv run --frozen buct-smartclass login
+uv run --frozen buct-smartclass courses --search "概率论"
+uv run --frozen buct-smartclass inspect 1
+uv run --frozen buct-smartclass download 1
+
+# 构建 wheel 与 sdist 到 release/
+uv build --out-dir release
+```
 
 ```powershell
 .\sc.cmd doctor                     # DNS / 代理 / WebVPN / 会话 / FFmpeg / 磁盘诊断
@@ -166,9 +188,9 @@ npm run dist     # -> ..\release\BUCT-SmartClass-0.4.0-portable.exe
 .\sc.cmd --webvpn download 1 --track VGA
 ```
 
-macOS / Linux / WSL 使用 `chmod +x sc && ./sc <命令>`（可用 `sh scripts/install-cli.sh` 创建 `buct-smartclass` 启动器）；终端二维码、收藏、历史、WebVPN 与下载功能完全一致。
+macOS / Linux / WSL 使用 `chmod +x sc && ./sc <命令>`（可用 `sh scripts/install-cli.sh` 创建 `buct-smartclass` 启动器）；启动器优先顺序为 `BUCT_SMARTCLASS_PYTHON` > `uv`（存在 `uv` 与 `pyproject.toml` 时执行 `uv run --project ... --frozen`）> `python3`/`python`，并检查 Python 3.10+。终端二维码、收藏、历史、WebVPN 与下载功能完全一致。
 
-- 依赖：Python 3.10+；完整选项/退出码见 **[CLI 使用手册](docs/cli.md)** 与 **[参数速查](skills/buct-smartclass/references/cli-reference.md)**。
+- 依赖：Python 3.10+（uv 项目以 `.python-version` 固定 3.12）；完整选项/退出码见 **[CLI 使用手册](docs/cli.md)** 与 **[参数速查](skills/buct-smartclass/references/cli-reference.md)**。
 - 需要 PATH 中安装 `ffmpeg`/`ffprobe` 才能合并多段（单段下载与解析不需要）。
 - 会话过期后重新 `.\sc.cmd login`；中断重跑同一命令自动续传 `.part`。
 
@@ -202,10 +224,12 @@ Agent 会执行 `whoami → login（仅扫码时请用户确认）→ courses �
 
 | 端 | 数据 | 位置 | 说明 |
 |---|---|---|---|
-| 桌面端 | 加密会话 | Electron `userData/data/session.bin` | DPAPI 加密，勿分享 |
+| 桌面端 | 加密会话 | Electron `userData/data/session.bin` | Windows DPAPI / macOS Keychain 加密，勿分享 |
 | 桌面端 | 收藏 / 下载任务 / 设置 | `userData/data/favorites.json` · `downloads.json` · `settings.json` | 可备份/清理，不含 Cookie |
-| 桌面端 | 下载成片 | `%USERPROFILE%\Downloads\BUCT智慧课堂录播`（可更改） | 实际位置以界面显示为准 |
-| CLI | 会话/缓存 | `.smartclass/session.json` · `courses.json` | 敏感；Git 忽略 |
+| 桌面端 | 用户数据目录 | Windows `%APPDATA%\BUCT SmartClass\data`（或 `--data-dir`）；macOS `~/Library/Application Support/BUCT SmartClass/data` | 含会话/WebVPN 凭据/任务/设置 |
+| 桌面端 | 下载成片 | Windows `%USERPROFILE%\Downloads\BUCT智慧课堂录播`；macOS `~/Downloads/BUCT智慧课堂录播`（可更改） | 实际位置以界面显示为准 |
+| CLI（源码检出） | 会话/缓存 | `.smartclass/session.json` · `courses.json` | 敏感；Git 忽略 |
+| CLI（wheel 安装） | 会话/缓存 | Windows `%LOCALAPPDATA%\BUCTSmartClass`；macOS `~/Library/Application Support/BUCTSmartClass`；Linux `$XDG_DATA_HOME/BUCTSmartClass` 或 `~/.local/share/BUCTSmartClass` | 不写入 `site-packages` |
 | CLI | 下载成片 | `downloads/` 或 `--out` | 每任务有 `video.json` |
 
 更多存储路径、清理与安全边界见 **[架构文档](docs/architecture.md)**。
@@ -218,7 +242,7 @@ flowchart LR
     R -->|contextBridge IPC| M["Electron Main<br/>认证 / 设置 / 文件系统"]
     M --> C["Node Core<br/>CSRF / API / 录播解析"]
     M --> D["Download Manager<br/>队列 / Range 续传 / 合并"]
-    M --> S[("DPAPI safeStorage<br/>session.bin")]
+    M --> S[("safeStorage（DPAPI/Keychain）<br/>session.bin")]
     M --> J[("favorites / downloads / settings")]
     D --> F["FFmpeg / FFprobe<br/>随包二进制"]
     C --> API["buct.smartclass.cn"]
@@ -245,7 +269,7 @@ flowchart LR
 | **[开发与发布指南](docs/development.md)** | 环境、测试、Electron 打包、截图规范、发布流程 |
 | **[常见问题与故障排查](docs/troubleshooting.md)** | 启动、二维码、会话过期、暂停续传、合并失败、清理方式 |
 | **[许可证说明](docs/license.md)** | MITNC-1.0 能做什么、不能做什么、第三方组件 |
-| **[更新日志](CHANGELOG.md)** | v0.4.0 全量 WebVPN 与历史版本记录 |
+| **[更新日志](CHANGELOG.md)** | v0.4.1 macOS/uv 与历史版本记录 |
 
 ## ✅ 已验证与已知限制
 
@@ -271,7 +295,9 @@ flowchart LR
 - 桌面端会话与 WebVPN 凭据各自独立；WebVPN 过期时需重新认证/导入 ticket，退出 WebVPN 不会退出智慧课堂账号。
 - 不支持：带播放密码/答题的录播、纯云端点播（无本地分段）、仅提供 `DownFileUrl` 的资源。
 - 仅适配 `buct.smartclass.cn` 当前接口；站点升级可能需要更新 CSRF 或解析逻辑。
-- 桌面端仅提供 Windows x64 未签名便携版；Windows SmartScreen 可能提示未知发布者。
+- 桌面端提供 macOS 13+ Apple Silicon（arm64）ad-hoc 签名、未公证的 DMG/ZIP（v0.4.1）与 Windows x64 未签名便携版（公开下载仍为 v0.4.0）；不提供 Intel/Universal 构建，Windows 0.4.1 安装包未重建。macOS 首次打开会触发 Gatekeeper 拦截（见上），Windows SmartScreen 可能提示未知发布者。
+- macOS 版使用随包的 FFmpeg/FFprobe 9.1 arm64（GPLv3、无 nonfree 配置）；Windows 便携版使用 `ffmpeg-static` 的 FFmpeg 6.1.1。两者均不修改二进制。
+- CLI 在源码检出中仍使用仓库 `.smartclass/`；通过 wheel 安装时改用各平台用户数据目录，不写入安装目录。
 
 遇到问题？先看 **[故障排查](docs/troubleshooting.md)** 或搜索 [Issues](https://github.com/JackWPP/buct-smartclass/issues)。发现安全漏洞请不要公开，按 **[SECURITY.md](SECURITY.md)** 私密报告。
 
@@ -284,7 +310,7 @@ flowchart LR
 - 📌 再分发必须保留版权声明、许可声明与 Section 2（NO CLAUDE EXCLUSION），且不得向受限方转授权。
 - ℹ️ 该许可带有主体/用途排除，**不是普通 MIT，也不是 CC BY-NC 非商业许可；不属于 OSI 批准的开源许可证**，更准确地说是源码可得（source-available）。仓库公开可读不代表放弃许可证条件。
 
-第三方组件不因本项目许可证而改变其原许可：Electron（MIT）、Python qrcode（BSD-3-Clause）、npm qrcode（MIT）、FFmpeg/FFprobe 随包二进制（GPL-3.0-or-later）等。完整说明见 **[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)**、**[许可证说明](docs/license.md)** 与 `third_party/licenses/`。
+第三方组件不因本项目许可证而改变其原许可：Electron（MIT）、Python qrcode（BSD-3-Clause）、npm qrcode（MIT）、FFmpeg/FFprobe 随包二进制（GPL-3.0-or-later；macOS arm64 来源 Martin Riedl build `1795207104_9.1` / FFmpeg 9.1）等。完整说明见 **[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)**、**[许可证说明](docs/license.md)** 与 `third_party/licenses/`。
 
 ## 🤝 参与贡献
 

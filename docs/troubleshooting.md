@@ -2,7 +2,7 @@
 
 [← 返回文档中心](README.md)
 
-遇到问题时先确认：使用的是 **v0.4.0**（桌面端可在左下角版本号查看；CLI 看 `sc.cmd --help` 或 `./sc --version`），且没有把真实 Cookie、ticket、密码、短信验证码、二维码或 `session.json` 内容粘贴到 Issue 中。
+遇到问题时先确认：使用的是 **v0.4.1**（macOS 桌面端与 uv 打包；Windows 公开下载仍为 v0.4.0；桌面端可在左下角版本号查看，CLI 看 `sc.cmd --help`、`./sc --version` 或 `uv run --frozen buct-smartclass --version`），且没有把真实 Cookie、ticket、密码、短信验证码、二维码或 `session.json` 内容粘贴到 Issue 中。
 
 ## 0. Clash / 代理导致 DNS 解析失败
 
@@ -49,10 +49,26 @@ CLI 支持通过 `w.buct.edu.cn` 访问智慧课堂 API 与视频点播，需要
 1. 点击顶部 **WebVPN**（或登录页底部“校外访问 · 配置 WebVPN 透传”）。
 2. 在弹窗中选择 **统一身份认证** 输入学号/密码，按提示完成短信验证码；或选择 **导入浏览器 Ticket** 粘贴 `wengine_vpn_ticket*` Cookie 条目。
 3. 认证成功后自动启用透传，顶部入口显示“WebVPN 已启用”；扫码登录、列表、解析、下载都会走 `w.buct.edu.cn`。
-4. 弹窗内可“检查 ticket 状态”、切换透传开关、更新凭据或退出 WebVPN。凭据由 Electron `safeStorage` 加密保存在桌面端 `userData/data/webvpn.bin`，不写日志。
+4. 弹窗内可“检查 ticket 状态”、切换透传开关、更新凭据或退出 WebVPN。凭据由 Electron `safeStorage`（Windows DPAPI / macOS Keychain）加密保存在桌面端 `userData/data/webvpn.bin`，不写日志。安全存储不可用时拒绝保存（不再写明文），需要先解锁系统安全存储。
 5. 若状态显示 `expired` 或任务提示 `WEBVPN_AUTH_REQUIRED`：打开 WebVPN 弹窗点“更新凭据”重新认证；认证成功后，因此失败的下载任务会自动继续。若状态 `offline`，先检查 WebVPN/校园网络连通性，已保存凭据不会被删除。
 
 > 桌面端与 CLI 的 WebVPN 凭据相互独立：CLI 认证不会自动写入桌面端 `webvpn.bin`，反之亦然。桌面端认证密码不会保存；如令牌/密码疑似泄露，请在弹窗点击“退出 WebVPN”并修改学校统一身份认证密码。
+
+### WebVPN 下扫码并确认后重新回到“等待扫码”
+
+手机智慧课堂的扫码页只识别 `test1.smartclass.cn:4430` 直连地址，不能把二维码改成 `w.buct.edu.cn` 包装地址。0.4.1 将手机扫码与后续校园 API 通道分离：二维码内容、创建和状态轮询保持直连，登录成功后的课程、解析和下载继续走 WebVPN。
+
+- 在 WebVPN 已启用时点击“刷新二维码”，只扫描最新二维码，并在手机端确认；不要混用其它窗口或此前保存的旧二维码。
+- 如果页面仍无变化，只记录“等待扫码 / 已扫码，请在手机上确认 / 登录已过期”等状态文字排障，不要分享二维码、GUID、Cookie 或 ticket。
+- 登录后若课程接口持续提示“验证不通过”，0.4.1 已在 WebVPN 模式改用本机时间生成 CSRF，避免回源站点的偏差 `Date` 造成错误；升级后重新点击“刷新”即可，不需要重新扫码。
+
+### 短信验证时提示 `socket hang up` / WebVPN 门户连接失败
+
+短信已经成功发送，说明统一身份认证站点与短信接口可用；该错误通常发生在验证后跳转 `w.buct.edu.cn` 换取 WebVPN ticket 的阶段，不表示验证码错误。
+
+- 0.4.1 会保留本次短信认证会话。门户连接恢复后直接点击“验证并启用 WebVPN”重试即可，**不需要重新输入学号密码，也不要反复获取验证码**。
+- 先在浏览器打开学校官方入口 <https://w.buct.edu.cn/>。如果浏览器同样出现空响应、连接重置或无法访问，说明门户或当前网络路径暂时不可用，应用无法在本地绕过；等待服务恢复或切换网络后重试。
+- 不要向 Issue 或聊天发送短信验证码、学号、Cookie 或 ticket；排障只需要脱敏后的错误文字和官方入口是否可访问的结果。
 
 ## 1. 桌面端启动问题
 
@@ -76,19 +92,32 @@ npm start
 
 ### Windows 提示“Windows 已保护你的电脑 / 未知发布者”
 
-当前便携版没有代码签名（`signExecutable: false`）。确认文件来自本仓库 Releases，并核对 `.sha256` 后，选择“更多信息 → 仍要运行”。企业分发建议自行签名。
+Windows 公开便携版（v0.4.0）没有代码签名（`signExecutable: false`）。确认文件来自本仓库 Releases，并核对 `.sha256` 后，选择“更多信息 → 仍要运行”。企业分发建议自行签名。本次 0.4.1 不发布 Windows 安装包。
+
+### macOS 提示“无法打开，因为来自身份不明的开发者 / 无法验证开发者”
+
+v0.4.1 的 macOS arm64 包为 **ad-hoc 签名、未公证**（不是 Developer ID 签名，未启用 Hardened Runtime），Gatekeeper 会拦截。请先确认 DMG/ZIP 来自本仓库 Release 并核对 `BUCT-SmartClass-0.4.1-SHA256SUMS.txt`：
+
+- **macOS 13 / 14**：在“应用程序”或 DMG 中右键点击 `BUCT SmartClass` →“打开”→ 在弹窗中再次点击“打开”。
+- **macOS 15 及以上**：双击打开被拦截后，进入“系统设置 → 隐私与安全性”，在“已阻止打开”处点击“仍要打开”。
+
+不要关闭 Gatekeeper 全局保护；如仍被拒绝，确认系统为 macOS 13+ 且芯片为 Apple Silicon（arm64）。
+
+### macOS 提示“系统安全存储不可用”或凭据无法保存
+
+登录或导入 ticket 时若 Electron `isEncryptionAvailable()` 为 false，程序会失败关闭并提示“系统安全存储不可用，无法安全保存登录凭据。请解锁系统安全存储后重试。”，不会写入 `plain:` Base64。处理：解锁登录钥匙串（Keychain Access）或确认系统钥匙串可用后重试；旧版本留下的 `plain:`/未标记明文凭据会被忽略，需要重新登录或重新导入 ticket。
 
 ### 首次启动等待较久或看起来没反应
 
-便携版首次运行会把 Electron 与 FFmpeg 释放到临时目录，通常需要 10–20 秒。等待片刻；若超过 1 分钟仍无窗口，检查任务管理器中是否有 `BUCT-SmartClass-0.4.0-portable.exe` / `BUCT Smart Class.exe` 进程并查看 `userData/data/startup-error.log`（仅命令行导入会话失败时生成）。
+Windows 便携版首次运行会把 Electron 与 FFmpeg 释放到临时目录，通常需要 10–20 秒。等待片刻；若超过 1 分钟仍无窗口，检查任务管理器中是否有 `BUCT-SmartClass-0.4.0-portable.exe` / `BUCT SmartClass.exe` 进程并查看 `userData/data/startup-error.log`（仅命令行导入会话失败时生成）。macOS DMG 应用无需解压运行时；若无法启动，查看“控制台”中 `BUCT SmartClass` 日志并用 `codesign --verify --verbose=2 "/Applications/BUCT SmartClass.app"` 检查应用是否完整。
 
 ### 报错包含 `(electron) 'safeStorage.*' is deprecated`
 
-Electron 45 的同步 safeStorage API 弃用提示，仅开发控制台可见，不影响 Windows DPAPI 加密读写与功能。后续版本会迁移到异步 API。
+Electron 45 的同步 safeStorage API 弃用提示，仅开发控制台可见，不影响 Windows DPAPI / macOS Keychain 加密读写与功能。后续版本会迁移到异步 API。
 
 ### 同时打开多个实例没有新窗口
 
-应用启用单实例锁；第二次启动会激活已有窗口。请查看任务栏或已有的“BUCT 智慧课堂录播下载器”窗口。
+应用启用单实例锁；第二次启动会激活已有窗口，若窗口已被关闭（macOS `Cmd+W` 或 Windows 关闭按钮）会重建窗口。请查看任务栏/Dock 或已有的“BUCT 智慧课堂录播下载器”窗口。
 
 ## 2. 登录与二维码
 
@@ -108,11 +137,11 @@ Electron 45 的同步 safeStorage API 弃用提示，仅开发控制台可见，
 
 ### 点“导入会话”后提示“导入的会话已失效”
 
-CLI 的 `.smartclass/session.json` 过期或不是本账号的当前会话。先在 CLI 中执行 `.\sc.cmd login`，再在桌面端重新导入；或直接使用桌面端扫码。
+CLI 的 `.smartclass/session.json` 过期或不是本账号的当前会话。先在 CLI 中执行 `.\sc.cmd login`（或 `uv run --frozen buct-smartclass login`），再在桌面端重新导入；或直接使用桌面端扫码。若 CLI 是通过 wheel 安装运行的，会话位于对应用户数据目录而非仓库 `.smartclass/`。
 
 ### 为什么桌面端和 CLI 不能共用登录？
 
-安全边界：桌面端用 DPAPI 加密保存，CLI 用简洁的 `.smartclass/session.json`。可单向从 CLI 导入到桌面端，但两边独立维护会话；这避免 Electron 直接读取明文文件。若导入后 CLI 退出登录，桌面端已保存的会话仍可继续使用直到过期。
+安全边界：桌面端用系统安全存储（Windows DPAPI / macOS Keychain）加密保存，CLI 用简洁的 `.smartclass/session.json`。可单向从 CLI 导入到桌面端，但两边独立维护会话；这避免 Electron 直接读取明文文件。若导入后 CLI 退出登录，桌面端已保存的会话仍可继续使用直到过期。
 
 ## 3. 课程列表与详情
 
@@ -150,9 +179,10 @@ CLI 的 `.smartclass/session.json` 过期或不是本账号的当前会话。先
 
 签名链接有时效。点击“继续”会重新获取详情与最新链接；不要复制旧链接到别处重试。
 
-### 提示“ffmpeg 合并失败”/“找不到 ffmpeg”
+### 提示“ffmpeg 合并失败”/“找不到 ffmpeg”/“多段合并与时长校验不可用”
 
-- 确认使用的是带内置 FFmpeg 的便携版或从源码 `npm run dist` 的产物；CLI 则需要 PATH 中有 `ffmpeg`/`ffprobe`。
+- 确认使用的是官方桌面包：macOS arm64 v0.4.1 应包含 `Contents/Resources/media-tools/ffmpeg` 与 `ffprobe`（9.1）；Windows v0.4.0 便携版已内置 FFmpeg 6.1.1。源码开发请分别使用 `npm run dist:mac` 或 `npm run dist` 构建。
+- CLI 则需要 PATH 中有 `ffmpeg`/`ffprobe`（`BUCT_FFMPEG_PATH`/`BUCT_FFPROBE_PATH` 仅对桌面端生效）。
 - 分段文件仍在 `parts/`，不会丢失；可点击“继续”重试，或查看任务错误/本地日志中的 FFmpeg 信息。
 - 某些录播各段流参数不完全一致，CLI 可尝试 `--reencode`。桌面端当前合并使用无损 `-c copy`，失败时保留分段；可先保留分段并用 FFmpeg 手动处理，或在桌面端重新下载。
 
@@ -168,15 +198,21 @@ CLI 的 `.smartclass/session.json` 过期或不是本账号的当前会话。先
 
 在。移除仅删除任务记录，不删除已下载的 MP4、`.part` 或 `parts/` 目录。需要释放空间请点“打开文件夹”后手动删除。
 
+### 下载目录不可写 / 提示“无法创建或访问下载目录”
+
+应用启动、bootstrap 和读取设置时不会创建下载目录；只有在加入下载、打开目录或更改目录时才验证。若目录不可写（`EACCES`/`EPERM` 等），界面显示“无法创建或访问下载目录“<目录>”：<原因>。请在下载管理中更改保存位置。”。请在“下载管理”选择当前用户可写的目录；macOS 还需在“系统设置 → 隐私与安全性 → 文件与文件夹”中允许应用访问对应位置。
+
 ### 下载进度显示 100% 后还在“合并中”
 
 说明正在执行 FFmpeg 合并与时长校验。大文件/慢磁盘可能需要几十秒；不要关闭应用。只有状态变成“已完成”且卡片显示时长/大小才是真正完成。
 
 ## 5. CLI 与 Agent Skill
 
-### `python` 找不到或运行 `sc.cmd` 报错
+### `python` 找不到或运行 `sc.cmd` / `./sc` 报错
 
 `sc.cmd` 优先使用本机 DSH 运行时，否则要求 PATH 有 `python`（3.10+）。可通过 `where python` 检查；或直接指定完整 Python 路径运行 `smartclass.py`。
+
+macOS / Linux 的 `./sc` 优先顺序为 `BUCT_SMARTCLASS_PYTHON` > `uv`（存在 `uv` 与 `pyproject.toml`）> `python3`/`python`。若系统 Python 过旧，执行 `uv sync --locked` 后重试；或设置 `BUCT_SMARTCLASS_PYTHON` 指向 3.10+ 解释器。低于 3.10 会打印 `Python 3.10+ is required...` 并退出 1。Windows `sc.cmd` 行为不变。
 
 ### 登录 `sc.cmd login` 一直等待或超时
 
@@ -208,7 +244,7 @@ CLI 的 `.smartclass/session.json` 过期或不是本账号的当前会话。先
 
 | 位置 | 清理影响 |
 |---|---|
-| `%USERPROFILE%\Downloads\BUCT智慧课堂录播`（或自定义目录） | 删除已下载视频、`.part`、分段 |
+| Windows `%USERPROFILE%\Downloads\BUCT智慧课堂录播`；macOS `~/Downloads/BUCT智慧课堂录播`（或自定义目录） | 删除已下载视频、`.part`、分段 |
 | Electron `userData/data/session.bin` | 桌面端退出登录 |
 | Electron `userData/data/webvpn.bin` | WebVPN 弹窗“退出 WebVPN”（仅清理 WebVPN，不影响智慧课堂登录） |
 | Electron `userData/data/favorites.json` | 清空收藏 |
@@ -216,11 +252,11 @@ CLI 的 `.smartclass/session.json` 过期或不是本账号的当前会话。先
 | 仓库 `.smartclass/` | 清除 CLI 会话、二维码与列表缓存 |
 | `%USERPROFILE%\.agents\skills\buct-smartclass` | 卸载 Agent Skill |
 
-Windows 的 `userData` 通常位于 `%APPDATA%\BUCT Smart Class`；便携版内部临时解压目录与 `%TEMP%` 中的运行时缓存由系统/应用退出清理，不含用户下载文件。
+Windows 的 `userData` 通常位于 `%APPDATA%\BUCT SmartClass`，macOS 位于 `~/Library/Application Support/BUCT SmartClass`。Windows 便携版内部临时解压目录与 `%TEMP%` 中的运行时缓存由系统/应用退出清理，不含用户下载文件。CLI 通过 wheel 安装时，数据位于平台用户数据目录（Windows `%LOCALAPPDATA%\BUCTSmartClass`、macOS `~/Library/Application Support/BUCTSmartClass`、Linux `$XDG_DATA_HOME/BUCTSmartClass` 或 `~/.local/share/BUCTSmartClass`）。
 
 ### 提交 Issue 前需要附什么？
 
-- 操作系统、应用版本（v0.4.0）、使用入口（桌面端 / CLI / Skill）。
+- 操作系统与芯片（macOS arm64 / Windows x64）、应用版本（v0.4.1；Windows 公开版仍为 v0.4.0）、使用入口（桌面端 / CLI / Skill）。
 - 复现步骤、预期与实际结果、错误文字。
 - **必须打码**：姓名、学号、账号 ID、课程链接中的私有参数、Cookie、WebVPN ticket、密码、短信验证码、二维码、任何 `session.json` / `webvpn.json` / `webvpn.bin` 内容、真实课堂截图。
 

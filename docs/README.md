@@ -2,13 +2,13 @@
 
 欢迎使用 **BUCT 智慧课堂 · Classroom Recast**。项目提供三种互补的使用方式：面向普通用户的 Electron 桌面端、面向自动化的 Python CLI，以及让 AI Agent 端到端执行流程的 Agent Skill。
 
-> 当前公开版本：**v0.4.0**（Windows x64 桌面端 + 跨平台 CLI） · 全量 WebVPN、直连 DNS、终端二维码、收藏/历史与下载体验增强 · 许可证：[MIT + NO CLAUDE（MITNC-1.0）](../LICENSE)
+> 当前公开版本：**v0.4.1**（macOS 13+ Apple Silicon 桌面端 DMG/ZIP + 跨平台 CLI/uv 打包；Windows 公开下载仍为 v0.4.0 便携版） · macOS 运行态与菜单/快捷键适配、长中文文件名修复、Keychain 失败关闭、随包 GPLv3 FFmpeg/FFprobe 9.1 与 uv/hatchling 构建 · 许可证：[MIT + NO CLAUDE（MITNC-1.0）](../LICENSE)
 
 ## 我是新用户，从这里开始
 
 | 我想…… | 推荐阅读 |
 |---|---|
-| 下载现成的 Windows 程序并马上使用 | [用户指南 · 桌面客户端](user-guide.md) |
+| 下载现成的 macOS / Windows 桌面程序并马上使用 | [用户指南 · 桌面客户端](user-guide.md) |
 | 在命令行里登录、搜索、下载和续传 | [CLI 使用手册](cli.md) |
 | 让 AI Agent 自动完成整个流程 | [Agent Skill 说明](agent-skill.md) |
 | 看界面长什么样、有哪些功能 | [产品图库](gallery.md) · [项目主页 README](../README.md) |
@@ -21,13 +21,13 @@
 
 ### 1. Electron 桌面客户端
 
-适合不想碰命令行的同学：扫码登录、WebVPN 统一认证/短信 2FA/浏览器 ticket 导入、搜索课程、收藏、选择主画面或课件录屏、下载队列、暂停与续传、播放成片。
+适合不想碰命令行的同学：扫码登录、WebVPN 统一认证/短信 2FA/浏览器 ticket 导入、搜索课程、收藏、选择主画面或课件录屏、下载队列、暂停与续传、播放成片。v0.4.1 起提供 macOS 13+ Apple Silicon（arm64）DMG/ZIP（ad-hoc 签名、未公证）与 Windows 便携版（公开下载 v0.4.0）；凭据使用系统安全存储（Windows DPAPI / macOS Keychain）加密，不可用时失败关闭。
 
 → [桌面客户端用户指南](user-guide.md)
 
 ### 2. Python CLI
 
-适合批处理、脚本和服务器/无 Node 环境：`smartclass.py` + `buct_net.py` 完成直连 DNS、WebVPN 认证、终端二维码登录、收藏/历史、列表、解析、断点续传、多段合并与校验；Windows 用 `sc.cmd`，macOS/Linux/WSL 用 `./sc`。细节参数另见 [CLI 参数速查](../skills/buct-smartclass/references/cli-reference.md)。
+适合批处理、脚本和服务器/无 Node 环境：`smartclass.py` + `buct_net.py` 完成直连 DNS、WebVPN 认证、终端二维码登录、收藏/历史、列表、解析、断点续传、多段合并与校验；Windows 用 `sc.cmd`，macOS/Linux/WSL 用 `./sc`（启动优先级 `BUCT_SMARTCLASS_PYTHON` > `uv` > `python3`/`python`）。推荐 `uv sync --locked` 后使用 `uv run --frozen buct-smartclass ...`，或用 `uv build --out-dir release` 构建 wheel/sdist。细节参数另见 [CLI 参数速查](../skills/buct-smartclass/references/cli-reference.md)。
 
 → [CLI 使用手册](cli.md)
 
@@ -39,11 +39,11 @@
 
 ## 维护者与贡献者
 
-- [开发与发布指南](development.md)：本地环境、测试矩阵、Electron 打包、Skill 安装器、发布检查清单。
+- [开发与发布指南](development.md)：uv/Python 与 Node 环境、测试、Electron Windows/macOS 打包、macOS 媒体工具合规门、Skill 安装器、发布检查清单。
 - [技术架构](architecture.md)：Electron 主进程/渲染进程、Node 下载内核、Python CLI、IPC 与本地存储、安全边界。
 - [常见问题与故障排查](troubleshooting.md)：登录过期、二维码、下载中断、合并失败、权限与缓存。
 - [贡献指南](../CONTRIBUTING.md) 与 [安全策略](../SECURITY.md)：提交 Issue/PR 前请阅读。
-- [版本记录](../CHANGELOG.md)：v0.4.0 全量 WebVPN 与历史版本记录。
+- [版本记录](../CHANGELOG.md)：v0.4.1 macOS/uv 发布与历史版本记录。
 - [许可证说明](license.md) 与 [第三方组件声明](../THIRD_PARTY_NOTICES.md)。
 
 ## 目录速览

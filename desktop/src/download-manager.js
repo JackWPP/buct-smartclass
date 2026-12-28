@@ -24,6 +24,10 @@ const ACTIVE_STATES = new Set(['queued', 'downloading', 'merging']);
 function resolveBinary(kind) {
   const override = kind === 'ffmpeg' ? process.env.BUCT_FFMPEG_PATH : process.env.BUCT_FFPROBE_PATH;
   if (override && fs.existsSync(override)) return override;
+  if (process.platform === 'darwin' && process.resourcesPath) {
+    const bundled = path.join(process.resourcesPath, 'media-tools', kind);
+    if (fs.existsSync(bundled)) return bundled;
+  }
   try {
     if (kind === 'ffmpeg') {
       const candidate = require('ffmpeg-static');
@@ -462,7 +466,8 @@ class DownloadManager extends EventEmitter {
 
   async _processMerge(task, workDir, downloaded, segments, ffmpegPath) {
     const trackSeq = downloaded.map((item) => item.track.name).join('-');
-    const merged = path.join(workDir, `${safeFilename(task.title)}__${trackSeq}.mp4`);
+    const mergedName = safeFilename(`${task.title}__${trackSeq}`, 240);
+    const merged = path.join(workDir, `${mergedName}.mp4`);
     const tmpOut = merged.replace(/\.mp4$/i, '.merging.mp4');
     const listPath = path.join(workDir, '.concat.txt');
     const lines = downloaded.map((item) => {
