@@ -86,6 +86,10 @@
 
 ![录播详情滑出面板](assets/screenshot-detail.webp)
 
+选择“课件录屏优先”时，选中态、预计大小与底部操作按钮都会同步更新：
+
+![录播详情 - 课件录屏优先](assets/screenshot-detail-vga.webp)
+
 | 选项 | 下载的轨道 | 适合场景 | 行为 |
 |---|---|---|---|
 | **主画面**（推荐） | `Video1`（缺失时回退至其它可用轨道） | 看老师、黑板和完整课堂 | 多段自动无损合并 |
@@ -99,6 +103,14 @@
 ## 6. 下载管理
 
 ![下载管理页面](assets/screenshot-downloads.webp)
+
+下载中的实时速度/ETA 与队列视图：
+
+![实时下载进度与队列](assets/screenshot-downloading.webp)
+
+完成后的记录、时长/大小与可执行操作：
+
+![下载完成记录](assets/screenshot-completed.webp)
 
 ### 状态说明
 
@@ -154,6 +166,8 @@
 | `startup-error.log` | 仅当通过命令行导入会话失败时写入的诊断信息 |
 
 下载的成片位于你设置的保存目录或默认的 `Downloads\BUCT智慧课堂录播`。
+
+> 更多界面截图（含即时搜索、收藏、登录页）见 [产品图库](gallery.md)。
 
 ## 8. 常见问题
 

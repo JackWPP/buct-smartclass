@@ -31,7 +31,7 @@
   - Node 7 项单元测试与 Python 8 项单元测试。
   - MIT + NO CLAUDE License（MITNC-1.0）；第三方许可证文本与 `THIRD_PARTY_NOTICES.md`。
   - 产品型 README、用户指南、CLI 手册、架构、开发/发布、FAQ、许可证说明、贡献与安全策略。
-  - 合成演示数据生成的产品截图（WebP，位于 `docs/assets/`）。
+  - 9 张由合成演示数据生成的产品截图（WebP，位于 `docs/assets/`）与完整产品图库 `docs/gallery.md`。
 
 ### Verified
 

@@ -49,11 +49,17 @@
 
 ## 🖥️ 界面预览
 
-| 录播详情 · 三档内容选择 | 下载管理 · 队列、暂停与续传 |
+更多截图与逐图说明见 **[完整产品图库](docs/gallery.md)**（共 9 张，全部使用合成演示数据并脱敏）。
+
+| 录播详情 · 主画面（推荐） | 录播详情 · 课件录屏优先 |
 | :---: | :---: |
-| ![录播详情](docs/assets/screenshot-detail.webp) | ![下载管理](docs/assets/screenshot-downloads.webp) |
-| **我的收藏** · 常看课程随时在手边 | **安全登录** · 手机扫码，本机加密保存 |
-| ![我的收藏](docs/assets/screenshot-favorites.webp) | ![扫码登录](docs/assets/screenshot-login.webp) |
+| ![录播详情 - 主画面](docs/assets/screenshot-detail.webp) | ![录播详情 - 课件录屏优先](docs/assets/screenshot-detail-vga.webp) |
+| **下载管理** · 队列、暂停与续传总览 | **实时下载** · 速度、进度与排队 |
+| ![下载管理](docs/assets/screenshot-downloads.webp) | ![实时下载进度](docs/assets/screenshot-downloading.webp) |
+| **下载完成** · 播放、打开文件夹与记录 | **我的收藏** · 常看课程随时在手边 |
+| ![下载完成记录](docs/assets/screenshot-completed.webp) | ![我的收藏](docs/assets/screenshot-favorites.webp) |
+| **即时搜索** · 输入关键词筛选课程 | **安全登录** · 手机扫码，本机加密保存 |
+| ![即时搜索](docs/assets/screenshot-search.webp) | ![扫码登录](docs/assets/screenshot-login.webp) |
 
 ## 🚀 核心亮点
 
@@ -200,6 +206,7 @@ flowchart LR
 | 文档 | 内容 |
 |---|---|
 | **[文档中心](docs/README.md)** | 所有文档入口与阅读路线 |
+| **[产品图库](docs/gallery.md)** | 9 张脱敏界面截图与逐图功能说明 |
 | **[桌面端用户指南](docs/user-guide.md)** | 安装、扫码、收藏、选轨、下载管理、数据位置、常见问题 |
 | **[CLI 使用手册](docs/cli.md)** | 命令、选轨、续传、退出码、示例与限制 |
 | **[CLI 参数速查](skills/buct-smartclass/references/cli-reference.md)** | 所有参数、JSON 字段、输出标记、接口表 |

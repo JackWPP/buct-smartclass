@@ -11,7 +11,7 @@
 | 下载现成的 Windows 程序并马上使用 | [用户指南 · 桌面客户端](user-guide.md) |
 | 在命令行里登录、搜索、下载和续传 | [CLI 使用手册](cli.md) |
 | 让 AI Agent 自动完成整个流程 | [Agent Skill 说明](agent-skill.md) |
-| 看界面长什么样、有哪些功能 | [项目主页 README](../README.md) |
+| 看界面长什么样、有哪些功能 | [产品图库](gallery.md) · [项目主页 README](../README.md) |
 | 遇到报错或想找某个设置 | [常见问题与故障排查](troubleshooting.md) |
 | 了解代码如何组织、数据存在哪里 | [技术架构](architecture.md) |
 | 从源码运行、测试、打包和发版 | [开发与发布指南](development.md) |
@@ -51,6 +51,7 @@
 ```text
 docs/
 ├── README.md                 # 本文档索引
+├── gallery.md                # 产品图库（脱敏截图 + 逐图说明）
 ├── user-guide.md             # Electron 桌面端操作指南
 ├── cli.md                    # Python CLI 使用手册
 ├── agent-skill.md            # Agent Skill 安装与使用
