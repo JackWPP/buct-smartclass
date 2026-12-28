@@ -13,6 +13,9 @@ Total seconds the CLI waits for the QR scan (passed through as `--timeout`).
 .PARAMETER Force
 Force a fresh QR login even if the saved session is still valid.
 
+.PARAMETER WebVpn
+Perform the QR login through BUCT WebVPN (requires a prior `webvpn login`).
+
 .PARAMETER ProjectRoot
 Repository root containing smartclass.py and sc.cmd (optional; auto-detected otherwise).
 #>
@@ -20,6 +23,7 @@ Repository root containing smartclass.py and sc.cmd (optional; auto-detected oth
 param(
     [int]$TimeoutSec = 600,
     [switch]$Force,
+    [switch]$WebVpn,
     [string]$ProjectRoot = ''
 )
 
@@ -40,8 +44,11 @@ Remove-Item -LiteralPath $logPath, $errPath -Force -ErrorAction SilentlyContinue
 $sc = Join-Path $root 'sc.cmd'
 $extra = ''
 if ($Force) { $extra = ' --force' }
-# cmd.exe /c ""<script>" login --timeout N [--force]"  (outer quotes keep paths with spaces intact)
-$argLine = '/d /c ""' + $sc + '" login --timeout ' + $TimeoutSec + $extra + '"'
+$globalArgs = ''
+if ($WebVpn) { $globalArgs = ' --webvpn' }
+# cmd.exe /c ""<script>" [--webvpn] login --timeout N [--force]"
+# Outer quotes keep paths with spaces intact; global flags must precede `login`.
+$argLine = '/d /c ""' + $sc + '"' + $globalArgs + ' login --timeout ' + $TimeoutSec + $extra + '"'
 
 $proc = Start-Process -FilePath $env:ComSpec -ArgumentList $argLine -WorkingDirectory $root `
     -RedirectStandardOutput $logPath -RedirectStandardError $errPath -WindowStyle Hidden -PassThru

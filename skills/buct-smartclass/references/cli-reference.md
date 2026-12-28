@@ -13,6 +13,10 @@
 | `--csrf-key KEY` | 内置 BUCT 当前 key | 站点轮换 csrkKey 时才需要覆盖 |
 | `--timeout SECONDS` | `30` | HTTP 超时 |
 | `--verbose` | 关 | 打印请求 URL（不打印 Cookie） |
+| `--version` | — | 打印 `BUCT SmartClass CLI 0.3.0` |
+| `--webvpn` | 关 | 通过 `w.buct.edu.cn` 透传所有 API 与 MP4 请求（需先 `webvpn login`） |
+| `--dns-server LIST` | 环境 `BUCT_DNS_SERVERS`，否则 `202.4.130.101,223.5.5.5,119.29.29.29` | 绕过系统/代理 DNS 的直连解析服务器；`system` 表示放弃直连 DNS |
+| `--no-direct-dns` | 关 | 禁用直连 DNS 覆盖，使用系统 DNS（排查用） |
 
 ## 子命令
 
@@ -38,6 +42,25 @@
 
 - `whoami [--json]`。无会话/会话过期：退出码 1，stderr `尚未登录。请运行：python smartclass.py login` 或 `会话无效或已过期...`。
 - `--json` 输出：先一行 `已登录：<姓名>，UserID=...，UserType=...`，随后是 `GetCurrentUser` 的 `Value` 对象（JSON）。
+
+### `webvpn` — WebVPN 透传认证
+
+- `webvpn login [--username 学号] [--password ...] [--cookie "wengine_vpn_ticket...=..."]`
+  - 默认交互输入学号/密码（`getpass`，不回显、不保存密码）；按学校要求可能进入短信二次认证（验证码同样不回显）。
+  - 成功保存 `wengine_vpn_ticket*` 到 `.smartclass\webvpn.json`（0600，敏感）；若 SSO 成功同时保存 sidportal Cookie 供静默续签。
+  - `--cookie` 用于导入浏览器已登录 WebVPN 的 ticket，不触发 SSO。
+  - 输出不包含密码、验证码或 ticket 值。
+- `webvpn status` → 状态 `valid | expired | missing | offline`；有效返回 0，其它返回 1；过期时自动尝试 SSO 静默续签。
+- `webvpn logout` → 清 ticket 文件与内存 ticket；不删除 `session.json`。
+- `webvpn url <https://...>` → 打印 wengine 编码后的 `https://w.buct.edu.cn/<proto>/<token>/<path>?...`，不访问网络。
+- 启用透传：全局 `--webvpn` 必须位于子命令之前，例如 `python smartclass.py --webvpn courses`。API 与 VOD（含 `:8010` 等非标准端口）都会被改写到 `w.buct.edu.cn`；目标 Cookie 与 ticket 自动随请求发送。
+- 现有智慧课堂 `session` 可直接复用；若站点会话过期，用 `--webvpn login` 重新扫码。WebVPN ticket 过期先尝试 SSO 静默续签，失败才提示重新 `webvpn login`。
+
+### `doctor` — 网络/环境诊断
+
+- `doctor [--json] [--out DIR]`：检查直连 DNS（校园 DNS + 公共回退）、系统解析与 198.18/15 伪 IP、直连 HTTPS、WebVPN 门户与 ticket、登录会话、HTTP(S)_PROXY 环境、FFmpeg/FFprobe、输出磁盘可用空间。
+- 退出码 0 表示直连或 WebVPN 至少一条路径可用；两者都不可用返回 1。
+- 网络层默认显式绕过 `HTTP(S)_PROXY/ALL_PROXY`，用直连 DNS 结果固定 IP（SNI/Host 保持）。`DNS_ERROR` 会包含尝试过的 DNS 与伪 IP 信息。
 
 ### `courses` — 拉取课程/录播列表并缓存
 
@@ -74,7 +97,9 @@
 | `--keep-parts` | 关 | 合并成功后仍保留 `parts\` 分段 |
 | `--reencode` | 关 | 合并时用 ffmpeg 重新编码（libx264/aac），兼容流参数不一致 |
 | `--retries N` | `4` | 单文件网络重试次数（退避 1/2/4/8… 秒，上限 10 秒） |
-| `--probe` | 关 | 下载前额外 HEAD 探测大小（`inspect` 默认已探测） |
+| `--force` | 关 | 忽略已存在成片/分段与 `.part`，强制重新下载 |
+| `--quiet`, `--no-progress` | 关 | 不显示实时进度；保留计划/跳过/完成/产物/摘要 |
+| `--probe` | 关 | 兼容选项：现在默认总会 HEAD 探测所选轨道大小 |
 | `--dry-run` | 关 | 只解析并打印计划/体积，不创建下载；会创建录播目录并写 `video.json` |
 | `--list-tracks` | 关 | 只打印每段最终选中的轨道名 |
 
@@ -89,8 +114,10 @@
 
 下载行为要点：
 
-- 每个文件先写入 `<dest>.part`，按 `Range` 从已有字节续传；服务端忽略 Range（返回 200）时自动从头。结束后校对实际字节数与 `Content-Length/Content-Range`（或 HEAD 预期大小）一致才 `os.replace` 成正式文件名。
-- **只有 `.part` 会续传**：已完成的正式文件（单段产物或 `parts\segNN_Track.mp4`）在重跑时不会跳过，会被重新下载覆盖。
+- 每个文件先写入 `<dest>.part`，按 `Range` 从已有字节续传；服务端忽略 Range（返回 200）时自动从头。校验 `206 Content-Range` 起始位置与本地 offset 一致；`.part` 超过预期会重置；结束后校对实际字节数一致才 `os.replace`。
+- **默认跳过已完成**：大小匹配的正式文件（单段产物或 `parts\segNN_Track.mp4`）直接复用并打印 `[跳过]`；多段最终成片已存在且 ffprobe 时长正常时整条任务直接返回 `[跳过]`，不重新下载。`--force` 强制重新处理。
+- **链接过期快速失败**：HTTP 401/403 立即抛 `签名链接已过期或无权访问`（不浪费重试），`.part` 保留；重跑同一命令获取新签名 URL 后续传。HTTP 416 自动重置无效断点，404 直接失败。
+- **进度**：默认 TTY 单行刷新（总百分比、字节、速度、ETA）；管道/日志每约 10% 输出 `[进度]`；`--quiet` 可关。计划阶段检查可用空间，空间不足直接报错不开始下载。
 - 单段单轨：直接写 `<标题>.mp4` 到录播目录。
 - 多段且每段恰选一轨且未加 `--no-merge`：先全部下到 `parts\segNN_<Track>.mp4`，再 `ffmpeg -f concat -c copy -movflags +faststart` 合并为 `<标题>__<Track-Track...>.mp4`；成功后默认删除分段（`--keep-parts` 保留）。
 - 合并后若 ffprobe 可用：打印 `[校验] 合并后时长 A，分段总时长 B，大小 S`；`|A-B| > max(10 秒, 3%)` 时打印警告、保留分段并返回 2。ffprobe 不可用则打印“未校验时长”并返回 0。
@@ -102,14 +129,14 @@
 
 | 码 | 含义 |
 |---|---|
-| `0` | 成功（含有效会话直接返回、`--dry-run`、`--list-tracks`、`--track all`、`--no-merge` 完成） |
-| `1` | `SmartClassError` 及其子类：未登录/会话过期、API `Success=false`、网络错误、不支持的录播、下载重试耗尽、ffmpeg 参数外的业务错误等（stderr 以 `错误：` 开头） |
+| `0` | 成功（含有效会话直接返回、`--dry-run`、`--list-tracks`、`--track all`、`--no-merge`、`doctor` 有可用路径） |
+| `1` | `SmartClassError` 及其子类：未登录/会话过期、API `Success=false`、DNS/网络错误、WebVPN 认证/过期、签名链接过期、磁盘空间不足、不支持的录播、下载重试耗尽、`webvpn status` 或 `doctor` 不可用等（stderr 带对应分类前缀） |
 | `2` | 下载完成后合并失败或缺 ffmpeg，或合并后时长偏差超限（分段保留）；argparse 用法错误同样为 2 |
 | `130` | Ctrl+C 中断；`.part` 保留可续传 |
 
 ## 标准输出标记（便于脚本/Agent 取结果）
 
-`[列表]`、`[解析] NewID=...`、`[录播]`、`[计划] 输出目录：<绝对路径>`、`[下载]`、`[重试]`、`[完成]`、`[合并]`、`[校验]`、`[警告]`、`[提示]`、`[演练]`、`[产物] <绝对路径>`、`[二维码] 已生成：<路径>`、`[状态] 等待扫码/已扫码，等待手机端确认/登录成功/二维码已过期，自动刷新`、`登录成功：`、`会话已保存：`、`当前会话仍有效：`、`共 N 条，已保存到 ...`。
+`[列表]`、`[解析] NewID=...`、`[录播]`、`[计划] 输出目录：<绝对路径>`、`[计划] ...原始总大小...本次约需下载...`、`[跳过]`、`[修复]`、`[进度]`、`[下载]`、`[重试]`、`[完成]`、`[合并]`、`[校验]`、`[摘要]`、`[警告]`、`[提示]`、`[演练]`、`[产物] <绝对路径>`、`[二维码] 已生成：<路径>`、`[状态] 等待扫码/已扫码，等待手机端确认/登录成功/二维码已过期，自动刷新`、`登录成功：`、`会话已保存：`、`当前会话仍有效：`、`共 N 条，已保存到 ...`、WebVPN 状态/认证成功提示（不含 ticket 值）。
 
 `--json` 输出并非整段纯 JSON：`whoami --json`、`inspect --json` 先有一行人类输出，`courses --json` 的数组前后还有 `[列表]`/`共 N 条` 行。提取时取第一个**独占一行**的 `{` 或 `[` 到配对的结束行；或直接读 `courses.json` / 录播目录 `video.json`。
 
@@ -141,6 +168,7 @@
 | 文件 | 内容 | 敏感性 |
 |---|---|---|
 | `session.json` | `{base_url, saved_at, user, cookies[]}` 登录会话 | **敏感凭据**：不打印、不分享、不提交 |
+| `webvpn.json` | `{ticket_name, ticket_value, sso_cookies[], last_validated_at}` WebVPN 凭据 | **敏感凭据**：不打印、不分享、不提交 |
 | `courses.json` | 最近一次 `courses` 列表缓存 | 普通（含课程信息） |
 | `login_qr.png` / `login_qr.json` | 当前二维码 PNG 与 `{guid,url,created_at,ttl_seconds,qr_file}` | 过期即无效 |
 | `agent-login.log` / `agent-login.err.log` | `scripts/start-login.ps1` 重定向的登录日志 | 普通 |
@@ -181,7 +209,7 @@
 - 启用播放密码/答题的录播：`该录播启用了播放密码，当前工具未包含密码/答题流程。`
 - 纯云端点播（无 `VideoSegmentInfo` 本地分段）或尚未转码：`没有可解析的本地视频分段...`。
 - 只有单文件 `DownFileUrl` 的录播：报错并提示提交样本适配。
-- 登录仅支持站点扫码与 Cookie 导入；不处理短信验证码、滑块、统一身份认证页面。
+- 智慧课堂站点登录仅支持扫码与 Cookie 导入；WebVPN 登录支持统一身份认证（学号密码 + 可能的短信二次认证）与浏览器 ticket 导入。不处理图形验证码/滑块。
 - 站点/代理使用私有 CA 时，工具仅对 `smartclass.cn` 及其点播子域按浏览器行为放宽 HTTPS 证书校验。
 
 ## 实测参考（2026-12-28，可能随课程/站点变化）
@@ -195,7 +223,8 @@
 
 | 脚本 | 用途 |
 |---|---|
-| `start-login.ps1 [-TimeoutSec 600] [-Force] [-ProjectRoot <dir>]` | 后台启动 `sc.cmd login`，日志写到 `.smartclass\agent-login.log` / `.err.log`，打印 `pid/root/log/errlog/qr` |
+| `start-login.ps1 [-TimeoutSec 600] [-Force] [-WebVpn] [-ProjectRoot <dir>]` | 后台启动 `sc.cmd [--webvpn] login`，日志写到 `.smartclass\agent-login.log` / `.err.log`，打印 `pid/root/log/errlog/qr` |
+| `diagnose.ps1 [-Json] [-Out <dir>] [-ProjectRoot <dir>]` | 调用 `sc.cmd doctor`，只读输出 DNS/代理/WebVPN/会话/FFmpeg/磁盘诊断 |
 | `verify-download.ps1 -Path <文件或目录>` | 只读核对产物：最终 MP4、`parts`、大小、ffprobe 时长、`video.json`、`.part`/`.merging` 残留；完成返回 0，不完整返回 2 |
 
-两个脚本按以下顺序定位仓库根（需同时含 `smartclass.py` 与 `sc.cmd`）：`-ProjectRoot` → 环境变量 `BUCT_SMARTCLASS_HOME` → skill 目录的 `project-root.txt`（安装脚本写入）→ skill 目录上两级（仓库内布局）→ 若 skill 目录是联接则看其目标的上级 → 从当前目录逐级向上。没有内置任何作者本机绝对路径。
+脚本按以下顺序定位仓库根（需同时含 `smartclass.py` 与 `sc.cmd`）：`-ProjectRoot` → 环境变量 `BUCT_SMARTCLASS_HOME` → skill 目录的 `project-root.txt`（安装脚本写入）→ skill 目录上两级（仓库内布局）→ 若 skill 目录是联接则看其目标的上级 → 从当前目录逐级向上。没有内置任何作者本机绝对路径。

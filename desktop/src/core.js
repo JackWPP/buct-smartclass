@@ -2,6 +2,8 @@
 
 const http = require('node:http');
 const https = require('node:https');
+const dns = require('node:dns');
+const net = require('node:net');
 const { URL } = require('node:url');
 
 const DEFAULT_BASE_URL = 'https://buct.smartclass.cn';
@@ -9,6 +11,7 @@ const DEFAULT_CSRF_KEY = 's0k6e5a1t3i46kgl';
 const QR_PAYLOAD_TEMPLATE = 'https://test1.smartclass.cn:4430/scanLogin?guid={guid}&from=pc';
 const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36';
 const TRACK_ORDER = ['Video1', 'Video2', 'Video3', 'VGA'];
+const DEFAULT_DNS_SERVERS = ['202.4.130.101', '223.5.5.5', '119.29.29.29'];
 
 class SmartClassError extends Error {
   constructor(message, code = 'SMARTCLASS_ERROR') {
@@ -36,6 +39,116 @@ class PauseRequested extends Error {
     this.name = 'PauseRequested';
   }
 }
+
+function parseDnsServers(spec = process.env.BUCT_DNS_SERVERS) {
+  if (spec === undefined || spec === null) return [...DEFAULT_DNS_SERVERS];
+  const cleaned = String(spec).trim();
+  if (['', 'system', 'off', 'none', '0'].includes(cleaned.toLowerCase())) return [];
+  return cleaned.split(/[\s,;]+/).filter(Boolean);
+}
+
+function isFakeIp(ip) {
+  if (net.isIPv4(ip) === false) return true;
+  const parts = ip.split('.').map(Number);
+  if (parts[0] === 0 || parts[0] === 127 || parts[0] >= 224) return true;
+  // Clash / TUN fake-ip 默认网段 198.18.0.0/15
+  return parts[0] === 198 && (parts[1] === 18 || parts[1] === 19);
+}
+
+class DirectResolver {
+  constructor(servers = null, timeoutMs = 2500) {
+    this.servers = Array.isArray(servers) ? [...servers] : parseDnsServers();
+    this.timeoutMs = timeoutMs;
+    this.cache = new Map();
+    this.lastSource = '';
+    this.lookup = this.lookup.bind(this);
+  }
+
+  _query(host, server) {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        reject(new Error(`DNS 超时（${server}）`));
+      }, this.timeoutMs);
+      try {
+        const resolver = new dns.Resolver({ timeout: this.timeoutMs, tries: 1 });
+        resolver.setServers([server]);
+        resolver.resolve4(host, (error, addresses) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          if (error) reject(error);
+          else resolve(addresses || []);
+        });
+      } catch (error) {
+        settled = true;
+        clearTimeout(timer);
+        reject(error);
+      }
+    });
+  }
+
+  async resolve(hostname) {
+    const host = String(hostname || '').replace(/^\[|\]$/g, '').replace(/\.$/, '').toLowerCase();
+    if (!host) throw new SmartClassError('DNS 查询主机名为空。');
+    if (net.isIP(host)) return host;
+    const cached = this.cache.get(host);
+    if (cached && cached.expiresAt > Date.now()) {
+      this.lastSource = 'cache';
+      return cached.ip;
+    }
+    const errors = [];
+    for (const server of this.servers) {
+      try {
+        const addresses = await this._query(host, server);
+        const valid = addresses.filter((ip) => !isFakeIp(ip));
+        if (valid.length) {
+          this.cache.set(host, { ip: valid[0], expiresAt: Date.now() + 300000 });
+          this.lastSource = `dns:${server}`;
+          return valid[0];
+        }
+        errors.push(`${server}: 返回伪 IP/无 A 记录 ${JSON.stringify(addresses)}`);
+      } catch (error) {
+        errors.push(`${server}: ${error.code || error.message}`);
+      }
+    }
+    try {
+      const result = await dns.promises.lookup(host, { family: 4, all: true });
+      const valid = (result || []).map((item) => item.address).filter((ip) => !isFakeIp(ip));
+      if (valid.length) {
+        this.cache.set(host, { ip: valid[0], expiresAt: Date.now() + 30000 });
+        this.lastSource = 'system';
+        return valid[0];
+      }
+      errors.push(`system: 返回伪 IP ${JSON.stringify(result)}`);
+    } catch (error) {
+      errors.push(`system: ${error.code || error.message}`);
+    }
+    throw new SmartClassError(
+      `无法直接解析 ${host}（已尝试直连 DNS 与系统解析）。如果使用 Clash，请确认能访问校园 DNS 202.4.130.101，或设置 BUCT_DNS_SERVERS。详情：${errors.slice(-3).join('；')}`,
+      'DNS_ERROR',
+    );
+  }
+
+  lookup(hostname, options, callback) {
+    let opts = options;
+    let cb = callback;
+    if (typeof opts === 'function') {
+      cb = opts;
+      opts = {};
+    }
+    this.resolve(hostname)
+      .then((address) => {
+        if (opts && opts.all) cb(null, [{ address, family: 4 }]);
+        else cb(null, address, 4);
+      })
+      .catch((error) => cb(error));
+  }
+}
+
+const dnsResolver = new DirectResolver();
 
 function csrfToken(key, timestampMs = Date.now()) {
   let t = BigInt(Math.trunc(timestampMs));
@@ -172,6 +285,7 @@ function rawRequest(target, options = {}) {
       {
         method,
         rejectUnauthorized: false,
+        lookup: dnsResolver.lookup,
         headers: {
           'User-Agent': USER_AGENT,
           Accept: '*/*',
@@ -486,10 +600,15 @@ module.exports = {
   QR_PAYLOAD_TEMPLATE,
   USER_AGENT,
   TRACK_ORDER,
+  DEFAULT_DNS_SERVERS,
   SmartClassError,
   SessionExpired,
   ApiError,
   PauseRequested,
+  parseDnsServers,
+  isFakeIp,
+  DirectResolver,
+  dnsResolver,
   csrfToken,
   humanSize,
   humanDuration,

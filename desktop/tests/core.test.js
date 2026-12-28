@@ -11,6 +11,9 @@ const {
   parseCookieHeader,
   chooseTracks,
   sanitizeCourse,
+  parseDnsServers,
+  isFakeIp,
+  DirectResolver,
 } = require('../src/core');
 
 test('csrfToken maps each timestamp digit through csrkKey', () => {
@@ -64,4 +67,16 @@ test('sanitizeCourse keeps display fields and drops unknown properties', () => {
   assert.equal(clean.Duration, 201);
   assert.equal('Secret' in clean, false);
   assert.equal(clean.Cover, 'https://x');
+});
+
+test('DNS resolver bypasses fake-IP responses and uses next server', async () => {
+  assert.deepEqual(parseDnsServers('202.4.130.101, 223.5.5.5'), ['202.4.130.101', '223.5.5.5']);
+  assert.deepEqual(parseDnsServers('system'), []);
+  assert.equal(isFakeIp('198.18.0.5'), true);
+  assert.equal(isFakeIp('198.19.255.1'), true);
+  assert.equal(isFakeIp('115.28.139.59'), false);
+  const resolver = new DirectResolver(['fake', 'good']);
+  resolver._query = async (_host, server) => (server === 'fake' ? ['198.18.0.5'] : ['115.28.139.59']);
+  assert.equal(await resolver.resolve('buct.smartclass.cn'), '115.28.139.59');
+  assert.equal(resolver.lastSource, 'dns:good');
 });

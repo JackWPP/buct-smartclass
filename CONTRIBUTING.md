@@ -24,10 +24,10 @@
 git clone https://github.com/JackWPP/buct-smartclass.git
 cd buct-smartclass
 
-# Python CLI 离线测试（8 项）
+# Python CLI 离线测试（22 项）
 python -m unittest discover -s tests -v
 
-# Electron 桌面端测试（7 项）
+# Electron 桌面端测试（8 项）
 cd desktop
 npm install
 node node_modules\electron\install.js   # 仅当 npm 禁止安装脚本、electron.exe 缺失时
@@ -36,7 +36,7 @@ $env:ELECTRON_RUN_AS_NODE = $null
 npm start
 ```
 
-需要 Python 3.10+、Node 24+ 与 Windows 10/11 x64（桌面端构建目标）。CLI 不需要 Node；桌面端运行不需要 Python。
+需要 Python 3.10+ 与 Node 24+（仅桌面端）。CLI 本体跨平台支持 Windows、macOS、Linux 与 WSL，不需要 Node；桌面端构建目标为 Windows 10/11 x64，运行不需要 Python。
 
 ## 3. 代码与分支约定
 

@@ -17,6 +17,7 @@ const {
   humanDuration,
   safeFilename,
   USER_AGENT,
+  dnsResolver,
 } = require('./core');
 
 const ACTIVE_STATES = new Set(['queued', 'downloading', 'merging']);
@@ -326,7 +327,7 @@ class DownloadManager extends EventEmitter {
     const response = await new Promise((resolve, reject) => {
       const request = https.request(
         url,
-        { method: 'GET', headers, rejectUnauthorized: false },
+        { method: 'GET', headers, rejectUnauthorized: false, lookup: dnsResolver.lookup },
         resolve,
       );
       if (this.control) this.control.request = request;

@@ -2,6 +2,40 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 的基本格式，版本号使用语义化版本。
 
+## [Unreleased]
+
+### Added
+
+- **CLI 智能网络层（`buct_net.py`）**
+  - 直连 DNS：默认直接询问校园 DNS `202.4.130.101`，回退 `223.5.5.5`、`119.29.29.29`；过滤 `198.18.0.0/15` 等 Clash/TUN 伪 IP，系统 DNS 仅作兜底。
+  - 固定真实 IP 的 HTTPS 连接保留原 Host/SNI，并显式绕过 `HTTP(S)_PROXY/ALL_PROXY` 环境变量，降低代理对校园站点解析与下载的干扰。
+  - BUCT wengine WebVPN：AES-128-CFB 主机名编码与任意端口改写、跨主机重定向处理、ticket 保存到权限受控的 `.smartclass/webvpn.json`。
+  - 统一身份认证：学号密码（AES-128-ECB 加密）与可选短信二次认证换取 ticket；支持导入浏览器 `wengine_vpn_ticket*` Cookie；SSO Cookie 仅用于静默续签，绝不打印密码、验证码或 ticket。
+- **CLI 新能力**
+  - `doctor`（含 `--json`）诊断直连/系统 DNS、直连 HTTPS、WebVPN、登录会话、代理环境变量、FFmpeg/FFprobe 与磁盘空间。
+  - `webvpn login|status|logout|url` 与全局 `--webvpn`：API 与点播 MP4（含 `:8010` 非标准端口）自动经 `w.buct.edu.cn` 透传，已有智慧课堂会话可直接复用。
+  - `favorites list|add|remove|clear` 本地课程收藏与 `history` 下载历史（`--json`、`--limit`、`--clear --yes`）；清空只影响记录，不删除视频。
+  - 全局 `--dns-server/--dns-servers`、`--no-direct-dns`、`--version`；环境变量 `BUCT_DNS_SERVERS`。
+  - `login` 在交互终端直接绘制可扫码二维码（UTF-8 ANSI 半高块/无颜色字符，`--qr-render auto|block|plain|none`），过期自动重绘；`--open-qr` 可选调用系统查看器；非 TTY 自动只保存 PNG。
+  - 跨平台入口：POSIX `sc` 启动器、`scripts/install-cli.sh`（macOS/Linux/WSL）与 `scripts/install-cli.ps1`（Windows）；支持 `BUCT_SMARTCLASS_PYTHON` 指定解释器。
+- **下载体验**
+  - 终端实时进度（总百分比、字节、速度、ETA）；非 TTY/Agent 每约 10% 输出 `[进度]`；`--quiet` 静音；计划阶段 HEAD 探测大小并检查目标磁盘可用空间。
+  - 大小匹配的成片/分段默认直接跳过；多段最终成片已存在且 ffprobe 时长正常时整条任务 `[跳过]`；`--force` 强制重新下载/处理；`--dry-run` 展示本次仍需字节。
+- **Electron 内核 DNS 绕过**：`desktop/src/core.js` 与下载器注入直连解析器，过滤伪 IP 并回退下一个服务器；新增对应单测。
+- **Agent Skill**：新增 `diagnose.ps1`、`start-login.ps1 -WebVpn`；SKILL.md 与 CLI 参考补齐网络诊断、WebVPN、终端二维码、收藏/历史与跨平台说明。
+- **测试与文档**：Python 22 项（新增 `test_network.py`、`test_download.py`、终端二维码用例），Node 8 项；README、CLI 手册、故障排查、架构、开发指南同步更新。
+
+### Fixed
+
+- 断点续传 HTTP 206 校验 `Content-Range` 起点；HTTP 416 自动重置无效断点；HTTP 401/403（签名过期）快速失败并保留 `.part`，404 不再无意义重试；`.part` 大于预期大小时重置。
+- 修正仓库中 `wct.smartclass.cn` 拼写为 `buct.smartclass.cn`。
+
+### Notes
+
+- 本条目尚未发布新版本或新标签；`v0.3.0` 标签及其现有 Release 二进制保持不变。Electron portable 本轮未重建，不包含本次 DNS 改动。
+- WebVPN 透传当前仅提供于 CLI/Agent Skill；Electron GUI 已接入直连 DNS，但尚未提供 WebVPN 登录入口。
+- 已验证 AES/token 测试向量、WebVPN URL 与重定向逻辑、校园 DNS 直连解析与 HTTPS、VOD Range 请求、诊断命令、下载计划与本地 Range/跳过/403 测试；真实 SSO 账号密码/短信登录未自动化实测。
+
 ## [0.3.0] - 2026-12-28
 
 首个公开版本（Windows x64），包含 Electron 桌面端、Python CLI 与 Agent Skill。

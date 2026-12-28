@@ -2,7 +2,7 @@
 
 [← 返回文档中心](README.md)
 
-本仓库提供了可移植的 Agent Skill：`skills/buct-smartclass/`。它把现有命令行工具（`sc.cmd` / `python smartclass.py`）的完整能力——扫码登录、查看登录状态、检索课程、解析录播轨道、断点续传下载、多段合并与校验——整理成一份 AI Agent 和人类都能照着执行的说明，并附带两个很小的 PowerShell 助手脚本。
+本仓库提供了可移植的 Agent Skill：`skills/buct-smartclass/`。它把命令行工具（`sc.cmd` / `python smartclass.py`）的完整能力——网络诊断、直连 DNS 绕过、WebVPN 认证、扫码登录、检索课程、解析录播轨道、跳过已完成/断点续传下载、多段合并与校验——整理成一份 AI Agent 和人类都能照着执行的说明，并附带几个很小的 PowerShell 助手脚本。
 
 Skill 不复制核心逻辑：所有网络请求、会话、下载、合并、校验仍然由 `smartclass.py` 完成；会话与产物仍保存在仓库的 `.smartclass/` 与 `downloads/`（或 `--out` 指定的目录）。安装 Skill 只是把说明文件放到 Agent 能发现的位置，不会改动系统其它部分。
 
@@ -16,6 +16,7 @@ skills/buct-smartclass/
 └── scripts/
     ├── _common.ps1                # 公共函数：定位仓库根目录
     ├── start-login.ps1            # 后台启动 `sc.cmd login`，写日志并返回二维码路径
+    ├── diagnose.ps1               # 调用 `sc.cmd doctor` 输出 DNS/代理/WebVPN 诊断
     └── verify-download.ps1        # 只读核对产物（大小、ffprobe 时长、.part/.merging 残留）
 scripts/install-skill.ps1          # 把 skill 复制或联接安装到用户技能目录
 docs/agent-skill.md                # 本文档
@@ -95,17 +96,17 @@ Get-Content "$env:USERPROFILE\.agents\skills\buct-smartclass\project-root.txt"
 
 ## Agent 如何使用（端到端）
 
-Agent 加载 `buct-smartclass` skill 后，会按 `SKILL.md` 的顺序自动执行，**只在需要人类扫码登录时暂停一次**，其余步骤（检索、解析、下载、校验、汇报）连续完成：
+Agent 加载 `buct-smartclass` skill 后，会按 `SKILL.md` 的顺序自动执行，只在**扫码确认**或**用户本人 WebVPN 认证**时暂停，其余步骤（检索、解析、下载、校验、汇报）连续完成：
 
 1. **定位仓库根目录**：仓库内使用 = skill 目录上两级；安装副本则读取 `project-root.txt`；或使用环境变量 `BUCT_SMARTCLASS_HOME`。skill 自带脚本会自动按此顺序查找。
-2. **确认登录**：运行 `.\sc.cmd whoami`。成功则直接继续；若提示“尚未登录/会话无效或已过期”，进入扫码步骤。
-3. **扫码登录（唯一的人工步骤）**：Agent 启动 `login`（前台 `--timeout 600`，或用 `scripts/start-login.ps1 -TimeoutSec 600` 后台启动），把 `.smartclass/login_qr.png` 的路径或图片交给你，由你用手机端扫码并在手机上确认。二维码约每 80 秒自动刷新；Agent 轮询日志直到“登录成功”，再运行 `whoami` 复核后继续。**Agent 不会向你索要账号、密码、短信验证码、Cookie 或 `session.json` 内容。**
+2. **确认登录/网络**：先 `.\sc.cmd whoami`；若遇到 DNS/连接失败、Clash 伪 IP 或用户说明在校外，运行 `.\sc.cmd doctor` / `scripts\diagnose.ps1`。直连 DNS 会默认绕过 Clash 伪 IP，校外则让用户本人在终端运行一次 `.\sc.cmd webvpn login`，之后 Agent 在所有命令前加全局 `--webvpn`。成功则继续；若提示“尚未登录/会话无效或已过期”，进入扫码步骤。
+3. **扫码登录（需要人工确认）**：Agent 启动 `login`（前台 `--timeout 600`，或用 `scripts/start-login.ps1 -TimeoutSec 600` 后台启动；WebVPN 模式加 `-WebVpn` / 全局 `--webvpn`），把 `.smartclass/login_qr.png` 的路径或图片交给你，由你用手机端扫码并在手机上确认。二维码约每 80 秒自动刷新；Agent 轮询日志直到“登录成功”，再运行 `whoami` 复核后继续。**Agent 不会向你索要账号、密码、短信验证码、Cookie、WebVPN ticket 或 `session.json` 内容。**
 4. **找课程**：`courses --search "<关键词>" --limit 20`。结果带 `[序号]`、时间、时长、标题、教师、NewID；同名的多节会请你确认序号。
 5. **解析并选轨**：`inspect <序号>` 或 `inspect <NewID>`。Agent 会汇报分段数、各轨道大小与预计总大小，你需要时可选：
    - 默认 `auto`（主画面 `Video1`，多段自动合并）；
    - `VGA`（课件录屏优先，没有 VGA 的段回退 `Video1`）；
    - `all`（全部机位/录屏，不合并；体积最大，需确认磁盘空间）。
-6. **下载**：`download <序号> [--track ...] [--out <目录>]`。下载可能持续数分钟到数十分钟；Agent 用长时或后台方式运行，结束时以退出码 0 与 `[产物] <绝对路径>` 为准。网络中断时保留 `.part`，重跑同一命令即可续传。
+6. **下载**：`download <序号> [--track ...] [--out <目录>] [--quiet]`。规划阶段即显示本次所需字节并检查磁盘空间；下载可能持续数分钟到数十分钟，Agent 用长时或后台方式运行，结束时以退出码 0 与 `[产物] <绝对路径>` 为准。网络中断时保留 `.part`，重跑同一命令即可续传；已完成且大小匹配的文件/成片默认跳过，`--force` 才强制重下；HTTP 403 会快速失败，重跑刷新签名链接后继续。
 7. **校验**：Agent 运行 `scripts/verify-download.ps1 -Path "<产物或录播目录>"` 只读核对：最终 MP4、大小、ffprobe 时长、`video.json` 以及是否有 `.part`/`.merging` 残留；文件不完整时退出码为 2。
 8. **汇报**：给出标题、轨道、产物绝对路径、大小（字节数与可读单位）、时长，以及续传/重编码/回退轨道等备注；失败时给出失败步骤、原始错误摘要和可重试命令。
 
@@ -130,17 +131,22 @@ pwsh -File .\skills\buct-smartclass\scripts\verify-download.ps1 -Path "D:\BUCT\<
 - **会话与隐私**：`.smartclass/session.json` 是登录凭据，Agent 不打印、不复制、不提交、不手工编辑；只有你明确要求退出/清理时才删除。`.smartclass/`、`downloads/`、`artifacts/` 已在 `.gitignore` 中。
 - **断点续传**：下载中的文件是 `*.part`，重跑同一条命令会用 HTTP `Range` 续传；不要删改 `.part` 或手工拼接分段。已经完成的段文件不会跳过，只有 `.part` 才会续传。
 - **支持的轨道**：`auto`/`Video1`、`VGA`、`Video2`、`Video3`、`all` 或逗号优先级列表；`all` 与 `--no-merge` 不会合并。
+- **网络与校外访问**：默认直接查询校园 DNS `202.4.130.101` 并绕过 `HTTP(S)_PROXY`，可对抗 Clash 伪 IP；`doctor --json` 可解析诊断结果。校外先由用户本人 `webvpn login`，之后命令加 `--webvpn`；Agent 不代输密码/短信验证码。
 - **不支持的情况**：播放密码/答题类录播、纯云端点播（无本地分段）、只提供 `DownFileUrl` 单文件的资源。CLI 会明确报错，Agent 会如实汇报，不会伪造产物。
 - **常见故障**：会话过期 → 重新 `login` 后重试；缺 `ffmpeg`/合并失败 → 安装 ffmpeg 或加 `--reencode` 重跑（分段保留在 `parts\`）；时长校验偏差超过 `max(10 秒, 3%)` → 以退出码 2 失败，不当作成功。
 
 ## 助手脚本说明
 
-两个脚本都只调用仓库 CLI / `ffprobe`，不实现下载逻辑；它们按以下顺序定位仓库根：`-ProjectRoot` → 环境变量 `BUCT_SMARTCLASS_HOME` → skill 目录内 `project-root.txt` → skill 目录上两级（仓库内布局）→ 联接目标 → 当前目录逐级向上。没有内置任何作者本机绝对路径。
+这些脚本都只调用仓库 CLI / `ffprobe`，不实现下载逻辑；它们按以下顺序定位仓库根：`-ProjectRoot` → 环境变量 `BUCT_SMARTCLASS_HOME` → skill 目录内 `project-root.txt` → skill 目录上两级（仓库内布局）→ 联接目标 → 当前目录逐级向上。没有内置任何作者本机绝对路径。
 
 ```powershell
 # 后台登录：立即返回 pid、日志路径与二维码路径；随后轮询日志或运行 whoami
 pwsh -File .\skills\buct-smartclass\scripts\start-login.ps1 -TimeoutSec 600
 pwsh -File .\skills\buct-smartclass\scripts\start-login.ps1 -Force      # 强制换号/重新扫码
+pwsh -File .\skills\buct-smartclass\scripts\start-login.ps1 -WebVpn     # WebVPN 模式的后台扫码登录
+
+# 网络诊断（DNS/代理/WebVPN/会话/FFmpeg/磁盘）
+pwsh -File .\skills\buct-smartclass\scripts\diagnose.ps1 -Json
 
 # 只读校验：可传最终 MP4、录播目录，或包含多个录播目录的输出根
 pwsh -File .\skills\buct-smartclass\scripts\verify-download.ps1 -Path "D:\BUCT\<录播目录>"
@@ -164,7 +170,8 @@ pwsh -File .\skills\buct-smartclass\scripts\verify-download.ps1 -Path "D:\BUCT\<
 
 桌面客户端与 CLI 的关系：
 
-- **共享同一套站点协议与下载规则**，但桌面端用 Node.js 独立实现（`desktop/src/core.js`、`desktop/src/download-manager.js`），不要求终端用户安装 Python；CLI 仍由 `smartclass.py` 提供。
+- **共享同一套站点协议与下载规则**，但桌面端用 Node.js 独立实现（`desktop/src/core.js`、`desktop/src/download-manager.js`），不要求终端用户安装 Python；CLI 仍由 `smartclass.py` + `buct_net.py` 提供。
 - 桌面端首次打开进入扫码页，也可点击“导入会话”选择本 CLI 登录后的 `.smartclass/session.json`。桌面端自己的会话用 Electron `safeStorage` 加密后写入其 `userData/data/session.bin`，与 CLI 会话相互独立；两边过期后都只需重新扫码。
 - 桌面端支持课程搜索、**我的收藏**、录播详情滑出面板、三档下载内容选择、下载队列、暂停/继续、完成记录、播放与打开文件夹。下载任务和收藏保存在 Electron `userData/data/` 下的 `downloads.json` 与 `favorites.json`，不会进入 Git。
 - Agent 自动执行时仍推荐使用本 Skill 的 CLI 流程（输出可解析、状态在 `.smartclass/`）；只有用户明确希望使用图形界面时才启动 `sc-gui.cmd`，桌面端故障与 CLI 排障互不影响。
+- 桌面端已接入相同的直连 DNS 绕过（Node 内核优先校园 DNS、过滤伪 IP）；WebVPN 认证与透传当前由 CLI/Skill 提供，GUI 尚未暴露 WebVPN 入口。

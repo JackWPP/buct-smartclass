@@ -14,8 +14,8 @@
 
 请列出实际执行的命令或手动步骤：
 
-- [ ] Python：`python -m unittest discover -s tests -v`（8 项）
-- [ ] Node：`cd desktop; npm test`（7 项）
+- [ ] Python：`python -m unittest discover -s tests -v`（22 项）
+- [ ] Node：`cd desktop; npm test`（8 项）
 - [ ] Electron 手工冒烟 / 截图核对（如涉及界面）
 - [ ] 真实下载、暂停续传或合并验证（如涉及下载管理，注明是否受限于有效账号/会话）
 - [ ] 文档链接与截图脱敏检查（如涉及文档）

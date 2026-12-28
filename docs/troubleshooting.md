@@ -4,6 +4,47 @@
 
 遇到问题时先确认：使用的是 **v0.3.0**（桌面端可在左下角版本号查看；CLI 看 `sc.cmd --help`），且没有把真实 Cookie、二维码或 `session.json` 内容粘贴到 Issue 中。
 
+## 0. Clash / 代理导致 DNS 解析失败
+
+### 现象：浏览器/脚本提示无法解析 `buct.smartclass.cn`、点播子域或 `w.buct.edu.cn`，或系统解析到 `198.18.x.x`
+
+CLI 已内置直连 DNS：默认直接询问校园 DNS `202.4.130.101`，回退 `223.5.5.5`、`119.29.29.29`；过滤 Clash/TUN 常用的 `198.18.0.0/15` 伪 IP，并用解析出的真实 IP 建立 HTTPS（保留原 Host/SNI）。同时显式绕过 `HTTP(S)_PROXY/ALL_PROXY` 环境变量。
+
+先运行：
+
+```powershell
+.\sc.cmd doctor
+.\sc.cmd doctor --json
+```
+
+- `直连 DNS 服务器：202.4.130.101...` 且 `✓ buct.smartclass.cn → ... (dns:202.4.130.101)` 表示绕过成功；系统解析若为 198.18.x 会标注“伪 IP，被忽略”，不需要关闭 Clash。
+- 若校园 DNS 不可达（校外网络或网络策略限制）：先尝试 `--dns-server 223.5.5.5,119.29.29.29`；仍不可用则使用 WebVPN（见下）。
+- 显式指定 DNS：`.\sc.cmd --dns-server 202.4.130.101,223.5.5.5 courses --public`；可用环境变量 `BUCT_DNS_SERVERS` 持久化。
+- 排查系统 DNS 行为：`.\sc.cmd --no-direct-dns doctor`（通常不建议日常用；仍保留伪装 IP 过滤与直连无代理）。
+- 若提示 `[DNS/网络] 无法直接解析 ...`：检查当前网络是否能访问 UDP/TCP 53 到校园 DNS，企业防火墙/校园认证未登录时也可能阻断；切换到手机热点/校内网络排查。
+
+### 校外访问：WebVPN 透传
+
+CLI 支持通过 `w.buct.edu.cn` 访问智慧课堂 API 与视频点播，需要用户本人完成一次统一身份认证：
+
+```powershell
+.\sc.cmd webvpn login
+# 或导入浏览器已登录 WebVPN 的 Cookie 中 wengine_vpn_ticket*= 条目：
+.\sc.cmd webvpn login --cookie "wengine_vpn_ticketw_buct_edu_cn=..."
+
+.\sc.cmd webvpn status
+.\sc.cmd --webvpn whoami
+.\sc.cmd --webvpn courses --search "概率论" --limit 10
+.\sc.cmd --webvpn download 1 --track VGA
+```
+
+- 学号/密码通过 `getpass` 交互输入，不保存；按学校要求可能触发短信二次认证，同样不回显。**不要把密码或短信验证码发到 Issue/聊天。**
+- `--webvpn` 是全局参数，必须放在子命令前；它会同时重写 API、点播 HEAD 与 MP4 下载 URL（含 `:8010`）。
+- 已有有效智慧课堂 session 通常会直接复用（只需多一步 WebVPN 认证）。若站点 session 过期，执行 `.\sc.cmd --webvpn login` 重新扫码。
+- `webvpn status` 提示 `expired`：ticket 过期且 SSO 无法静默续签，重新运行 `webvpn login`；`missing`：尚未认证；`offline`：当前无法验证/续签（网络问题）。
+- `webvpn logout` 仅清除 `.smartclass\webvpn.json` 的 ticket，不删除智慧课堂登录会话。
+- Electron 桌面端目前已接入直连 DNS 绕过，但 GUI 暂未提供 WebVPN 登录入口；校外下载请使用 CLI/Skill（或等待桌面端后续版本）。
+
 ## 1. 桌面端启动问题
 
 ### 程序没有界面 / 终端报 `Cannot read properties of undefined (reading 'isPackaged')`

@@ -2,11 +2,11 @@
   <img src="docs/assets/icon.png" width="88" alt="Classroom Recast icon">
   <h1>BUCT 智慧课堂 · Classroom Recast</h1>
   <p><strong>把课堂录播，变成真正属于你的离线学习资料。</strong></p>
-  <p>面向 BUCT 智慧课堂的桌面客户端、Python CLI 与 Agent Skill。<br/>扫码登录 · 课程收藏 · 原始画质 · 断点续传 · 暂停继续 · 多段合并</p>
+  <p>面向 BUCT 智慧课堂的桌面客户端、Python CLI 与 Agent Skill。<br/>扫码登录 · 课程收藏 · 智能 DNS · 校外 WebVPN · 断点续传 · 多段合并</p>
   <p>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.0-orange.svg" alt="License: MITNC-1.0"></a>
     <a href="https://github.com/JackWPP/buct-smartclass/releases/latest"><img src="https://img.shields.io/badge/Release-v0.3.0-4f7cff.svg" alt="Release v0.3.0"></a>
-    <a href="#-快速开始"><img src="https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011-0ea5e9.svg" alt="Windows 10/11"></a>
+    <a href="#-快速开始"><img src="https://img.shields.io/badge/Desktop-Windows%20%7C%20CLI-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-0ea5e9.svg" alt="Windows desktop, cross-platform CLI"></a>
     <a href="desktop/"><img src="https://img.shields.io/badge/Desktop-Electron%2045-478cbf.svg" alt="Electron 45"></a>
     <a href="smartclass.py"><img src="https://img.shields.io/badge/CLI-Python%203.10%2B-3776ab.svg" alt="Python 3.10+"></a>
   </p>
@@ -42,7 +42,7 @@
 | 你是…… | 推荐入口 | 你能得到 |
 |---|---|---|
 | **普通同学 / 不想碰命令行** | **Electron 桌面端** · [下载便携版](https://github.com/JackWPP/buct-smartclass/releases/latest) | 图形化扫码登录、搜索、收藏、详情选轨、下载队列、暂停续传、播放与打开文件夹 |
-| **开发者 / 自动化脚本** | **Python CLI** · `sc.cmd` / `smartclass.py` · [CLI 手册](docs/cli.md) | 无需 Node；终端完成登录、列表、解析、续传、合并与校验 |
+| **开发者 / 自动化脚本** | **Python CLI** · `sc.cmd`（Win）/ `./sc`（macOS、Linux）/ `smartclass.py` · [CLI 手册](docs/cli.md) | 无需 Node；终端完成扫码、收藏、列表、解析、续传、合并与校验 |
 | **AI Agent 使用者** | **Agent Skill** · `skills/buct-smartclass/` · [Skill 说明](docs/agent-skill.md) | Agent 按标准工作流自动跑完，仅在扫码时请你确认一次 |
 
 桌面端与 CLI 各自独立实现（Node / Python），都围绕同一套站点协议与下载规则；便携版内置 Electron、FFmpeg、FFprobe，**普通用户无需安装任何运行环境**。
@@ -70,6 +70,7 @@
 - **我的收藏**：星标一键收藏，独立页面筛选；本地持久化，重启保留。
 - **下载管理**：串行队列；实时百分比、已下载/总大小、速度、剩余时间、当前文件序号；已完成任务可播放/打开文件夹/移除记录。
 - **现代 UI 细节**：深色侧栏、柔和渐变、响应式网格、空状态/骨架屏/Toast 提示、键盘 `Ctrl+F` 搜索与 `Esc` 关闭详情。
+- **CLI 全流程与跨平台**：Windows `sc.cmd` / macOS、Linux、WSL `./sc`；登录时终端直接绘制可扫码 QR（UTF-8 半高块/无颜色字符，过期自动重绘）并保存 PNG；`favorites` 本地收藏、`history` 下载历史、`doctor` 诊断、WebVPN 透传一应俱全。
 
 ### 📥 把下载做扎实
 
@@ -81,6 +82,17 @@
 | **多段合并** | 随包 FFmpeg `-f concat -c copy -movflags +faststart`，完成后 FFprobe 对比总时长，偏差 > max(10s, 3%) 时提示并保留分段 |
 | **全部机位** | `all` 模式把每个轨道原片保存到 `parts/`，不自动合并，避免误删素材 |
 | **不误删文件** | “移除记录”只删除任务条目，**不删除**任何 MP4/`.part`/分段文件 |
+| **跳过已完成** | CLI 重跑自动复用大小匹配的成片/分段；多段最终成片已存在且时长正常时整条 `[跳过]`，`--force` 可重下 |
+| **可靠的进度与恢复** | CLI 终端实时进度条/速度/ETA；Agent 场景每 10% 一行 `[进度]`；`--quiet` 静音；计划阶段校验可用磁盘空间 |
+| **链接过期不白等** | HTTP 401/403 立即提示“签名链接已过期”并保留 `.part`，重跑同一命令刷新 URL 续传；HTTP 416 自动修复断点 |
+
+### 🌐 智能 DNS 与校外 WebVPN
+
+- **Clash 伪 IP 绕过**：CLI 与 Electron 内核默认直接查询校园 DNS `202.4.130.101`（回退公共 DNS），过滤 `198.18.0.0/15` 伪 IP，并将真实 IP 固定到保留 SNI/Host 的 HTTPS 连接；同时绕过 `HTTP(S)_PROXY`，减少代理对 DNS/下载的干扰。
+- **`sc.cmd doctor` 一键诊断**：检查各关键域名直连/系统解析、直连 HTTPS、WebVPN 门户/ticket、登录会话、代理环境变量、FFmpeg/FFprobe 与可用磁盘空间；支持 `--json` 供 Agent 使用。
+- **校外 WebVPN 透传**：参考 [`buct-graduate-helper`](https://github.com/JackWPP/buct-graduate-helper) 的 wengine 方案，`sc.cmd webvpn login` 通过统一身份认证（学号/密码 + 可选短信 2FA）或浏览器 ticket 导入完成一次认证；之后命令前加 `--webvpn`，API 与点播 MP4（含 `:8010`）自动透传，已有智慧课堂 session 可直接复用。
+
+> WebVPN 透传当前在 **CLI / Agent Skill** 中提供；Electron 桌面端已接入直连 DNS 绕过，GUI 的 WebVPN 登录入口将在后续版本加入。详见 [CLI 手册](docs/cli.md) 与 [故障排查](docs/troubleshooting.md)。
 
 ### 🔐 隐私与安全
 
@@ -130,13 +142,24 @@ npm run dist     # -> ..\release\BUCT-SmartClass-0.3.0-portable.exe
 ### 方式 C：Python CLI
 
 ```powershell
+.\sc.cmd doctor                     # DNS / 代理 / WebVPN / 会话 / FFmpeg / 磁盘诊断
 .\sc.cmd whoami
 .\sc.cmd login                      # 扫码登录，保存会话
 .\sc.cmd courses --search "概率论"
 .\sc.cmd inspect 1                  # 查看分段、轨道与真实大小
 .\sc.cmd download 1                 # 默认主画面；多段自动合并
 .\sc.cmd download 1 --track VGA --out D:\BUCT
+.\sc.cmd download 1 --dry-run       # 查看本次所需字节与可用空间
+.\sc.cmd favorites add 1            # 本地收藏
+.\sc.cmd history                    # 查看下载历史
+
+# 校外：用户本人交互认证一次，之后全局加 --webvpn
+.\sc.cmd webvpn login
+.\sc.cmd --webvpn whoami
+.\sc.cmd --webvpn download 1 --track VGA
 ```
+
+macOS / Linux / WSL 使用 `chmod +x sc && ./sc <命令>`（可用 `sh scripts/install-cli.sh` 创建 `buct-smartclass` 启动器）；终端二维码、收藏、历史、WebVPN 与下载功能完全一致。
 
 - 依赖：Python 3.10+；完整选项/退出码见 **[CLI 使用手册](docs/cli.md)** 与 **[参数速查](skills/buct-smartclass/references/cli-reference.md)**。
 - 需要 PATH 中安装 `ffmpeg`/`ffprobe` 才能合并多段（单段下载与解析不需要）。
@@ -221,7 +244,7 @@ flowchart LR
 
 **已验证（v0.3.0 开发期间）**
 
-- Python 离线单测 **8/8**、Node 内核单测 **7/7** 通过。
+- Python 离线单测 **22/22**（原 8 项 + DNS/WebVPN 8 项 + 下载 5 项 + 终端二维码 1 项）、Node 内核单测 **8/8** 通过。
 - CLI 真实登录后读取 897 条录播；3:21 录播下载 74.94 MB，10 MB 截断后续传 SHA-256 与完整文件一致；90 分钟双段合并约 1.30 GB，边界可正常解码。
 - Electron 界面实测：收藏、搜索、详情解析、50.71 MB VGA 真实下载、36% 暂停 → 继续 → 100% 完成，任务记录持久化。
 - 最终便携版成功启动：版本 0.3.0、内置 FFmpeg 可用、二维码登录页正常显示。
@@ -230,6 +253,7 @@ flowchart LR
 
 - 站点会话约 **1 小时**过期；过期后桌面端自动回到扫码页，CLI 需重新 `login`。重新登录后桌面端失败任务可点“继续”。
 - 最终打包版在测试期间会话过期且未再次完成“全新扫码 → 完整下载”的复测；同一 Node 内核与界面已在开发态和有效会话的构建中验证。
+- WebVPN 登录与直连 DNS 已通过单元测试/URL 向量/门户探测验证；真实 SSO 登录需要用户本人在自己终端完成，自动化测试未使用任何真实学号密码。
 - 不支持：带播放密码/答题的录播、纯云端点播（无本地分段）、仅提供 `DownFileUrl` 的资源。
 - 仅适配 `buct.smartclass.cn` 当前接口；站点升级可能需要更新 CSRF 或解析逻辑。
 - 桌面端仅提供 Windows x64 未签名便携版；Windows SmartScreen 可能提示未知发布者。

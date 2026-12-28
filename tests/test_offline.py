@@ -1,4 +1,5 @@
 import json
+import io
 import sys
 import unittest
 from pathlib import Path
@@ -77,6 +78,18 @@ class HelpersTest(unittest.TestCase):
             self.assertEqual(data[-8:-4], b"IEND")
         finally:
             out.unlink(missing_ok=True)
+
+    def test_terminal_qr_block_and_plain(self):
+        text = "https://example.invalid/scan?guid=0123456789abcdef"
+        block = io.StringIO()
+        self.assertEqual(sc.render_qr_terminal(text, mode="block", stream=block), "block")
+        self.assertIn("\x1b[", block.getvalue())
+        self.assertIn("\u2580", block.getvalue())
+        plain = io.StringIO()
+        self.assertEqual(sc.render_qr_terminal(text, mode="plain", stream=plain), "plain")
+        self.assertIn("##", plain.getvalue())
+        self.assertNotIn("\x1b[", plain.getvalue())
+        self.assertEqual(sc.render_qr_terminal(text, mode="none", stream=plain), "none")
 
     def test_display_user(self):
         self.assertEqual(sc.display_user({"Name": "测试用户", "ID": 10001, "UserType": 2}), "测试用户，UserID=10001，UserType=2")

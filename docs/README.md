@@ -2,7 +2,7 @@
 
 欢迎使用 **BUCT 智慧课堂 · Classroom Recast**。项目提供三种互补的使用方式：面向普通用户的 Electron 桌面端、面向自动化的 Python CLI，以及让 AI Agent 端到端执行流程的 Agent Skill。
 
-> 当前公开版本：**v0.3.0**（Windows x64） · 许可证：[MIT + NO CLAUDE（MITNC-1.0）](../LICENSE)
+> 当前公开版本：**v0.3.0**（Windows x64） · `main` 分支另含尚未发版的 CLI 网络/跨平台增强（见 [Unreleased](../CHANGELOG.md)） · 许可证：[MIT + NO CLAUDE（MITNC-1.0）](../LICENSE)
 
 ## 我是新用户，从这里开始
 
@@ -27,7 +27,7 @@
 
 ### 2. Python CLI
 
-适合批处理、脚本和服务器/无 Node 环境：一个 `smartclass.py` 文件完成登录、列表、解析、断点续传、多段合并与校验。细节参数另见 [CLI 参数速查](../skills/buct-smartclass/references/cli-reference.md)。
+适合批处理、脚本和服务器/无 Node 环境：`smartclass.py` + `buct_net.py` 完成直连 DNS、WebVPN 认证、终端二维码登录、收藏/历史、列表、解析、断点续传、多段合并与校验；Windows 用 `sc.cmd`，macOS/Linux/WSL 用 `./sc`。细节参数另见 [CLI 参数速查](../skills/buct-smartclass/references/cli-reference.md)。
 
 → [CLI 使用手册](cli.md)
 
@@ -43,7 +43,7 @@
 - [技术架构](architecture.md)：Electron 主进程/渲染进程、Node 下载内核、Python CLI、IPC 与本地存储、安全边界。
 - [常见问题与故障排查](troubleshooting.md)：登录过期、二维码、下载中断、合并失败、权限与缓存。
 - [贡献指南](../CONTRIBUTING.md) 与 [安全策略](../SECURITY.md)：提交 Issue/PR 前请阅读。
-- [版本记录](../CHANGELOG.md)：v0.3.0 首次公开发布内容。
+- [版本记录](../CHANGELOG.md)：v0.3.0 首次公开发布内容与 `[Unreleased]` 增强。
 - [许可证说明](license.md) 与 [第三方组件声明](../THIRD_PARTY_NOTICES.md)。
 
 ## 目录速览

@@ -88,6 +88,7 @@ flowchart LR
   - `syncClock()` 用站点 `Date` 响应头校准 CSRF 时间偏差。
   - `_json()` 自动附加 `csrkToken`、识别 `text/html` 登录页并抛出 `SessionExpired`；遇到“验证不通过”时重试一次。
   - 业务：`createGuid()`、`pollLogin()`、`whoami()`、`getMyVideos()`、`getVideoInfo()`、`discoverSegments()`、`probeTrack()`。
+- `rawRequest()` 与下载器的 HTTPS 请求都注入 `dnsResolver.lookup`：默认直接向校园 DNS `202.4.130.101`（回退公共 DNS）查询 A 记录并拒绝 `198.18.0.0/15` 等伪 IP，支持 `BUCT_DNS_SERVERS=system` 回退系统解析。
 - `parseIndexJson()` 解析 `var Info={...}` 形式的 `Index.json`。
 - `chooseTracks(segments, mode)`：`auto`/`VGA` 的优先级回退及 `all` 的全部轨道展开。
 - `inspectVideo(client, newId)`：详情解析 + 对所有轨道 HEAD 探测大小，计算三档预计字节数。
@@ -136,12 +137,13 @@ flowchart LR
 ### 单文件下载 `_downloadAttempt`
 
 1. 本地 `.part` 已存在则发送 `Range: bytes=<offset>-`。
-2. 响应 `206`：追加写入；响应 `200`：服务端不支持续传，删除 `.part` 并从头写。
-3. 以 `Content-Range` 总长度或 `Content-Length + offset` 得到总字节数，与 HEAD 探测大小交叉核对。
-4. 通过响应流的 `data` 事件统计速度与 ETA，每 ~180ms 更新内存进度并节流发送 UI 事件；持久化到磁盘的进度按 ~1 秒节流。
-5. 使用 `stream/promises.pipeline` 把 HTTP 响应流写入 `.part`；取消时以 `PauseRequested` 错误结束并保留已写字节。
-6. 落盘后核对实际字节数：不等于预期大小则保留 `.part` 并触发重试/续传；匹配后原子重命名为目标 MP4。
-7. 重试策略：最多 4 次，间隔 1s / 2s / 4s（可中断）。
+2. 目标 MP4 已存在且大小匹配时直接跳过并在进度上计为完成；`--force` 会清除目标与 `.part` 从头下载。
+3. 响应 `206`：检查 `Content-Range` 起始 offset 并追加写入；响应 `200`：服务端不支持续传，删除 `.part` 并从头写。
+4. 以 `Content-Range` 总长度或 `Content-Length + offset` 得到总字节数，与 HEAD 探测大小交叉核对。
+5. 通过响应流的 `data` 事件统计速度与 ETA，每 ~180ms 更新内存进度并节流发送 UI 事件；持久化到磁盘的进度按 ~1 秒节流。
+6. 使用 `stream/promises.pipeline` 把 HTTP 响应流写入 `.part`；取消时以 `PauseRequested` 错误结束并保留已写字节。
+7. 落盘后核对实际字节数：不等于预期大小则保留 `.part` 并触发重试/续传；匹配后原子重命名为目标 MP4。
+8. 重试策略：最多 4 次，间隔 1s / 2s / 4s（可中断）；403/401 失败并提示重新获取签名链接。
 
 ### 合并与校验 `_processMerge`
 
@@ -170,6 +172,15 @@ flowchart LR
 - CLI 的合并需要 PATH 中安装 ffmpeg/ffprobe；桌面端打包了静态二进制。
 - CLI 使用 `.smartclass/session.json` 明文 Cookie（仅本机）；桌面端使用 DPAPI 加密。
 
+## 6.5 网络安全层（`buct_net.py`，CLI）
+
+- **直连 DNS**：`DirectResolver` 用原生 UDP/TCP 报文（QTYPE A、QTYPE CNAME 递归响应）查询配置的 DNS 服务器，不依赖系统/代理解析器；缓存 TTL 30–1800 秒；过滤 `198.18.0.0/15`、环路/未指定地址，并优先校园 DNS `202.4.130.101`，回退 `223.5.5.5`、`119.29.29.29`。
+- **固定 IP 的 HTTPS**：`_PinnedHTTPSConnection` 连接解析出的 IP，但 `server_hostname=self.host` 保留 SNI，`Host` 保持原域名；`DirectHTTPSHandler` 包装到 urllib opener，`ProxyHandler({})` 显式禁用环境代理。
+- **WebVPN URL**：纯 Python AES-128（CFB）计算 wengine token；`webvpn_url_for_target` 支持 http/https、任意端口（如 `https-8010`）、path/query；`WebVpnRedirectHandler` 修正目标站点的绝对路径/跨主机重定向，并识别跳回 `/login` 或 sidportal token 的过期情形。
+- **SSO 认证**：`WebVpnManager.login` 模拟统一身份认证表单：`login-croypto` + `login-page-flowkey` → AES-128-ECB/PKCS7 密码 → 跟随跨主机重定向收集 `wengine_vpn_ticket*` → 用受保护目标页验证 ticket（拒绝匿名/过期 ticket）；如返回 `smsLogin`/`sso-second=true`，调用短信接口并用 `getpass` 读取验证码后提交。仅保存 ticket 与 sidportal Cookie 到 `.smartclass/webvpn.json`，绝不保存密码/验证码。
+- **Cookie 与 session 复用**：加载 `.smartclass/session.json` 时按当前模式把目标 Cookie 域映射为 `buct.smartclass.cn`（直连）或 `w.buct.edu.cn`（WebVPN）；`wengine_vpn_ticket*` 永不写入 `session.json`。ticket 失效先尝试 SSO Cookie 静默续签，再提示 `webvpn login`。
+- **CLI 下载体验**：`download` 在规划阶段探测轨道大小、复用已完成文件/成片、估计剩余字节、检查磁盘空间；`ProgressPrinter` 在 TTY 单行刷新，重定向时每约 10% 输出 `[进度]`；403/401 快速失败保留 `.part`；416 重置无效断点；`.part` 过大自动重置。实际 HEAD/GET 均复用 `SmartClassClient.open_stream()`，因此自动继承 DNS、WebVPN 与 Cookie 修复。
+
 ## 7. Agent Skill（`skills/buct-smartclass/`）
 
 - `SKILL.md`：触发条件、前置检查、端到端工作流、轨道选择、错误表、完成判定、汇报模板。
@@ -183,6 +194,7 @@ flowchart LR
 | 存储 | 位置 | 敏感级别 | 说明 |
 |---|---|---|---|
 | CLI 会话 | `.smartclass/session.json`（仓库/运行目录） | 高（Cookie） | 明文 JSON；Git 忽略 |
+| WebVPN 凭据 | `.smartclass/webvpn.json` | 高（bearer ticket + SSO Cookie） | 0600；Git 忽略；绝不打印 ticket 值 |
 | CLI 列表缓存 | `.smartclass/courses.json` | 中（课程标题/教师） | 可重建 |
 | CLI 下载 | `downloads/` 或 `--out` | 中（课程视频） | 含 `video.json` |
 | 桌面会话 | `userData/data/session.bin` | 高 | DPAPI 加密 |
@@ -196,6 +208,7 @@ flowchart LR
 - **不保存账号密码**：扫码是唯一交互式登录方式；Cookie 导入是高级选项，用户需自行提供。
 - **不执行站点返回的脚本**：解析器仅读取 JSON/XML 数据，不 `eval` 任何远端内容。
 - **证书校验**：为兼容站点部署的证书链，Node 和 Python 客户端对 `*.smartclass.cn` 关闭证书校验；这是站点范围的兼容取舍，不应用于其它域名。
+- **WebVPN 范围**：CLI/Skill 已支持；Electron 内核已接入直连 DNS，但 GUI 尚未暴露 WebVPN 登录。`wengine_vpn_ticket*` 作为 bearer 凭据等同登录态，请保护 `.smartclass/webvpn.json`。
 - **IPC 输入校验**：`downloads:enqueue` 仅接受固定模式 `auto/VGA/all`；打开文件路径来自本地持久化任务，不接受渲染进程任意路径（`shell.openPath` 仅对任务字段调用）。
 - **FFmpeg 参数固定**：通过 `spawn` 参数数组调用，不经过 shell；分段路径由本地文件名生成并转义。
 - **明文缓存**：CLI 会话是明文 JSON，桌面任务/收藏是明文 JSON；请按个人凭据保护，切勿提交或分享。

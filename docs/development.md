@@ -26,8 +26,12 @@ cd buct-smartclass
 
 ```text
 smartclass.py               Python CLI 全部逻辑
+buct_net.py                 直连 DNS、WebVPN URL 编码/SSO、网络异常
 sc.cmd                      Windows CLI 启动封装
+sc                          macOS / Linux / WSL CLI 启动器
 sc-gui.cmd                  优先启动便携版，否则启动桌面端开发模式
+scripts/install-cli.ps1     Windows 用户级 CLI 启动器安装
+scripts/install-cli.sh      POSIX 用户级 CLI 启动器安装
 desktop/
   main.js                   Electron 主进程与 IPC
   preload.js                contextBridge 受限 API
@@ -37,9 +41,9 @@ desktop/
   renderer/                 index.html + styles.css + app.js
   tests/core.test.js        Node 单测
   package.json              Electron Builder 配置
-skills/buct-smartclass/     Agent Skill
+skills/buct-smartclass/     Agent Skill（含 start-login / diagnose / verify-download 助手）
 scripts/install-skill.ps1   Skill 安装/修复器
-tests/test_offline.py       Python 单测
+tests/                      Python 单测（offline / network / download）
 docs/                       文档与脱敏截图
 third_party/licenses/       第三方许可证文本
 ```
@@ -53,11 +57,11 @@ third_party/licenses/       第三方许可证文本
 # 或直接调用 Python
 python smartclass.py courses --search "概率论"
 
-# Python 离线单测（8 项）
+# Python 离线单测（22 项）
 python -m unittest discover -s tests -v
 ```
 
-Python 测试覆盖：CSRF 映射、文件名清理、Index JSON 解析、退出/显示用户、NewID/URL 解析、轨道 auto/VGA/all 选择、二维码 PNG 生成、大小/时长格式化。不触碰网络或用户会话。
+Python 测试覆盖：CSRF 映射、文件名清理、Index JSON 解析、显示用户、NewID/URL 解析、轨道 auto/VGA/all 选择、二维码 PNG、终端二维码半高块/字符模式、大小/时长格式化；AES-128/SSO 密码加密、wengine token 向量、WebVPN URL 重写/重定向分类/伪 IP 过滤（`test_network.py`）；本地 HTTP Range 续传、403 快速失败、已完成跳过、`--force`、既有合并成片跳过、进度打印（`test_download.py`）。不触碰真实用户会话。
 
 ## 4. 运行 Electron 开发模式
 
@@ -92,7 +96,7 @@ cd desktop
 npm test
 ```
 
-Node 测试使用内置 `node:test`，目前 7 项：CSRF 映射、humanSize/humanDuration、safeFilename、Index JSON、Cookie 解析、轨道回退、课程清洗。测试不加载 Electron，可在纯 Node 环境运行。
+Node 测试使用内置 `node:test`，目前 8 项：CSRF 映射、humanSize/humanDuration、safeFilename、Index JSON、Cookie 解析、轨道回退、课程清洗、DNS 伪 IP 过滤/回退。测试不加载 Electron，可在纯 Node 环境运行。
 
 ### 手工功能验证清单
 
@@ -178,7 +182,7 @@ Skill 辅助脚本新增/修改后至少执行一次 PowerShell 语法解析（`
 ## 8. 发布新版本流程
 
 1. 更新版本号：`desktop/package.json`（及 lock）、`desktop/main.js` `APP_VERSION`、README 徽章/Release 表格、CHANGELOG。
-2. 运行全部测试：Python 8 项、Node 7 项、手工冒烟（含二维码页与至少一次真实下载/续传）。
+2. 运行全部测试：Python 22 项、Node 8 项、手工冒烟（含二维码页与至少一次真实下载/续传）。
 3. 构建：`cd desktop && npm run dist`；生成 `.sha256`。
 4. 撰写 Release Notes（面向用户：亮点、下载方式、校验值、已知限制、许可证/第三方声明变更）。
 5. 提交并推送：
