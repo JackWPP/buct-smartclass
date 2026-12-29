@@ -191,6 +191,13 @@ npm run dist:mac    # release/BUCT-SmartClass-0.4.1-macOS-arm64.dmg + .zip
 - 构建前读取 Electron 自身 plist 确认 `LSMinimumSystemVersion` 不高于 13.0；若更高需先上调版本与文档。
 - 产物由 `.gitignore` 忽略（`release/`、`desktop/build/`），不提交。
 
+### macOS 自动构建与发布（GitHub Actions）
+
+- 在 Actions 中手动运行 [macOS Release](../.github/workflows/macos-release.yml)，选择要测试的分支。下载并解压 `macos-arm64` 工作流产物即可试用，保留 14 天。手动运行不会修改 Release。
+- 推送与 `desktop/package.json` 版本一致的 `v*` 标签时，macOS 和 Windows 从同一标签构建。两个发布任务按标签串行写入 GitHub Release。macOS 上传 DMG、ZIP、各自的 `.sha256` 和 FFmpeg 源码说明，不覆盖已有同名附件。已有版本需要更新时，建议递增版本并打新标签。
+- macOS CI 用 `npm ci --ignore-scripts` 跳过 npm 的媒体工具下载，再通过 `BUCT_FFMPEG_PATH` 和 `BUCT_FFPROBE_PATH` 指定项目固定的 arm64 工具运行 `npm test`。打包时由 electron-builder 获取 Electron。
+- `npm run dist:mac` 完成后自动运行 [成品校验](../scripts/verify-macos-release.sh)。脚本只读挂载 DMG，检查签名、媒体工具、ZIP 完整性和两份 `app.asar` 的一致性，再将包内播放器相关文件与当前源码逐一比对。可在 `desktop/` 下执行 `npm run postdist:mac` 重新校验。
+
 ### uv 构建 Python 包
 
 ```bash
