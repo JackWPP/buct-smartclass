@@ -10,7 +10,7 @@
 
 | 现象 | 当前处理 |
 |---|---|
-| 旧 portable 报 `Error writing temporary file` | NSIS 外壳无法写 `%TEMP%`；原生启动器在外壳之后运行，无法修复它。换当前 `-win-x64-setup.exe` 或完整解压的 `-win-x64.zip` |
+| 旧 portable 报 `Error writing temporary file` | NSIS 外壳无法写 `%TEMP%`；原生启动器在外壳之后运行，无法修复它。换完整解压的 `-win-x64.zip` 绿色版 |
 | 关闭 UAC / 管理员运行时 `0x80000003` | 必须运行外层 `BUCT-SmartClass.exe`，由它在创建核心前处理沙箱；不要直接运行 `BUCT-SmartClass-Electron.exe` |
 | 报 `Lock file can not be created` 或数据目录拒绝访问 | 查看错误框中的真实路径；换当前用户可写的安装/解压目录，并检查安全软件拦截记录 |
 | “未知发布者 / Windows 已保护你的电脑” | 属于 Authenticode 信任问题，不等同于启动崩溃。配置可信证书的 Release 会验证安装包、启动器和核心；未签名版本需核对来源与 SHA-256 |
@@ -197,7 +197,7 @@ CLI 的 `.smartclass/session.json` 过期或不是本账号的当前会话。先
 
 ### 提示“ffmpeg 合并失败”/“找不到 ffmpeg”/“多段合并与时长校验不可用”
 
-- 确认使用的是官方桌面包：macOS arm64 应包含 `Contents/Resources/media-tools/ffmpeg` 与 `ffprobe`（9.1）；Windows 安装包/绿色 ZIP 内置 FFmpeg 6.1.1 与 FFprobe。源码开发请分别使用 `npm run dist:mac` 或 `npm run dist` 构建。
+- 确认使用的是官方桌面包：macOS arm64 应包含 `Contents/Resources/media-tools/ffmpeg` 与 `ffprobe`（9.1）；Windows 绿色 ZIP 内置 FFmpeg 6.1.1 与 FFprobe。源码开发请分别使用 `npm run dist:mac` 或 `npm run dist` 构建。
 - CLI 则需要 PATH 中有 `ffmpeg`/`ffprobe`（`BUCT_FFMPEG_PATH`/`BUCT_FFPROBE_PATH` 仅对桌面端生效）。
 - 分段文件仍在 `parts/`，不会丢失；可点击“继续”重试，或查看任务错误/本地日志中的 FFmpeg 信息。
 - 某些录播各段流参数不完全一致，CLI 可尝试 `--reencode`。桌面端当前合并使用无损 `-c copy`，失败时保留分段；可先保留分段并用 FFmpeg 手动处理，或在桌面端重新下载。
@@ -257,10 +257,11 @@ macOS / Linux 的 `./sc` 优先顺序为 `BUCT_SMARTCLASS_PYTHON` > `uv`（存�
 | 播放器页没有本地视频 | 本地媒体库只列出已下载/已缓存内容；未缓存课程可直接在“课程库详情”或“课程聚合详情”点击“直接播放”在线起播，无需先缓存 |
 | 视频一直“正在缓冲”或在线播放中断 | 检查校园网/WebVPN；点击错误遮罩的“重试”，程序会刷新一次签名 URL；仍失败可在播放页点击“缓存本节”或返回媒体库改用已缓存文件 |
 | 缓存无法移除 | 正在下载/合并的任务需先暂停；点击播放页“移除缓存”只删 `media-cache` 内的副本，不会删除普通下载文件 |
-| 播放进度没有保留 | 确认使用的是同一系统用户与 `--data-dir`；进度保存在 `userData/data/media-library.json`，每约 4 秒与暂停/离开时写入 |
-| Magpie 模型加载成功但摘要生成失败 | 确认当前模型支持图片输入（例如 `auto/qwen4-max`）；查看“AI 摘要设置”中的服务地址与模型；非本机地址必须使用 HTTPS |
-| 提示“未配置语音转写模型” | 这是可选能力；当前默认只分析关键帧。可在 Magpie 提供方中启用转写模型后，把模型 ID 填入“语音转写模型”，或留空仅用视觉摘要 |
-| 摘要缺少口头讲解 | 视觉模式只依据 PPT/黑板画面；配置转写模型后重新生成，或按 [video-summary.md](video-summary.md) 的路线等待本地 whisper.cpp 接入 |
+| 播放进度没有保留 | 确认使用的是同一系统用户与 `--data-dir`；进度保存在 `userData/data/content.db`，每约 4 秒与暂停/离开时写入 |
+| Magpie 模型加载成功但摘要生成失败 | 在 AI 设置中分别测试文本和视觉模型；纯文本模型不能接收关键帧，请关闭视觉或换支持图片的模型。非本机地址必须使用 HTTPS |
+| 提示“本地 SenseVoice 模型尚未安装” | 在 AI 设置中下载 SenseVoice Small 和 Silero VAD；下载支持断点续传和 SHA-256 校验。磁盘不足或网络失败后可继续，无需重复下载已完成文件 |
+| 摘要缺少口头讲解 | 检查 ASR 是否已启用；本地选 SenseVoice，云端选 DeepSeek，若既要准确术语又要逐句回跳可选 `deepseek-aligned`。不要只依赖固定间隔画面 |
+| 切换 ASR/模型后摘要没有变化 | 当前开发版会把模型与 prompt 配置纳入缓存指纹，请确认设置已保存；旧缓存缺少配置指纹时会自动重建，也可用“重新生成”强制刷新 |
 | 标签/收藏与聚合数量不一致 | 返回页面或点击“刷新”；收藏与课程标签由主进程实时汇总，普通下载与缓存完成也会刷新媒体库 |
 
 ## 6. 隐私与数据清理
@@ -279,7 +280,7 @@ macOS / Linux 的 `./sc` 优先顺序为 `BUCT_SMARTCLASS_PYTHON` > `uv`（存�
 | Electron `userData/data/favorites.json` | 清空收藏 |
 | Electron `userData/data/downloads.json` | 清空下载任务记录（不删文件） |
 | Electron `userData/data/media-library.json`、`cache-tasks.json`、`media-cache/` | 清空播放进度、标签、媒体库索引与播放缓存（不删普通下载文件） |
-| Electron `userData/data/summaries.json`、`summary-settings.json`、`summary-key.bin` | 清空 AI 摘要缓存、模型设置与加密 API Key |
+| Electron `userData/data/summaries.json`、`summary-settings.json`、`summary-key*.bin` | 清空 AI 摘要缓存、模型设置与加密 API Key；`models/` 则单独控制本地 ASR 模型，删除后需要重新下载 |
 | 仓库 `.smartclass/` | 清除 CLI 会话、二维码与列表缓存 |
 | `%USERPROFILE%\.agents\skills\buct-smartclass` | 卸载 Agent Skill |
 

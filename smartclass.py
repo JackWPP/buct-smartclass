@@ -2154,6 +2154,114 @@ def cmd_download(client: SmartClassClient, args: argparse.Namespace) -> int:
     return 0
 
 
+def default_desktop_study_data_dir() -> Path | None:
+    home = Path.home()
+    candidates: list[Path] = []
+    if sys.platform == "win32":
+        app_data = Path(os.environ.get("APPDATA", home / "AppData" / "Roaming"))
+        candidates.extend([
+            app_data / "buct-smartclass-desktop" / "data",
+            app_data / "BUCT SmartClass" / "data",
+        ])
+    elif sys.platform == "darwin":
+        candidates.extend([
+            home / "Library" / "Application Support" / "BUCT SmartClass" / "data",
+            home / "Library" / "Application Support" / "buct-smartclass-desktop" / "data",
+        ])
+    else:
+        config_home = Path(os.environ.get("XDG_CONFIG_HOME", home / ".config"))
+        candidates.extend([
+            config_home / "buct-smartclass-desktop" / "data",
+            config_home / "BUCT SmartClass" / "data",
+        ])
+    candidates.extend([BASE_DIR / "userdata" / "data", BASE_DIR / "release" / "win-unpacked" / "userdata" / "data"])
+    release = BASE_DIR / "release"
+    if release.is_dir():
+        candidates.extend(sorted(release.glob("BUCT-SmartClass-*-win-x64/userdata/data"), reverse=True))
+    return next((candidate for candidate in candidates if candidate.is_dir()), None)
+
+
+def study_node_runtime() -> str | None:
+    if sys.platform == "darwin":
+        electron_binary = Path("Electron.app") / "Contents" / "MacOS" / "Electron"
+    else:
+        electron_binary = Path("electron.exe" if sys.platform == "win32" else "electron")
+    candidates = [
+        os.environ.get("BUCT_SMARTCLASS_NODE"),
+        shutil.which("node"),
+        str(BASE_DIR / "desktop" / "node_modules" / "electron" / "dist" / electron_binary),
+    ]
+    env = dict(os.environ)
+    env["ELECTRON_RUN_AS_NODE"] = "1"
+    for candidate in dict.fromkeys(item for item in candidates if item):
+        try:
+            probe = subprocess.run(
+                [candidate, "--no-warnings", "--eval", "require('node:sqlite')"],
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=15,
+                check=False,
+            )
+            if probe.returncode == 0:
+                return candidate
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+    return None
+
+
+def cmd_study(_client: Any, args: argparse.Namespace) -> int:
+    forwarded = list(args.study_args)
+    if forwarded and forwarded[0] == "--":
+        forwarded.pop(0)
+    runtime = study_node_runtime()
+    script = BASE_DIR / "scripts" / "study-cli.mjs"
+    if not runtime or not script.is_file():
+        eprint(json.dumps({
+            "schemaVersion": 1,
+            "error": {
+                "code": "NODE_RUNTIME_NOT_FOUND",
+                "message": "找不到支持 node:sqlite 的 Node.js；请安装桌面依赖或用 BUCT_SMARTCLASS_NODE 指定运行时，也可直接运行 scripts/study-cli.mjs。",
+            },
+        }, ensure_ascii=False))
+        return 1
+    has_data_dir = any(item == "--data-dir" or item.startswith("--data-dir=") for item in forwarded)
+    if not has_data_dir and not os.environ.get("BUCT_APP_DATA_DIR"):
+        data_dir = default_desktop_study_data_dir()
+        if data_dir:
+            forwarded.extend(["--data-dir", str(data_dir)])
+    env = dict(os.environ)
+    env["ELECTRON_RUN_AS_NODE"] = "1"
+    try:
+        completed = subprocess.run(
+            [runtime, "--no-warnings", str(script), *forwarded],
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+        )
+        if completed.stdout:
+            if hasattr(sys.stdout, "buffer"):
+                sys.stdout.buffer.write(completed.stdout)
+            else:
+                sys.stdout.write(completed.stdout.decode("utf-8", errors="replace"))
+        if completed.stderr:
+            if hasattr(sys.stderr, "buffer"):
+                sys.stderr.buffer.write(completed.stderr)
+            else:
+                sys.stderr.write(completed.stderr.decode("utf-8", errors="replace"))
+        sys.stdout.flush()
+        sys.stderr.flush()
+        return completed.returncode
+    except OSError as exc:
+        eprint(json.dumps({
+            "schemaVersion": 1,
+            "error": {"code": "STUDY_CLI_START_FAILED", "message": f"无法启动学习数据 CLI：{exc}"},
+        }, ensure_ascii=False))
+        return 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="BUCT 智慧课堂（buct.smartclass.cn）课程列表、扫码登录与录播下载。",
@@ -2278,12 +2386,21 @@ def build_parser() -> argparse.ArgumentParser:
     p_download.add_argument("--list-tracks", action="store_true", help="只列出当前轨道选择")
     p_download.set_defaults(func=cmd_download)
 
+    p_study = sub.add_parser("study", help="读取桌面端已生成的转写、总结、笔记并导出学习资料")
+    p_study.add_argument("study_args", nargs=argparse.REMAINDER, help="list / show / export 及参数，原样交给 scripts/study-cli.mjs")
+    p_study.set_defaults(func=cmd_study)
+
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.command == "study":
+        try:
+            return int(args.func(None, args) or 0)
+        except KeyboardInterrupt:
+            return 130
     dns_spec: Any = "system" if getattr(args, "no_direct_dns", False) else args.dns_server
     client = SmartClassClient(
         base_url=args.base_url,

@@ -1,6 +1,7 @@
 'use strict';
 
 const api = window.smartclass;
+const PlayerView = window.PlayerViewModel;
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 
@@ -26,6 +27,10 @@ const ICONS = {
   search: '<svg viewBox="0 0 24 24" fill="none"><circle cx="11" cy="11" r="6.2" stroke="currentColor" stroke-width="1.8"/><path d="m16 16 4 4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
   merge: '<svg viewBox="0 0 24 24" fill="none"><path d="M7 5v4.5c0 2 1.6 3.5 3.6 3.5H17M7 19v-4.5C7 12.5 8.6 11 10.6 11M14 10l3 3-3 3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   queue: '<svg viewBox="0 0 24 24" fill="none"><path d="M5 7h14M5 12h9M5 17h6" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>',
+  volume: '<svg viewBox="0 0 24 24" fill="none"><path d="M5 10v4h3l4 3V7l-4 3H5Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M15 9.5a4 4 0 0 1 0 5M17.5 7a7.5 7.5 0 0 1 0 10" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>',
+  muted: '<svg viewBox="0 0 24 24" fill="none"><path d="M5 10v4h3l4 3V7l-4 3H5Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="m16 10 5 5m0-5-5 5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>',
+  fullscreen: '<svg viewBox="0 0 24 24" fill="none"><path d="M8.5 4H4v4.5M15.5 4H20v4.5M20 15.5V20h-4.5M8.5 20H4v-4.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  exitFullscreen: '<svg viewBox="0 0 24 24" fill="none"><path d="M4 8.5h4.5V4M20 8.5h-4.5V4M15.5 20v-4.5H20M8.5 20v-4.5H4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
 };
 
 const MODE_META = {
@@ -63,13 +68,13 @@ const PAGE_CHROME = {
     listTitle: '课程聚合',
   },
   player: {
-    eyebrow: 'MEDIA PLAYER',
-    title: '本地播放器',
-    heroKicker: 'MEDIA PLAYER & CACHE',
-    heroTitle: '缓存、收藏、标签，都在一个播放器里。',
-    heroSubtitle: '未缓存课程也能直接在线播放；支持续播、倍速、快捷键、同课程连播与可选边播边存。',
-    placeholder: '搜索本地视频、课程或标签…',
-    listTitle: '本地媒体库',
+    eyebrow: 'PLAYER & REVIEW',
+    title: '学习中心',
+    heroKicker: 'PLAYER & REVIEW',
+    heroTitle: '播放、转写、笔记与复习，都在一个学习中心里。',
+    heroSubtitle: '直接播放、续播、AB 循环、可搜索逐字稿、证据化总结、自测和思维导图。',
+    placeholder: '搜索在线课程、本地视频或标签…',
+    listTitle: '课程与媒体',
   },
 };
 
@@ -89,7 +94,7 @@ const state = {
   coursesLoading: false,
   coursesError: null,
   sort: 'StartTime',
-  page: 'courses',
+  page: 'player',
   search: '',
   visibleCount: 24,
   selectedCourseId: null,
@@ -126,8 +131,18 @@ const state = {
   player: {
     activeId: null,
     item: null,
+    source: null,
+    tracks: [],
+    primaryTrackId: 'VGA',
+    secondaryTrackId: 'auto',
+    viewMode: 'focus',
+    viewSessionId: null,
     parts: [],
     partIndex: 0,
+    secondaryParts: [],
+    secondaryPartIndex: 0,
+    secondaryPendingSeek: null,
+    secondaryShouldAutoplay: false,
     totalDuration: 0,
     streamId: null,
     cacheTaskId: null,
@@ -150,6 +165,13 @@ const state = {
     tag: null,
     refreshAttempts: 0,
     lastSavedAt: 0,
+    studyTab: 'notes',
+    abStart: null,
+    abEnd: null,
+    transcriptQuery: '',
+    transcriptFollow: true,
+    reviewStatus: {},
+    qa: { loading: false, answer: null, error: '' },
     summary: { newId: null, loading: false, progress: 0, status: '', message: '', error: '', result: null },
   },
   summarySettings: { open: false, saving: false, models: [] },
@@ -357,7 +379,7 @@ function updateBadges() {
   const navGroup = $('#navGroupCount');
   if (navGroup) navGroup.textContent = state.aggregation.loaded ? String(state.aggregation.groups.length) : (state.coursesLoaded ? '…' : '—');
   const navMedia = $('#navMediaCount');
-  if (navMedia) navMedia.textContent = state.media.loaded ? String(state.media.items.length) : '0';
+  if (navMedia) navMedia.textContent = state.media.loaded || state.coursesLoaded ? String(playerLibraryItems().length) : '0';
 }
 
 function updateNav() {
@@ -382,6 +404,10 @@ function syncPageVisibility() {
   $('#playerView').classList.toggle('hidden', state.page !== 'player');
 }
 
+function ensurePlayerCourses() {
+  if (state.user && !state.coursesLoaded && !state.coursesLoading) loadCourses();
+}
+
 function switchPage(page) {
   if (!APP_PAGES.includes(page)) return;
   if (!state.user && !['courses', 'aggregation', 'player'].includes(page)) {
@@ -402,6 +428,7 @@ function switchPage(page) {
     ensureAggregation();
   } else if (page === 'player') {
     ensureMediaLoaded();
+    ensurePlayerCourses();
     renderPlayerPage();
   } else {
     if (page === 'favorites' && !state.coursesLoaded && !state.coursesLoading) loadCourses();
@@ -416,7 +443,7 @@ function enterApp() {
   updateAccount();
   updateBadges();
   updateDownloadDirLabels();
-  state.page = APP_PAGES.includes(state.page) ? state.page : 'courses';
+  state.page = APP_PAGES.includes(state.page) ? state.page : 'player';
   updateNav();
   updatePageChrome();
   syncPageVisibility();
@@ -426,6 +453,7 @@ function enterApp() {
     ensureAggregation();
   } else if (state.page === 'player') {
     ensureMediaLoaded();
+    ensurePlayerCourses();
     renderPlayerPage();
   } else {
     renderCurrentList();
@@ -550,7 +578,7 @@ async function pollLogin(token, guid, ttl) {
       state.user = result.user;
       state.login.token += 1;
       state.login.reason = '';
-      state.page = APP_PAGES.includes(state.page) ? state.page : 'courses';
+      state.page = APP_PAGES.includes(state.page) ? state.page : 'player';
       updateAccount();
       updateBadges();
       enterApp();
@@ -1159,6 +1187,7 @@ async function loadCourses() {
     if (state.page === 'courses') renderCurrentList();
     else renderCurrentList();
   }
+  if (state.page === 'player' && state.player.showLibrary) renderPlayerLibrary();
   updateBadges();
 }
 
@@ -1650,6 +1679,7 @@ function tagChipsHtml(tags, { removable = false, filterable = false, activeTag =
 
 function mediaSourceBadges(item) {
   const badges = [];
+  if (item.online) badges.push('<span class="source-badge online">在线</span>');
   if (item.local) badges.push('<span class="source-badge local">已下载</span>');
   if (item.cached) badges.push('<span class="source-badge cache">已缓存</span>');
   if (item.favorite) badges.push('<span class="source-badge fav">已收藏</span>');
@@ -1659,15 +1689,19 @@ function mediaSourceBadges(item) {
 function mediaCardMarkup(item) {
   const id = escapeHtml(item.newId);
   const pct = mediaProgressPercent(item);
+  const playAction = item.online ? 'play-online' : 'play-media';
   const cover = item.cover && /^https?:\/\//i.test(item.cover)
     ? `<img alt="" loading="lazy" src="${escapeHtml(item.cover)}">` : '';
   const tags = tagChipsHtml(item.tags || []);
   const course = [item.courseName, item.teacher].filter(Boolean).join(' · ');
-  return `<article class="media-card" data-action="play-media" data-id="${id}" tabindex="0" role="button" aria-label="播放 ${escapeHtml(shortTitle(item.title))}">
+  const progressText = item.completed ? '已看完' : pct > 0 ? `已看 ${pct}%` : item.online && !item.local && !item.cached ? '在线可播' : humanSize(item.size || item.cacheSize);
+  const cacheAction = item.online && !item.local && !item.cached
+    ? `<button class="media-cache-btn" data-action="cache-online" data-id="${id}" type="button" title="仅缓存，不开始播放">${ICONS.download}缓存</button>` : '';
+  return `<article class="media-card" data-action="${playAction}" data-id="${id}" tabindex="0" role="button" aria-label="播放 ${escapeHtml(shortTitle(item.title))}">
     <div class="media-thumb">
       ${cover}
       <div class="media-source-badges">${mediaSourceBadges(item)}</div>
-      <span class="media-play-mark">▶</span>
+      <span class="media-play-mark">${ICONS.play}</span>
       <span class="media-duration">${escapeHtml(humanDuration(item.duration))}</span>
     </div>
     <div class="media-body">
@@ -1675,11 +1709,28 @@ function mediaCardMarkup(item) {
       <div class="media-meta"><span>${escapeHtml(course || '课程信息暂缺')}</span><span>${escapeHtml(formatDateTime(item.startTime))}</span></div>
       <div class="media-progress">
         <div class="mini-progress"><span style="width:${pct}%"></span></div>
-        <small>${item.completed ? '已看完' : pct > 0 ? `已看 ${pct}%` : humanSize(item.size || item.cacheSize)}</small>
+        <small>${progressText}</small>
       </div>
       ${tags ? `<div class="media-tags">${tags}</div>` : ''}
+      <div class="media-card-actions">
+        <button class="media-play-btn" data-action="${playAction}" data-id="${id}" type="button">${ICONS.play}${pct > 0 && !item.completed ? '继续播放' : '立即播放'}</button>
+        ${cacheAction}
+      </div>
     </div>
   </article>`;
+}
+
+function recentCourseMarkup(item) {
+  const playAction = item.online ? 'play-online' : 'play-media';
+  const id = escapeHtml(item.newId);
+  const pct = mediaProgressPercent(item);
+  const cover = item.cover && /^https?:\/\//i.test(item.cover)
+    ? `<img alt="" src="${escapeHtml(item.cover)}">` : ICONS.play;
+  return `<button class="recent-course" data-action="${playAction}" data-id="${id}" type="button">
+    <span class="recent-course-cover">${cover}</span>
+    <span class="recent-course-copy"><strong>${escapeHtml(shortTitle(item.title))}</strong><small>${escapeHtml(item.courseName || item.teacher || '智慧课堂录播')}</small><span class="mini-progress"><span style="width:${pct}%"></span></span></span>
+    <span class="recent-course-action">${pct > 0 && !item.completed ? `续播 ${pct}%` : '播放'}</span>
+  </button>`;
 }
 
 function cacheTaskPercent(task) {
@@ -1731,9 +1782,32 @@ function renderCacheQueue() {
   host.innerHTML = `<div class="cache-queue-section"><h3>播放缓存队列</h3><p>缓存完成后会自动出现在本地媒体库中；暂停后可继续。</p>${tasks.map(cacheTaskMarkup).join('')}</div>`;
 }
 
+function playerLibraryItems() {
+  const merged = new Map();
+  for (const course of state.user ? (state.courses || []) : []) {
+    const id = String(course.NewID);
+    const item = playerItemForCourse(course);
+    merged.set(id, { ...item, newId: id, online: true, course, favorite: isFavorite(id) });
+  }
+  for (const media of state.media.items || []) {
+    const id = String(media.newId);
+    const online = merged.get(id);
+    merged.set(id, {
+      ...(online || {}),
+      ...media,
+      newId: id,
+      online: Boolean(state.user && online),
+      course: media.course || online?.course || findCourse(id),
+      favorite: isFavorite(id) || Boolean(media.favorite),
+    });
+  }
+  return [...merged.values()];
+}
+
 function filteredMediaItems() {
   const keyword = state.player.query.trim().toLowerCase();
-  return (state.media.items || []).filter((item) => {
+  return playerLibraryItems().filter((item) => {
+    if (state.player.scope === 'online' && !item.online) return false;
     if (state.player.scope === 'local' && !item.local) return false;
     if (state.player.scope === 'cache' && !item.cached) return false;
     if (state.player.scope === 'favorites' && !isFavorite(item.newId)) return false;
@@ -1750,8 +1824,9 @@ function filteredMediaItems() {
 
 function renderPlayerLibrary() {
   if (state.page !== 'player' || !state.player.showLibrary) return;
-  const items = state.media.items || [];
+  const items = playerLibraryItems();
   const localCount = items.filter((item) => item.local).length;
+  const onlineCount = items.filter((item) => item.online).length;
   const cacheCount = items.filter((item) => item.cached).length;
   const favoriteCount = items.filter((item) => isFavorite(item.newId)).length;
   $('#playerCount').textContent = String(items.length);
@@ -1768,19 +1843,30 @@ function renderPlayerLibrary() {
   )).join('');
   const list = filteredMediaItems();
   const grid = $('#playerLibraryGrid');
-  if (state.media.error) {
-    grid.innerHTML = emptyStateMarkup('error', '本地媒体库读取失败', state.media.error, '重试', 'reload-media');
+  const recentHost = $('#playerRecentSection');
+  const showRecent = state.player.scope === 'all' && !state.player.query.trim() && !state.player.tag && list.length > 0;
+  recentHost.innerHTML = showRecent ? `<section class="player-recent"><div class="player-recent-head"><div><span class="eyebrow">CONTINUE WATCHING</span><h3>继续观看与最近课程</h3></div><span>${Math.min(4, list.length)} 节快捷入口</span></div><div class="recent-course-grid">${list.slice(0, 4).map(recentCourseMarkup).join('')}</div></section>` : '';
+  if (state.media.error && !items.length) {
+    grid.innerHTML = emptyStateMarkup('error', '媒体库读取失败', state.media.error, '重试', 'reload-media');
     $('#playerListMeta').textContent = '读取失败';
+  } else if (state.coursesError && !items.length) {
+    grid.innerHTML = emptyStateMarkup('error', '在线课程加载失败', state.coursesError, '重新加载', 'retry-player-courses');
+    $('#playerListMeta').textContent = '在线课程不可用';
+  } else if (!items.length && state.coursesLoading) {
+    grid.innerHTML = Array.from({ length: 4 }, () => '<div class="skeleton-card"></div>').join('');
+    $('#playerListMeta').textContent = '正在加载在线课程与本地媒体…';
   } else if (!items.length) {
-    grid.innerHTML = emptyStateMarkup('favorite', '播放器还没有本地内容', '去课程库或课程聚合里下载、缓存一节课，完成后就会出现在这里。', '去课程聚合', 'goto-aggregation');
-    $('#playerListMeta').textContent = '还没有本地视频';
+    grid.innerHTML = emptyStateMarkup('favorite', '还没有可播放的课程', '登录后在线课程会出现在这里；本地缓存与下载也会在同一个入口显示。', '刷新课程与媒体', 'reload-media');
+    $('#playerListMeta').textContent = '0 节可播放';
   } else if (!list.length) {
-    grid.innerHTML = emptyStateMarkup('search', '没有匹配的本地视频', '尝试更换筛选条件，或清空搜索关键词与标签。', '清空筛选', 'reset-player-filter');
+    grid.innerHTML = emptyStateMarkup('search', '没有匹配的课程', '尝试更换筛选条件，或清空搜索关键词与标签。', '清空筛选', 'reset-player-filter');
     $('#playerListMeta').textContent = `筛选后 0 / ${items.length} 条`;
   } else {
     grid.innerHTML = list.map(mediaCardMarkup).join('');
-    $('#playerListMeta').textContent = `${list.length} 条可播放${list.length !== items.length ? ` · 共 ${items.length} 条` : ''}${localCount ? ` · 本地下载 ${localCount}` : ''}`;
+    $('#playerListMeta').textContent = `${list.length} 条可播放${list.length !== items.length ? ` · 共 ${items.length} 条` : ''} · 在线 ${onlineCount}${localCount ? ` · 本地下载 ${localCount}` : ''}`;
   }
+  $('#playerListTitle').textContent = state.player.scope === 'all' ? '最近课程 · 在线与本地' : '筛选结果';
+  $('#playerListHint').textContent = state.coursesLoading ? '正在更新在线课程…' : state.coursesError ? '在线刷新失败，显示已缓存课程' : '';
   renderCacheQueue();
 }
 
@@ -2086,6 +2172,10 @@ async function cacheLecture(course, mode = 'auto') {
 }
 
 async function playLecture(course, mode = 'auto') {
+  if (state.user && findCourse(course.NewID)) {
+    await playProgressive(course, mode === 'auto' ? 'VGA' : mode);
+    return;
+  }
   if (currentMediaItem(course.NewID)) {
     await playMedia(course.NewID);
     return;
@@ -2094,34 +2184,94 @@ async function playLecture(course, mode = 'auto') {
 }
 
 // ------------------------------------------------------------------ player & theater
-function playerTotalDuration() {
-  const fromParts = (state.player.parts || []).reduce((sum, part) => sum + (Number(part.duration) || 0), 0);
-  return Math.max(Number(state.player.totalDuration) || 0, fromParts);
+function currentPrimaryTrack() {
+  return (state.player.tracks || []).find((track) => track.id === state.player.primaryTrackId) || null;
 }
 
-function partOffset(index) {
-  return (state.player.parts || []).slice(0, index).reduce((sum, part) => sum + (Number(part.duration) || 0), 0);
+function currentSecondaryTrack() {
+  if (!['compare', 'focus'].includes(state.player.viewMode)) return null;
+  return (state.player.tracks || []).find((track) => track.id === state.player.secondaryTrackId && track.id !== state.player.primaryTrackId) || null;
+}
+
+function playerTotalDuration() {
+  return Math.max(Number(state.player.totalDuration) || 0, PlayerView.partsDuration(state.player.parts));
+}
+
+function partOffset(index, parts = state.player.parts) {
+  return PlayerView.partOffset(parts, index);
 }
 
 function playerOverallPosition() {
   const video = $('#videoPlayer');
-  return partOffset(state.player.partIndex) + (Number(video?.currentTime) || 0);
+  return PlayerView.overallPosition(state.player.parts, state.player.partIndex, video?.currentTime);
 }
 
-function mapOverallToPart(seconds) {
-  const total = playerTotalDuration();
-  const target = Math.max(0, Math.min(Math.max(0, total - 0.2), Number(seconds) || 0));
-  const parts = state.player.parts || [];
-  if (!parts.length) return { partIndex: 0, time: 0 };
-  let offset = 0;
-  for (let i = 0; i < parts.length; i += 1) {
-    const duration = Number(parts[i].duration) || 0;
-    if (duration <= 0 || target < offset + duration || i === parts.length - 1) {
-      return { partIndex: i, time: Math.max(0, target - offset) };
-    }
-    offset += duration;
+function mapOverallToPart(seconds, parts = state.player.parts, duration = playerTotalDuration()) {
+  return PlayerView.mapOverallToParts(seconds, parts, duration);
+}
+
+let renderedTrackSignature = '';
+function renderTrackControls() {
+  const shell = $('#videoShell');
+  if (!shell) return;
+  const tracks = state.player.tracks || [];
+  const primary = currentPrimaryTrack();
+  const secondary = currentSecondaryTrack();
+  const signature = [state.player.activeId, state.player.viewMode, state.player.primaryTrackId, state.player.secondaryTrackId, ...tracks.map((track) => track.id)].join('|');
+  if (signature !== renderedTrackSignature) {
+    renderedTrackSignature = signature;
+    $('#trackSwitch').innerHTML = tracks.map((track) => `<button class="track-switch-btn ${track.id === state.player.primaryTrackId ? 'active' : ''}" data-track-id="${escapeHtml(track.id)}" type="button" aria-pressed="${track.id === state.player.primaryTrackId}">${track.kind === 'slides' ? ICONS.monitor : ICONS.camera}${escapeHtml(track.label)}</button>`).join('');
   }
-  return { partIndex: parts.length - 1, time: 0 };
+  shell.dataset.viewMode = state.player.viewMode;
+  shell.dataset.primaryTrack = primary?.id || '';
+  shell.dataset.secondaryTrack = secondary?.id || '';
+  shell.dataset.viewSessionId = state.player.viewSessionId || '';
+  $('#videoStage').dataset.viewMode = state.player.viewMode;
+  $('#videoPlayer').dataset.trackId = primary?.id || '';
+  $('#primaryVideoPane').dataset.trackId = primary?.id || '';
+  $('#secondaryVideoPane').dataset.trackId = secondary?.id || '';
+  $('#videoPlayer').setAttribute('aria-label', `主画面：${primary?.label || '单视角'}`);
+  $('#secondaryVideoPlayer').setAttribute('aria-label', `次画面：${secondary?.label || '第二视角'}，静音`);
+  $('#primaryTrackLabel').textContent = primary?.label || '单视角';
+  $('#secondaryTrackLabel').textContent = secondary?.label || '第二视角';
+  $('#secondaryVideoPane').hidden = !secondary;
+  $('#singleViewBtn').classList.toggle('active', state.player.viewMode === 'single');
+  $('#singleViewBtn').setAttribute('aria-pressed', String(state.player.viewMode === 'single'));
+  $('#compareViewBtn').classList.toggle('active', state.player.viewMode === 'compare');
+  $('#compareViewBtn').setAttribute('aria-pressed', String(state.player.viewMode === 'compare'));
+  for (const mode of ['focus', 'compare']) {
+    const button = $(`#${mode}ViewBtn`);
+    button.classList.toggle('active', state.player.viewMode === mode);
+    button.setAttribute('aria-pressed', String(state.player.viewMode === mode));
+    button.disabled = tracks.length < 2;
+  }
+  $('#swapTracksBtn').disabled = !secondary;
+  $('#viewStatus').textContent = secondary ? `${primary?.label || '主画面'} + ${secondary.label} · 同步` : `${primary?.label || '单视角'}${tracks.length < 2 ? ' · 仅此视角' : ''}`;
+  $$('#trackSwitch [data-track-id]').forEach((button) => {
+    const active = button.dataset.trackId === state.player.primaryTrackId;
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-pressed', String(active));
+  });
+}
+
+function stopSecondaryVideo() {
+  const secondary = $('#secondaryVideoPlayer');
+  state.player.secondaryShouldAutoplay = false;
+  state.player.secondaryPendingSeek = null;
+  state.player.secondaryParts = [];
+  if (secondary) {
+    try { secondary.pause(); } catch { /* ignore */ }
+    secondary.removeAttribute('src');
+    secondary.load();
+    secondary.dataset.trackId = '';
+    secondary.dataset.partKey = '';
+  }
+}
+
+function playbackRequestForActive(positionMs, track = currentPrimaryTrack()) {
+  const request = PlayerView.playbackRequest(state.player.source || {}, track, state.player.activeId, positionMs);
+  if (state.player.local) request.assetKey = null;
+  return request;
 }
 
 function playerItemForCourse(course) {
@@ -2148,7 +2298,7 @@ function playerItemForCourse(course) {
 
 function buildMediaPlaylist(targetItem) {
   if (!targetItem) return [];
-  const all = [...(state.media.items || [])];
+  const all = playerLibraryItems();
   if (!all.some((item) => item.newId === targetItem.newId)) all.push(targetItem);
   const key = window.LibraryAggregation
     ? window.LibraryAggregation.courseKey(targetItem.course || targetItem)
@@ -2188,11 +2338,20 @@ function updatePlayerControls() {
   const shell = $('#videoShell');
   if (!video || !playBtn || !center || !shell) return;
   const playing = !video.paused && !video.ended;
-  playBtn.textContent = playing ? '⏸' : '▶';
+  playBtn.innerHTML = playing ? ICONS.pause : ICONS.play;
+  playBtn.setAttribute('aria-label', playing ? '暂停' : '播放');
   center.classList.toggle('hidden', playing || state.player.loading);
   shell.classList.toggle('is-playing', playing);
+  shell.dataset.playbackState = playing ? 'playing' : 'paused';
+  shell.dataset.playbackRate = String(video.playbackRate || 1);
   const muteBtn = $('#muteBtn');
-  if (muteBtn) muteBtn.textContent = video.muted || video.volume === 0 ? '🔇' : '🔊';
+  if (muteBtn) {
+    const muted = video.muted || video.volume === 0;
+    muteBtn.innerHTML = muted ? ICONS.muted : ICONS.volume;
+    muteBtn.title = muted ? '取消静音' : '静音';
+    muteBtn.setAttribute('aria-label', muteBtn.title);
+  }
+  renderTrackControls();
   const setDisabled = (selector, disabled) => {
     const node = $(selector);
     if (node) node.disabled = disabled;
@@ -2225,35 +2384,133 @@ function updateVideoTimeUI() {
   if (timeLabel) timeLabel.textContent = `${humanDuration(overall)} / ${humanDuration(total)}`;
   const composerTime = $('#noteComposerTime');
   if (composerTime) composerTime.textContent = humanDuration(overall);
+  const primary = currentPrimaryTrack();
+  const secondary = currentSecondaryTrack();
+  $('#primaryTrackLabel').textContent = PlayerView.partLabel(primary, state.player.partIndex);
+  $('#secondaryTrackLabel').textContent = PlayerView.partLabel(secondary, state.player.secondaryPartIndex);
   const partLabel = $('#partLabel');
   if (partLabel) {
     partLabel.classList.toggle('hidden', state.player.parts.length <= 1);
-    partLabel.textContent = state.player.parts.length > 1 ? `分段 ${state.player.partIndex + 1}/${state.player.parts.length}` : '';
+    partLabel.textContent = state.player.parts.length > 1 ? `分段 ${state.player.partIndex + 1}/${state.player.parts.length} · ${PlayerView.partLabel(primary, state.player.partIndex)}` : '';
   }
   updatePlayerControls();
+  enforceAbLoop();
+  updateTranscriptFollow();
 }
 
 function resetPlayerForNewItem() {
+  stopSecondaryVideo();
   state.player.error = null;
   state.player.refreshAttempts = 0;
   state.player.pendingSeek = null;
+  state.player.abStart = null;
+  state.player.abEnd = null;
+  state.player.transcriptQuery = '';
+  hideSeekPreview();
+  updateAbButton();
   $('#videoError').classList.add('hidden');
   $('#videoShell').classList.remove('is-playing');
+}
+
+function syncSecondaryToOverall(overall, autoplay = null, force = false) {
+  const secondary = $('#secondaryVideoPlayer');
+  const track = currentSecondaryTrack();
+  if (!secondary || !track) return;
+  const primary = $('#videoPlayer');
+  const shouldPlay = autoplay === null ? Boolean(primary && !primary.paused) : Boolean(autoplay);
+  const mapped = mapOverallToPart(overall, track.parts, track.duration || playerTotalDuration());
+  const part = track.parts[mapped.partIndex];
+  if (!part) return;
+  const partKey = `${track.id}:${mapped.partIndex}:${part.url}`;
+  state.player.secondaryParts = track.parts;
+  state.player.secondaryPartIndex = mapped.partIndex;
+  state.player.secondaryPendingSeek = mapped.time;
+  state.player.secondaryShouldAutoplay = shouldPlay;
+  secondary.muted = true;
+  secondary.playbackRate = Number(primary?.playbackRate) || 1;
+  secondary.dataset.trackId = track.id;
+  if (force || secondary.dataset.partKey !== partKey) {
+    try { secondary.pause(); } catch { /* ignore */ }
+    secondary.dataset.partKey = partKey;
+    secondary.src = part.url;
+    secondary.load();
+  } else if (Number.isFinite(mapped.time) && Math.abs((Number(secondary.currentTime) || 0) - mapped.time) > 0.12) {
+    try { secondary.currentTime = mapped.time; } catch { /* ignore */ }
+  }
+  if (!shouldPlay) {
+    try { secondary.pause(); } catch { /* ignore */ }
+  } else if (secondary.readyState >= 3) {
+    secondary.play().catch(() => {});
+  }
+}
+
+function syncSecondaryDrift() {
+  const primary = $('#videoPlayer');
+  const secondary = $('#secondaryVideoPlayer');
+  if (!primary || !secondary || !['compare', 'focus'].includes(state.player.viewMode) || primary.paused || secondary.paused || secondary.seeking) return;
+  const secondaryOverall = PlayerView.overallPosition(state.player.secondaryParts, state.player.secondaryPartIndex, secondary.currentTime);
+  if (Math.abs(secondaryOverall - playerOverallPosition()) > 0.5) syncSecondaryToOverall(playerOverallPosition(), true);
 }
 
 async function loadVideoPart(index, seekTime = 0, autoplay = true) {
   const part = state.player.parts[index];
   if (!part) return;
   const video = $('#videoPlayer');
+  const overall = partOffset(index) + Math.max(0, Number(seekTime) || 0);
   state.player.partIndex = index;
-  state.player.pendingSeek = seekTime > 0.15 ? seekTime : null;
+  state.player.pendingSeek = seekTime > 0.05 ? seekTime : null;
   state.player.shouldAutoplay = autoplay;
   state.player.loading = true;
   $('#videoError').classList.add('hidden');
   setVideoLoading(true, seekTime > 0.15 ? '正在定位到上次观看位置…' : '正在缓冲课堂视频…');
   video.src = part.url;
   video.load();
+  syncSecondaryToOverall(overall, autoplay);
   updateVideoTimeUI();
+}
+
+async function selectPrimaryTrack(trackId) {
+  const track = (state.player.tracks || []).find((item) => item.id === String(trackId));
+  if (!track || track.id === state.player.primaryTrackId) return;
+  savePlayerProgress(true);
+  const video = $('#videoPlayer');
+  const overall = playerOverallPosition();
+  const shouldPlay = Boolean(video && !video.paused);
+  const layout = PlayerView.trackLayout(state.player.tracks, track.id, state.player.secondaryTrackId, state.player.viewMode);
+  state.player.primaryTrackId = layout.primaryTrackId;
+  state.player.secondaryTrackId = layout.secondaryTrackId;
+  state.player.parts = layout.primary.parts;
+  state.player.totalDuration = Math.max(Number(state.player.source?.duration) || 0, Number(state.player.totalDuration) || 0, layout.primary.duration || 0);
+  state.player.assetKey = layout.primary.assetKey || state.player.source?.assetKey || null;
+  hideSeekPreview();
+  const mapped = mapOverallToPart(overall);
+  renderTrackControls();
+  await loadVideoPart(mapped.partIndex, mapped.time, shouldPlay);
+}
+
+async function swapPlayerTracks() {
+  if (!['compare', 'focus'].includes(state.player.viewMode) || !currentSecondaryTrack()) return;
+  await selectPrimaryTrack(state.player.secondaryTrackId);
+}
+
+function setPlayerViewMode(mode) {
+  const normalized = ['compare', 'focus'].includes(mode) ? mode : 'single';
+  if (normalized === state.player.viewMode) return;
+  if (['compare', 'focus'].includes(normalized) && (state.player.tracks || []).length < 2) {
+    showToast('当前课程只有一个可用视角。', 'info');
+    return;
+  }
+  const video = $('#videoPlayer');
+  const overall = playerOverallPosition();
+  const shouldPlay = Boolean(video && !video.paused);
+  const layout = PlayerView.trackLayout(state.player.tracks, state.player.primaryTrackId, state.player.secondaryTrackId, normalized);
+  state.player.viewMode = layout.viewMode;
+  state.player.primaryTrackId = layout.primaryTrackId;
+  state.player.secondaryTrackId = layout.secondaryTrackId;
+  if (layout.viewMode === 'single') stopSecondaryVideo();
+  renderTrackControls();
+  if (layout.secondary) syncSecondaryToOverall(overall, shouldPlay, true);
+  hideSeekPreview();
 }
 
 const noteSaveTimers = new Map();
@@ -2364,11 +2621,7 @@ async function captureCurrentFrame() {
   if (!state.player.activeId || button?.disabled) return;
   if (button) button.disabled = true;
   try {
-    const shot = await api.captureScreenshot({
-      newId: state.player.activeId,
-      assetKey: state.player.assetKey || null,
-      positionMs: Math.round(playerOverallPosition() * 1000),
-    });
+    const shot = await api.captureScreenshot(playbackRequestForActive(Math.round(playerOverallPosition() * 1000)));
     if (shot) {
       state.player.screenshots = [...(state.player.screenshots || []), shot]
         .sort((a, b) => (a.positionMs - b.positionMs) || String(a.createdAt).localeCompare(String(b.createdAt)));
@@ -2409,18 +2662,28 @@ function closeScreenshot() {
 
 async function startPlayback(item, source, { autoplay = true } = {}) {
   const video = $('#videoPlayer');
-  if (!video || !source || !Array.isArray(source.parts) || !source.parts.length) {
+  const normalized = PlayerView.normalizeSource(source);
+  if (!video || !normalized.tracks.length) {
     throw new Error('这条录播没有可播放的视频分段。');
   }
+  const previousMode = state.player.viewMode;
+  const previousPrimary = state.player.primaryTrackId;
   try { video.pause(); } catch { /* ignore */ }
   resetPlayerForNewItem();
+  const layout = PlayerView.trackLayout(normalized.tracks, previousPrimary, state.player.secondaryTrackId, previousMode);
   state.player.activeId = String(item.newId);
   state.player.item = item;
-  state.player.parts = source.parts;
+  state.player.source = source;
+  state.player.tracks = normalized.tracks;
+  state.player.primaryTrackId = layout.primaryTrackId;
+  state.player.secondaryTrackId = layout.secondaryTrackId;
+  state.player.viewMode = layout.viewMode;
+  state.player.viewSessionId = normalized.viewSessionId;
+  state.player.parts = layout.primary.parts;
   state.player.partIndex = 0;
-  state.player.totalDuration = Number(source.duration) || source.parts.reduce((sum, part) => sum + (Number(part.duration) || 0), 0);
-  state.player.streamId = source.streamId || null;
-  state.player.assetKey = source.mode === 'local' ? null : (source.assetKey || item.assetKey || null);
+  state.player.totalDuration = normalized.duration || layout.primary.duration || PlayerView.partsDuration(layout.primary.parts);
+  state.player.streamId = source.streamId || layout.primary.streamId || null;
+  state.player.assetKey = source.mode === 'local' ? null : (layout.primary.assetKey || source.assetKey || item.assetKey || null);
   state.player.cacheTaskId = source.cacheTaskId || null;
   state.player.caching = Boolean(source.caching);
   state.player.local = source.mode === 'local';
@@ -2440,9 +2703,11 @@ async function startPlayback(item, source, { autoplay = true } = {}) {
   }
   const rate = Math.max(0.25, Math.min(4, Number(item.playbackRate) || 1));
   const rateSelect = $('#playbackRateSelect');
-  if (rateSelect) rateSelect.value = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].includes(rate) ? String(rate) : '1';
+  if (rateSelect) rateSelect.value = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3].includes(rate) ? String(rate) : '1';
+  video.preservesPitch = true;
   video.playbackRate = rate;
   renderTheaterMeta();
+  renderTrackControls();
   loadSummaryForActive();
   loadNotesForActive();
   await loadVideoPart(targetPart, seekTime, autoplay);
@@ -2463,6 +2728,10 @@ async function playMedia(newId, { autoplay = true } = {}) {
 }
 
 async function playProgressive(course, mode = 'auto') {
+  if (!course) {
+    showToast('课程信息尚未加载，请刷新后重试。', 'info');
+    return;
+  }
   const item = playerItemForCourse(course);
   try {
     setVideoLoading(true, '正在建立直接播放会话…');
@@ -2480,6 +2749,8 @@ async function playProgressive(course, mode = 'auto') {
       caching: Boolean(result.caching),
       duration: result.stream.duration || item.duration || 0,
       parts: result.stream.parts,
+      tracks: result.stream.tracks,
+      viewSessionId: result.stream.viewSessionId || result.viewSessionId || result.stream.streamId,
     };
     item.duration = item.duration || source.duration;
     await startPlayback(item, source, { autoplay: true });
@@ -2519,6 +2790,8 @@ async function playDownloadTask(id) {
       caching: false,
       duration: result.stream.duration || fallbackItem.duration || 0,
       parts: result.stream.parts,
+      tracks: result.stream.tracks,
+      viewSessionId: result.stream.viewSessionId || result.viewSessionId || result.stream.streamId,
     };
     fallbackItem.duration = fallbackItem.duration || source.duration;
     await startPlayback(fallbackItem, source, { autoplay: true });
@@ -2536,6 +2809,8 @@ function pauseVideoForNavigation() {
   if (video && !video.paused) {
     try { video.pause(); } catch { /* ignore */ }
   }
+  try { $('#secondaryVideoPlayer')?.pause(); } catch { /* ignore */ }
+  state.player.secondaryShouldAutoplay = false;
   savePlayerProgress(true);
 }
 
@@ -2587,6 +2862,9 @@ function renderTheaterMeta() {
     resumeInfo.innerHTML = '';
   }
   const tags = state.media.tags[id] || item.tags || [];
+  $('#playerTagCount').textContent = String(tags.length);
+  $('#playerTagsMenu').setAttribute('aria-label', `管理本课标签，已有 ${tags.length} 个`);
+  $$('#playerTagsMenu [data-tag-suggestion]').forEach((button) => { button.disabled = tags.includes(button.dataset.tagSuggestion); });
   $('#theaterTags').innerHTML = tags.length ? tagChipsHtml(tags, { removable: true }) : '<span class="agg-progress-text">还没有标签，添加一个方便以后检索。</span>';
   const cacheParts = [];
   const media = currentMediaItem(id) || item;
@@ -2612,8 +2890,8 @@ function renderTheaterMeta() {
   }
   $('#playerCacheRow').innerHTML = cacheParts.join('');
   $('#playlistMeta').textContent = state.player.playlist.length
-    ? `${shortTitle(item.courseName || item.title)} · ${state.player.playlist.length} 节本地可播`
-    : '同课程没有其他本地视频';
+    ? `${shortTitle(item.courseName || item.title)} · ${state.player.playlist.length} 节可播放`
+    : '同课程没有其他可播放视频';
   $('#playlistItems').innerHTML = state.player.playlist.map((entry, index) => {
     const active = entry.newId === id;
     const pct = mediaProgressPercent(entry);
@@ -2662,6 +2940,7 @@ async function seekToOverall(seconds, autoplay = null) {
     await loadVideoPart(mapped.partIndex, mapped.time, shouldPlay);
   } else {
     try { video.currentTime = mapped.time; } catch { /* ignore */ }
+    syncSecondaryToOverall(target, shouldPlay);
     if (shouldPlay && video.paused) video.play().catch(() => {});
     updateVideoTimeUI();
   }
@@ -2670,22 +2949,50 @@ async function seekToOverall(seconds, autoplay = null) {
 function togglePlayback() {
   const video = $('#videoPlayer');
   if (!video || !video.src) return;
-  if (video.paused || video.ended) video.play().catch(() => {});
-  else video.pause();
+  if (video.paused || video.ended) {
+    state.player.secondaryShouldAutoplay = true;
+    video.play().catch(() => {});
+  } else {
+    video.pause();
+    try { $('#secondaryVideoPlayer')?.pause(); } catch { /* ignore */ }
+  }
+}
+
+function adjustPlaybackRate(direction) {
+  const video = $('#videoPlayer');
+  const rates = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3];
+  const current = rates.reduce((best, value, index) => Math.abs(value - video.playbackRate) < Math.abs(rates[best] - video.playbackRate) ? index : best, 0);
+  const next = Math.max(0, Math.min(rates.length - 1, current + direction));
+  video.playbackRate = rates[next];
+  savePlayerProgress(true);
 }
 
 async function retryPlayerVideo() {
   const video = $('#videoPlayer');
   if (!state.player.parts.length) return;
+  const overall = playerOverallPosition();
   const localTime = Number(video?.currentTime) || 0;
-  if (state.player.stream && state.player.streamId && state.player.refreshAttempts < 1) {
+  if (state.player.stream && (state.player.viewSessionId || state.player.streamId) && state.player.refreshAttempts < 1) {
     state.player.refreshAttempts += 1;
     try {
-      const manifest = await api.refreshProgressive(state.player.streamId);
-      state.player.parts = manifest.parts;
-      state.player.totalDuration = manifest.duration || state.player.totalDuration;
+      const manifest = await api.refreshProgressive(state.player.viewSessionId || state.player.streamId);
+      const source = { ...state.player.source, ...manifest, mode: 'stream' };
+      const normalized = PlayerView.normalizeSource(source);
+      if (!normalized.tracks.length) throw new Error('刷新后的播放会话没有可用分段。');
+      const layout = PlayerView.trackLayout(normalized.tracks, state.player.primaryTrackId, state.player.secondaryTrackId, state.player.viewMode);
+      state.player.source = source;
+      state.player.tracks = normalized.tracks;
+      state.player.primaryTrackId = layout.primaryTrackId;
+      state.player.secondaryTrackId = layout.secondaryTrackId;
+      state.player.viewMode = layout.viewMode;
+      state.player.viewSessionId = normalized.viewSessionId;
+      state.player.parts = layout.primary.parts;
+      state.player.totalDuration = normalized.duration || state.player.totalDuration;
+      state.player.assetKey = layout.primary.assetKey || source.assetKey || state.player.assetKey;
+      const mapped = mapOverallToPart(overall);
       setVideoLoading(true, '正在刷新播放链接…');
-      await loadVideoPart(state.player.partIndex, localTime, true);
+      renderTrackControls();
+      await loadVideoPart(mapped.partIndex, mapped.time, true);
       return;
     } catch {
       // 落到统一错误提示
@@ -2706,6 +3013,10 @@ function parseSummaryTimestamp(value) {
 
 function resetActiveSummary(newId = null) {
   state.player.summary = { newId, loading: false, progress: 0, status: '', message: '', error: '', result: null };
+  state.player.reviewStatus = {};
+  state.player.qa = { loading: false, answer: null, error: '' };
+  mindmapSource = null;
+  lastTranscriptActive = null;
 }
 
 async function loadSummaryForActive() {
@@ -2717,6 +3028,7 @@ async function loadSummaryForActive() {
     const cached = await api.getSummary(newId);
     if (!cached || state.player.activeId !== newId) return;
     state.player.summary = { newId, loading: false, progress: 1, status: 'done', message: '', error: '', result: cached };
+    loadReviewStatuses();
   } catch {
     // 摘要缓存读取失败不阻断播放
   }
@@ -2734,7 +3046,10 @@ async function startSummaryGeneration(force = false) {
     const summary = state.player.summary;
     state.player.summary = { newId, loading: true, progress: summary.progress || 0, status: 'running', message: '正在启动摘要任务…', error: '', result: force ? null : summary.result };
     renderSummary();
-    await api.generateSummary(newId, force, state.player.assetKey || null);
+    await api.generateSummary(newId, force, state.player.assetKey || null, {
+      trackId: state.player.primaryTrackId || null,
+      viewSessionId: state.player.viewSessionId || null,
+    });
   } catch (error) {
     state.player.summary = { ...state.player.summary, loading: false, status: 'error', error: cleanError(error), message: cleanError(error) };
     renderSummary();
@@ -2755,6 +3070,7 @@ function handleSummaryUpdate(payload) {
       error: '',
       result: payload.result || previous.result,
     };
+    loadReviewStatuses();
   } else if (payload.status === 'error') {
     state.player.summary = {
       ...previous,
@@ -2822,14 +3138,12 @@ function renderSummary() {
   const resultHost = $('#summaryResult');
   const button = $('#generateSummaryBtn');
   if (!status || !resultHost || !button) return;
-  const hasLocal = Boolean(currentMediaItem(state.player.activeId));
-  button.disabled = Boolean(summary.loading) || !hasLocal;
+  const canStudy = Boolean(state.player.activeId && state.player.parts.length) || Boolean(currentMediaItem(state.player.activeId));
+  button.disabled = Boolean(summary.loading) || !canStudy;
   button.textContent = summary.loading ? '生成中…' : summary.result ? '重新生成' : '生成摘要';
-  if (!hasLocal) {
+  if (!canStudy) {
     status.classList.remove('hidden', 'error');
-    status.innerHTML = state.player.caching || state.player.cacheTaskId
-      ? '正在在线播放并后台缓存；缓存完成后即可生成 AI 摘要。'
-      : '当前是在线直接播放，尚未保存到本地；点击上方“缓存本节”完成缓存后即可生成 AI 摘要。';
+    status.innerHTML = '打开在线课程或本地视频后，即可生成当前视角的 AI 复习文档。';
     resultHost.innerHTML = '';
     return;
   }
@@ -2848,6 +3162,477 @@ function renderSummary() {
     status.innerHTML = '';
   }
   resultHost.innerHTML = summary.result ? summaryResultMarkup(summary.result) : '';
+  renderChapterMarkers();
+  renderTranscript();
+  renderMindmap();
+  renderSelfTest();
+}
+
+function setStudyTab(tab) {
+  if (!['notes', 'transcript', 'mindmap', 'review'].includes(tab)) return;
+  state.player.studyTab = tab;
+  $$('#studyTabs [data-study-tab]').forEach((button) => button.classList.toggle('active', button.dataset.studyTab === tab));
+  $$('[data-study-panel]').forEach((panel) => panel.classList.toggle('hidden', panel.dataset.studyPanel !== tab));
+  if (tab === 'transcript') renderTranscript();
+  else if (tab === 'mindmap') requestAnimationFrame(renderMindmap);
+  else if (tab === 'review') renderSelfTest();
+}
+
+function renderChapterMarkers() {
+  const host = $('#chapterMarkers');
+  if (!host) return;
+  const total = playerTotalDuration();
+  const sections = state.player.summary.result?.sections || [];
+  host.innerHTML = total > 0 ? sections.map((section, index) => {
+    const startMs = Number(section.startMs ?? (parseSummaryTimestamp(section.start) || 0) * 1000);
+    const seconds = startMs / 1000;
+    const left = Math.max(0, Math.min(100, seconds / total * 100));
+    return `<button class="chapter-marker" type="button" style="left:${left}%" data-chapter-seek="${seconds}" title="${escapeHtml(section.title || `章节 ${index + 1}`)} · ${escapeHtml(section.start || humanDuration(seconds))}" aria-label="跳到 ${escapeHtml(section.title || '章节')}"></button>`;
+  }).join('') : '';
+}
+
+function renderTranscript() {
+  const result = state.player.summary.result;
+  const segments = result?.transcript?.segments || [];
+  const host = $('#transcriptList');
+  if (!host) return;
+  const query = state.player.transcriptQuery.trim().toLowerCase();
+  const filtered = query ? segments.filter((item) => item.text.toLowerCase().includes(query)) : segments;
+  const limited = filtered.slice(0, 500);
+  $('#transcriptStatus').textContent = !segments.length
+    ? '生成包含转写的复习文档后，这里会显示可搜索原文。'
+    : `${filtered.length} / ${segments.length} 句 · ${result.transcript.timePrecision === 'chunk' ? '块级时间（定位到分块起点）' : '句级时间'}${filtered.length > limited.length ? ' · 仅显示前 500 条，请缩小搜索范围' : ''}`;
+  host.innerHTML = limited.length ? limited.map((item) => `<article class="transcript-item" data-transcript-id="${escapeHtml(item.id)}">
+    <button class="transcript-time" type="button" data-transcript-seek="${Number(item.startMs) / 1000}">${escapeHtml(item.start || humanDuration((Number(item.startMs) || 0) / 1000))}</button>
+    <button class="transcript-text" type="button" data-transcript-seek="${Number(item.startMs) / 1000}">${escapeHtml(item.text)}</button>
+    <span class="transcript-evidence">${escapeHtml(item.id)}</span>
+  </article>`).join('') : '<div class="notes-empty">没有匹配的原句，换个关键词试试。</div>';
+}
+
+let lastTranscriptActive = null;
+function updateTranscriptFollow() {
+  if (state.player.studyTab !== 'transcript') return;
+  const segments = state.player.summary.result?.transcript?.segments || [];
+  if (!segments.length) return;
+  const position = playerOverallPosition() * 1000;
+  let active = segments[0];
+  for (const segment of segments) {
+    if (segment.startMs <= position) active = segment;
+    else break;
+  }
+  if (!active || active.id === lastTranscriptActive) return;
+  lastTranscriptActive = active.id;
+  $$('#transcriptList [data-transcript-id]').forEach((node) => node.classList.toggle('active', node.dataset.transcriptId === active.id));
+  if (state.player.transcriptFollow) {
+    const node = $(`#transcriptList [data-transcript-id="${CSS.escape(active.id)}"]`);
+    node?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  }
+}
+
+function openTranscriptEvidence(id) {
+  const evidence = state.player.summary.result?.evidence?.find((item) => item.id === id);
+  const segment = state.player.summary.result?.transcript?.segments?.find((item) => item.id === id);
+  if (!segment && !evidence) return;
+  state.player.transcriptQuery = '';
+  $('#transcriptSearch').value = '';
+  setStudyTab('transcript');
+  const seconds = Number(segment?.startMs ?? evidence?.startMs ?? (evidence?.time || 0) * 1000) / 1000;
+  seekToOverall(seconds, true);
+  lastTranscriptActive = id;
+  renderTranscript();
+  requestAnimationFrame(() => {
+    const node = $(`#transcriptList [data-transcript-id="${CSS.escape(id)}"]`);
+    node?.classList.add('active');
+    node?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  });
+}
+
+let abSeeking = false;
+function updateAbButton() {
+  const button = $('#abLoopBtn');
+  if (!button) return;
+  const { abStart, abEnd } = state.player;
+  button.classList.toggle('active', abStart != null);
+  button.textContent = abStart == null ? 'AB 循环' : abEnd == null ? `A ${humanDuration(abStart)}` : `${humanDuration(abStart)}–${humanDuration(abEnd)}`;
+  button.title = abStart == null ? '设置 A 点' : abEnd == null ? '设置 B 点，再次点击取消' : '取消 AB 循环';
+}
+
+function toggleAbLoop() {
+  const position = playerOverallPosition();
+  if (state.player.abStart == null) {
+    state.player.abStart = position;
+    state.player.abEnd = null;
+    showToast(`已设置 A 点 ${humanDuration(position)}，再次点击设置 B 点。`, 'info');
+  } else if (state.player.abEnd == null) {
+    if (position <= state.player.abStart + 0.25) {
+      showToast('B 点需要晚于 A 点。', 'info');
+      return;
+    }
+    state.player.abEnd = position;
+    showToast(`开始循环 ${humanDuration(state.player.abStart)}–${humanDuration(position)}。`, 'success');
+  } else {
+    state.player.abStart = null;
+    state.player.abEnd = null;
+    showToast('已取消 AB 循环。', 'info');
+  }
+  updateAbButton();
+}
+
+function enforceAbLoop() {
+  const { abStart, abEnd } = state.player;
+  if (abSeeking || abStart == null || abEnd == null) return;
+  const position = playerOverallPosition();
+  if (position >= abEnd - 0.04 || position < abStart - 0.5) {
+    abSeeking = true;
+    seekToOverall(abStart, true).finally(() => setTimeout(() => { abSeeking = false; }, 180));
+  }
+}
+
+const previewCache = new Map();
+let previewTimer = null;
+let previewSequence = 0;
+let previewPrefetchTimer = null;
+let previewPrefetchIdle = false;
+let previewPrefetchSequence = 0;
+
+function rememberPreview(cacheKey, source) {
+  previewCache.delete(cacheKey);
+  previewCache.set(cacheKey, source);
+  while (previewCache.size > 64) previewCache.delete(previewCache.keys().next().value);
+}
+
+function cancelPreviewPrefetch() {
+  if (previewPrefetchTimer !== null && previewPrefetchIdle && window.cancelIdleCallback) {
+    window.cancelIdleCallback(previewPrefetchTimer);
+  } else if (previewPrefetchTimer !== null) {
+    clearTimeout(previewPrefetchTimer);
+  }
+  previewPrefetchTimer = null;
+  previewPrefetchSequence += 1;
+}
+
+function prefetchAdjacentPreviews(bucket) {
+  cancelPreviewPrefetch();
+  const total = playerTotalDuration();
+  const positions = [bucket - 5, bucket + 5].filter((seconds) => seconds >= 0 && seconds < total);
+  const sequence = previewPrefetchSequence;
+  const run = async () => {
+    for (const seconds of positions) {
+      if (sequence !== previewPrefetchSequence) return;
+      const request = { ...playbackRequestForActive(seconds * 1000), background: true };
+      const cacheKey = PlayerView.previewCacheKey(request);
+      if (previewCache.has(cacheKey)) continue;
+      try {
+        const base64 = await api.getPlaybackPreview(request);
+        if (base64) rememberPreview(cacheKey, `data:image/jpeg;base64,${base64}`);
+      } catch {
+        // Idle prefetch is best-effort; hover requests retain priority.
+      }
+    }
+  };
+  if (window.requestIdleCallback) {
+    previewPrefetchIdle = true;
+    previewPrefetchTimer = window.requestIdleCallback(run, { timeout: 700 });
+  } else {
+    previewPrefetchIdle = false;
+    previewPrefetchTimer = setTimeout(run, 180);
+  }
+}
+
+function handleSeekPreview(event) {
+  const wrap = $('#seekWrap');
+  const total = playerTotalDuration();
+  if (!wrap || !total || !state.player.activeId) return;
+  const rect = wrap.getBoundingClientRect();
+  if (!rect.width) return;
+  const ratio = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
+  const seconds = ratio * total;
+  const bucket = Math.min(Math.max(0, total - 0.15), Math.floor(seconds / 5) * 5);
+  const request = playbackRequestForActive(bucket * 1000);
+  const cacheKey = PlayerView.previewCacheKey(request);
+  const sequence = ++previewSequence;
+  const preview = $('#seekPreview');
+  preview.classList.remove('hidden');
+  preview.style.left = `${Math.max(88, Math.min(rect.width - 88, event.clientX - rect.left))}px`;
+  preview.dataset.trackId = request.trackId || '';
+  preview.dataset.positionMs = String(request.positionMs);
+  const previewTrack = currentPrimaryTrack();
+  const previewPart = mapOverallToPart(seconds, previewTrack?.parts || state.player.parts).partIndex;
+  $('#seekPreviewTime').textContent = `${humanDuration(seconds)} · ${PlayerView.partLabel(previewTrack, previewPart)}`;
+  clearTimeout(previewTimer);
+  previewTimer = setTimeout(async () => {
+    const image = $('#seekPreviewImage');
+    if (sequence !== previewSequence) return;
+    if (previewCache.has(cacheKey)) {
+      image.src = previewCache.get(cacheKey);
+      preview.classList.remove('is-loading');
+      preview.setAttribute('aria-busy', 'false');
+      prefetchAdjacentPreviews(bucket);
+      return;
+    }
+    preview.classList.add('is-loading');
+    preview.setAttribute('aria-busy', 'true');
+    image.removeAttribute('src');
+    try {
+      const base64 = await api.getPlaybackPreview(request);
+      preview.classList.remove('is-loading');
+      preview.setAttribute('aria-busy', 'false');
+      if (!base64) {
+        if (sequence === previewSequence) image.removeAttribute('src');
+        return;
+      }
+      const source = `data:image/jpeg;base64,${base64}`;
+      rememberPreview(cacheKey, source);
+      if (sequence === previewSequence) {
+        image.src = source;
+        prefetchAdjacentPreviews(bucket);
+      }
+    } catch {
+      preview.classList.remove('is-loading');
+      preview.setAttribute('aria-busy', 'false');
+      if (sequence === previewSequence) image.removeAttribute('src');
+    }
+  }, 220);
+}
+
+function hideSeekPreview() {
+  clearTimeout(previewTimer);
+  previewSequence += 1;
+  cancelPreviewPrefetch();
+  const preview = $('#seekPreview');
+  preview?.classList.add('hidden');
+  preview?.classList.remove('is-loading');
+  preview?.setAttribute('aria-busy', 'false');
+}
+
+let mindmapInstance = null;
+let mindmapSource = null;
+
+function mindmapNodeData(node) {
+  const fullText = String(node.title || '');
+  const label = fullText.length > 48 ? `${fullText.slice(0, 48)}…` : fullText;
+  return {
+    content: escapeHtml(label),
+    payload: { startMs: node.startMs, evidence: node.evidence || [], fullText },
+    children: (node.children || []).map(mindmapNodeData),
+  };
+}
+
+function renderMindmap() {
+  const status = $('#mindmapStatus');
+  const source = state.player.summary.result?.mindmap;
+  const svg = $('#mindmapCanvas');
+  if (!source || !window.markmap?.Markmap) {
+    if (status) status.textContent = '生成包含章节的复习文档后显示思维导图。';
+    return;
+  }
+  if (svg.getBoundingClientRect().width <= 0) return;
+  status.textContent = '点击章节节点可回跳视频；点击圆点折叠或展开。';
+  if (mindmapSource === source && mindmapInstance) {
+    Promise.resolve(mindmapInstance.fit()).catch(() => { status.textContent = '思维导图适配失败，可重新打开面板。'; });
+    return;
+  }
+  mindmapSource = source;
+  if (!document.querySelector('style[data-markmap-style]')) {
+    const style = document.createElement('style');
+    style.dataset.markmapStyle = '1';
+    style.textContent = window.markmap.globalCSS || '';
+    document.head.appendChild(style);
+  }
+  if (!mindmapInstance) mindmapInstance = window.markmap.Markmap.create(svg, { fitRatio: 0.94 });
+  const root = { content: escapeHtml(source.title || '课程复习'), payload: {}, children: (source.children || []).map(mindmapNodeData) };
+  Promise.resolve(mindmapInstance.setData(root)).then(() => {
+    if (mindmapSource !== source || svg.getBoundingClientRect().width <= 0) return;
+    return mindmapInstance.fit();
+  }).then(() => {
+    if (mindmapSource !== source) return;
+    $$('.markmap-node', svg).forEach((node) => {
+      node.addEventListener('click', (event) => {
+        const data = node.__data__;
+        const fullText = data?.payload?.fullText;
+        if (fullText) {
+          node.setAttribute('aria-label', fullText);
+          const tooltip = document.createElementNS('http://www.w3.org/2000/svg', 'title');
+          tooltip.textContent = fullText;
+          node.appendChild(tooltip);
+        }
+        if (event.target.tagName.toLowerCase() === 'circle') return;
+        const startMs = data?.payload?.startMs;
+        if (startMs != null) seekToOverall(Number(startMs) / 1000, true);
+      });
+    });
+  }).catch(() => { status.textContent = '思维导图渲染失败，可导出 Markmap Markdown 查看。'; });
+}
+
+function blobDataUrl(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(reader.error || new Error('图片编码失败。'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+function serializedMindmap() {
+  const original = $('#mindmapCanvas');
+  const clone = original.cloneNode(true);
+  clone.querySelector(':scope > g')?.removeAttribute('transform');
+  const bounds = original.getBBox();
+  const padding = 40;
+  const x = Math.floor(bounds.x - padding);
+  const y = Math.floor(bounds.y - padding);
+  const width = Math.max(320, Math.ceil(bounds.width + padding * 2));
+  const height = Math.max(240, Math.ceil(bounds.height + padding * 2));
+  clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+  clone.setAttribute('width', String(width));
+  clone.setAttribute('height', String(height));
+  clone.setAttribute('viewBox', `${x} ${y} ${width} ${height}`);
+  const style = document.createElementNS('http://www.w3.org/2000/svg', 'style');
+  style.textContent = `${window.markmap.globalCSS || ''} svg{background:#fff}`;
+  clone.insertBefore(style, clone.firstChild);
+  return { source: new XMLSerializer().serializeToString(clone), width, height };
+}
+
+async function exportMindmapImage(format) {
+  const { source, width, height } = serializedMindmap();
+  if (format === 'svg') return blobDataUrl(new Blob([source], { type: 'image/svg+xml;charset=utf-8' }));
+  const url = URL.createObjectURL(new Blob([source], { type: 'image/svg+xml;charset=utf-8' }));
+  try {
+    const image = new Image();
+    image.src = url;
+    await image.decode();
+    const scale = Math.max(1, Math.min(3, 4096 / Math.max(width, height)));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.ceil(width * scale);
+    canvas.height = Math.ceil(height * scale);
+    const context = canvas.getContext('2d');
+    context.fillStyle = '#fff';
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(image, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL('image/png');
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+async function exportStudy(format) {
+  const newId = state.player.activeId;
+  if (!newId || !state.player.summary.result) {
+    showToast('请先生成复习文档。', 'info');
+    return;
+  }
+  try {
+    let result;
+    if (format === 'png' || format === 'svg') {
+      setStudyTab('mindmap');
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      const dataUrl = await exportMindmapImage(format);
+      result = await api.exportStudyImage(newId, format, dataUrl);
+    } else {
+      result = await api.exportStudy(newId, format);
+    }
+    if (result?.path) showToast(`已导出：${result.path}`, 'success');
+  } catch (error) {
+    showToast(`导出失败：${cleanError(error)}`, 'error');
+  }
+}
+
+function renderSelfTest() {
+  const result = state.player.summary.result;
+  const host = $('#selfTestList');
+  if (!host) return;
+  const questions = result?.questionItems?.length
+    ? result.questionItems
+    : (result?.questions || []).map((question) => ({ question, answer: '', evidence: [] }));
+  host.innerHTML = questions.length ? questions.map((item, index) => {
+    const status = state.player.reviewStatus[index] || '';
+    return `<article class="self-test-item ${status}">
+      <div class="self-test-head"><span>问题 ${index + 1}</span>${status ? `<span class="cache-pill ${status === 'mastered' ? 'good' : ''}">${status === 'mastered' ? '已掌握' : '再复习'}</span>` : ''}</div>
+      <h4>${escapeHtml(item.question)}</h4>
+      <div class="self-test-answer hidden" id="selfTestAnswer${index}">${escapeHtml(item.answer || '请回到依据片段作答。')}</div>
+      <div class="self-test-actions">
+        <button class="tiny-btn" data-question-toggle="${index}" type="button">查看答案</button>
+        ${item.evidence?.length ? `<button class="tiny-btn" data-question-evidence="${escapeHtml(item.evidence[0])}" type="button">查看依据 ${escapeHtml(item.evidence[0])}</button>` : ''}
+        <button class="tiny-btn" data-review-index="${index}" data-review-status="mastered" type="button">已掌握</button>
+        <button class="tiny-btn" data-review-index="${index}" data-review-status="again" type="button">再复习</button>
+      </div>
+    </article>`;
+  }).join('') : '<div class="notes-empty">生成复习文档后，这里会显示带答案和依据的自测题。</div>';
+}
+
+async function loadReviewStatuses() {
+  const newId = state.player.activeId;
+  const count = state.player.summary.result?.questionItems?.length || 0;
+  if (!newId || !count) return;
+  const rows = await Promise.all(Array.from({ length: count }, (_, index) => api.getReviewStatus(newId, index).catch(() => null)));
+  if (state.player.activeId !== newId) return;
+  state.player.reviewStatus = Object.fromEntries(rows.map((row, index) => [index, row?.data?.status]).filter(([, status]) => status));
+  renderSelfTest();
+}
+
+async function setReviewStatus(index, status) {
+  const newId = state.player.activeId;
+  if (!newId) return;
+  try {
+    await api.setReviewStatus(newId, index, status);
+    state.player.reviewStatus[index] = status;
+    renderSelfTest();
+  } catch (error) {
+    showToast(cleanError(error), 'error');
+  }
+}
+
+async function askCourseQuestion() {
+  const newId = state.player.activeId;
+  const question = $('#courseQuestion').value.trim();
+  if (!question) {
+    showToast('先输入想追问的问题。', 'info');
+    return;
+  }
+  state.player.qa = { loading: true, answer: null, error: '' };
+  $('#courseAnswer').innerHTML = '<div class="summary-status">正在检索原句并生成有依据的回答…</div>';
+  try {
+    const result = await api.askStudyQuestion(newId, question);
+    state.player.qa = { loading: false, answer: result, error: '' };
+    $('#courseAnswer').innerHTML = `<p>${escapeHtml(result.answer)}</p><div class="summary-evidence-row">${result.evidence.map((id) => `<button class="summary-evidence-btn" data-question-evidence="${escapeHtml(id)}" type="button">依据 ${escapeHtml(id)}</button>`).join('')}</div>`;
+  } catch (error) {
+    state.player.qa = { loading: false, answer: null, error: cleanError(error) };
+    $('#courseAnswer').innerHTML = `<div class="summary-limitation">${escapeHtml(cleanError(error))}</div>`;
+  }
+}
+
+function renderSenseVoiceModelStatus(status) {
+  const node = $('#sensevoiceModelStatus');
+  const button = $('#sensevoiceDownloadBtn');
+  if (!node || !button || !status) return;
+  const percent = Math.round(Math.max(0, Math.min(1, Number(status.progress) || 0)) * 100);
+  node.textContent = status.ready
+    ? `本地模型已就绪（${humanSize(status.bytes || 0)}），可完全离线转写。`
+    : status.status === 'downloading'
+      ? `${status.message || '正在下载模型'} ${percent}%${status.total ? ` · ${humanSize(status.downloaded || 0)} / ${humanSize(status.total)}` : ''}`
+      : status.error || status.message || (status.partial ? '检测到未完成下载，可从断点继续。' : '本地模型尚未下载（约 158 MiB + VAD）。');
+  button.textContent = status.status === 'downloading' ? '取消下载' : status.ready ? '重新检查' : status.partial ? '继续下载' : '下载本地模型';
+}
+
+async function refreshSenseVoiceModelStatus() {
+  try {
+    renderSenseVoiceModelStatus(await api.getSenseVoiceModelStatus());
+  } catch (error) {
+    const node = $('#sensevoiceModelStatus');
+    if (node) node.textContent = cleanError(error);
+  }
+}
+
+async function toggleSenseVoiceModelDownload() {
+  try {
+    const status = await api.getSenseVoiceModelStatus();
+    if (status.status === 'downloading') await api.cancelSenseVoiceModelDownload();
+    else if (status.ready) await refreshSenseVoiceModelStatus();
+    else await api.downloadSenseVoiceModel();
+    await refreshSenseVoiceModelStatus();
+  } catch (error) {
+    setSummarySettingsStatus(cleanError(error), 'error');
+  }
 }
 
 function openSummarySettings() {
@@ -2857,14 +3642,25 @@ function openSummarySettings() {
   setSummarySettingsStatus('正在读取设置…');
   api.getSummarySettings().then((settings) => {
     if (!state.summarySettings.open) return;
-    $('#summaryBaseUrl').value = settings.baseUrl || '';
-    $('#summaryChatModel').value = settings.chatModel || '';
-    $('#summaryTranscribeModel').value = settings.transcribeModel || '';
-    $('#summaryMaxFrames').value = String(settings.maxFrames || 24);
+    for (const role of ['Text', 'Vision']) {
+      $(`#summary${role}Provider`).value = settings[`${role.toLowerCase()}Provider`] || 'magpie';
+      $(`#summary${role}BaseUrl`).value = settings[`${role.toLowerCase()}BaseUrl`] || '';
+      $(`#summary${role}Model`).value = settings[`${role.toLowerCase()}Model`] || '';
+      $(`#summary${role}ApiKey`).value = '';
+    }
+    $('#summaryVisionEnabled').checked = settings.visionEnabled !== false;
+    $('#summarySceneDetect').checked = settings.sceneDetect !== false;
+    $('#summaryAsrProvider').value = settings.asrProvider || 'sensevoice';
+    $('#summaryAsrBaseUrl').value = settings.asrBaseUrl || '';
+    $('#summaryAsrModel').value = settings.asrModel || '';
+    $('#summaryAsrApiKey').value = '';
+    $('#summaryMaxFrames').value = String(settings.maxFrames || 36);
     $('#summaryFrameInterval').value = String(settings.frameIntervalSec || 0);
-    $('#summaryApiKey').value = '';
     $('#summaryClearApiKey').checked = false;
-    setSummarySettingsStatus(settings.hasApiKey ? '已保存 API Key（留空则不修改）。' : '当前未保存 API Key；本机 Magpie 网关通常不需要 Key。');
+    updateAsrFormState();
+    refreshSenseVoiceModelStatus();
+    const savedKeys = [settings.hasTextApiKey && '文本', settings.hasVisionApiKey && '视觉', settings.hasAsrApiKey && 'ASR'].filter(Boolean);
+    setSummarySettingsStatus(savedKeys.length ? `已加密保存：${savedKeys.join('、')} Key（留空则不修改）。` : '本机 Magpie 通常无需 Key；DeepSeek 等云端服务需要单独配置。');
   }).catch((error) => setSummarySettingsStatus(cleanError(error), 'error'));
 }
 
@@ -2881,17 +3677,90 @@ function setSummarySettingsStatus(text, type = '') {
   node.className = `summary-settings-status ${type}`.trim();
 }
 
-async function loadSummaryModels() {
-  const button = $('#loadModelsBtn');
+function updateAsrFormState() {
+  const provider = $('#summaryAsrProvider').value;
+  const remote = ['deepseek', 'deepseek-aligned', 'magpie', 'openai-compatible'].includes(provider);
+  $('#summaryAsrBaseUrl').disabled = !remote;
+  $('#summaryAsrBaseUrl').required = remote;
+  $('#summaryAsrModel').disabled = !remote;
+  $('#summaryAsrModel').required = remote && provider !== 'deepseek';
+  $('#summaryAsrApiKey').disabled = !remote;
+}
+
+function applyProviderDefault(role) {
+  const select = $(`#summary${role}Provider`);
+  const input = $(`#summary${role}BaseUrl`);
+  const defaults = {
+    magpie: 'http://127.0.0.1:3425/v1',
+    deepseek: 'https://api.deepseek.com',
+    'openai-compatible': role === 'Vision' || role === 'Text' ? 'http://127.0.0.1:11434/v1' : '',
+  };
+  const known = [...Object.values(defaults), 'http://127.0.0.1:11434/v1'];
+  if (!input.value.trim() || known.includes(input.value.trim())) input.value = defaults[select.value] || '';
+}
+
+function collectSummarySettingsPatch() {
+  const clear = $('#summaryClearApiKey').checked;
+  const patch = {
+    visionEnabled: $('#summaryVisionEnabled').checked,
+    sceneDetect: $('#summarySceneDetect').checked,
+    asrProvider: $('#summaryAsrProvider').value,
+    asrBaseUrl: $('#summaryAsrBaseUrl').value.trim(),
+    asrModel: $('#summaryAsrModel').value.trim(),
+    maxFrames: Number($('#summaryMaxFrames').value),
+    frameIntervalSec: Number($('#summaryFrameInterval').value),
+  };
+  for (const role of ['Text', 'Vision']) {
+    const key = role.toLowerCase();
+    patch[`${key}Provider`] = $(`#summary${role}Provider`).value;
+    patch[`${key}BaseUrl`] = $(`#summary${role}BaseUrl`).value.trim();
+    patch[`${key}Model`] = $(`#summary${role}Model`).value.trim();
+    const secret = $(`#summary${role}ApiKey`).value.trim();
+    if (clear) patch[`${key}ApiKey`] = '';
+    else if (secret) patch[`${key}ApiKey`] = secret;
+  }
+  const asrSecret = $('#summaryAsrApiKey').value.trim();
+  if (clear) patch.asrApiKey = '';
+  else if (asrSecret) patch.asrApiKey = asrSecret;
+  return patch;
+}
+
+async function persistSummarySettingsDraft() {
+  const saved = await api.saveSummarySettings(collectSummarySettingsPatch());
+  for (const id of ['#summaryTextApiKey', '#summaryVisionApiKey', '#summaryAsrApiKey']) $(id).value = '';
+  $('#summaryClearApiKey').checked = false;
+  return saved;
+}
+
+async function loadSummaryModels(role) {
+  const button = $(`[data-load-models="${role}"]`);
   button.disabled = true;
-  setSummarySettingsStatus('正在连接 LLM 服务并读取模型列表…');
+  setSummarySettingsStatus(`正在保存配置并读取${role === 'vision' ? '视觉' : '文本'}模型…`);
   try {
-    const models = await api.listSummaryModels();
+    await persistSummarySettingsDraft();
+    const models = await api.listSummaryModels(role);
     state.summarySettings.models = models;
-    $('#summaryModelList').innerHTML = models.map((model) => `<option value="${escapeHtml(model.id)}">${escapeHtml(model.displayName || model.id)}</option>`).join('');
+    const list = role === 'vision' ? $('#summaryVisionModelList') : $('#summaryTextModelList');
+    list.innerHTML = models.map((model) => `<option value="${escapeHtml(model.id)}">${escapeHtml(model.displayName || model.id)}${model.input?.length ? ` · ${model.input.join('/')}` : ''}</option>`).join('');
+    const visionModels = models.filter((model) => !model.input?.length || model.input.includes('image'));
     setSummarySettingsStatus(models.length
-      ? `已加载 ${models.length} 个模型，可在“视觉/摘要模型”输入框中选择或手动填写。`
+      ? `已加载 ${models.length} 个模型。${role === 'vision' ? `其中 ${visionModels.length} 个声明支持图片输入。` : '可自由选择或手动填写。'}`
       : '服务连接成功，但没有返回模型。', 'success');
+  } catch (error) {
+    setSummarySettingsStatus(cleanError(error), 'error');
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function testSummaryProvider(role) {
+  const button = $(`[data-test-provider="${role}"]`);
+  button.disabled = true;
+  setSummarySettingsStatus('正在保存配置并测试连接…');
+  try {
+    await persistSummarySettingsDraft();
+    const result = await api.testSummaryProvider(role);
+    setSummarySettingsStatus(result.message || '连接成功。', 'success');
   } catch (error) {
     setSummarySettingsStatus(cleanError(error), 'error');
   } finally {
@@ -2905,21 +3774,9 @@ async function saveSummarySettingsFromForm(event) {
   state.summarySettings.saving = true;
   setSummarySettingsStatus('正在保存设置…');
   try {
-    const patch = {
-      baseUrl: $('#summaryBaseUrl').value.trim(),
-      chatModel: $('#summaryChatModel').value.trim(),
-      transcribeModel: $('#summaryTranscribeModel').value.trim(),
-      maxFrames: Number($('#summaryMaxFrames').value),
-      frameIntervalSec: Number($('#summaryFrameInterval').value),
-    };
-    const apiKey = $('#summaryApiKey').value;
-    if ($('#summaryClearApiKey').checked) patch.apiKey = '';
-    else if (apiKey.trim()) patch.apiKey = apiKey.trim();
-    const saved = await api.saveSummarySettings(patch);
-    $('#summaryApiKey').value = '';
-    $('#summaryClearApiKey').checked = false;
+    const saved = await persistSummarySettingsDraft();
     setSummarySettingsStatus(saved.hasApiKey ? '设置已保存，API Key 已在系统安全存储中加密保存。' : '设置已保存。', 'success');
-    showToast('AI 摘要设置已保存', 'success');
+    showToast('AI 复习设置已保存', 'success');
     closeSummarySettings();
   } catch (error) {
     setSummarySettingsStatus(cleanError(error), 'error');
@@ -2968,6 +3825,43 @@ function handleVideoLoadedMetadata() {
   updateVideoTimeUI();
 }
 
+function handleSecondaryLoadedMetadata() {
+  const secondary = $('#secondaryVideoPlayer');
+  if (!secondary || !currentSecondaryTrack()) return;
+  secondary.muted = true;
+  secondary.playbackRate = Number($('#videoPlayer')?.playbackRate) || 1;
+  if (state.player.secondaryPendingSeek != null) {
+    const target = Math.max(0, Math.min(state.player.secondaryPendingSeek, Math.max(0, (Number(secondary.duration) || 0) - 0.1)));
+    try { secondary.currentTime = target; } catch { /* ignore */ }
+    state.player.secondaryPendingSeek = null;
+  }
+  if (state.player.secondaryShouldAutoplay) secondary.play().catch(() => {});
+}
+
+let lastSecondaryDriftSync = 0;
+function handleSecondaryTimeUpdate() {
+  const now = Date.now();
+  if (now - lastSecondaryDriftSync < 400) return;
+  lastSecondaryDriftSync = now;
+  syncSecondaryDrift();
+}
+
+function handleSecondaryError() {
+  const secondary = $('#secondaryVideoPlayer');
+  if (!secondary?.src || !['compare', 'focus'].includes(state.player.viewMode)) return;
+  setPlayerViewMode('single');
+  showToast('第二视角暂时不可用，已继续单视角播放。', 'warn');
+}
+
+function playAdjacentMedia(direction) {
+  const index = state.player.playlist.findIndex((item) => String(item.newId) === String(state.player.activeId));
+  const target = state.player.playlist[index + direction];
+  if (!target) return;
+  if (target.online) playProgressive(target.course || findCourse(target.newId), state.player.primaryTrackId);
+  else playMedia(target.newId);
+  $('#playerMore')?.removeAttribute('open');
+}
+
 function handleVideoEnded() {
   savePlayerProgress(true);
   if (state.player.partIndex < state.player.parts.length - 1) {
@@ -2981,7 +3875,10 @@ function handleVideoEnded() {
   if (index >= 0 && index < state.player.playlist.length - 1) {
     setTimeout(() => {
       const next = state.player.playlist[index + 1];
-      if (next && state.page === 'player') playMedia(next.newId);
+      if (next && state.page === 'player') {
+        if (next.online) playProgressive(next.course || findCourse(next.newId), state.player.primaryTrackId);
+        else playMedia(next.newId);
+      }
     }, 350);
   }
 }
@@ -2999,7 +3896,6 @@ function handleVideoError() {
   const video = $('#videoPlayer');
   if (!state.player.activeId) return;
   if (state.player.stream && state.player.streamId && state.player.refreshAttempts < 1) {
-    state.player.refreshAttempts += 1;
     retryPlayerVideo();
     return;
   }
@@ -3092,6 +3988,15 @@ $('#drawerBackdrop').addEventListener('click', (event) => {
 });
 
 document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && $('#playerTagsMenu')?.open) {
+    $('#playerTagsMenu').removeAttribute('open');
+    return;
+  }
+  if (event.key === 'Escape' && !$('#shortcutBackdrop').classList.contains('hidden')) {
+    $('#shortcutBackdrop').classList.add('hidden');
+    $('#shortcutBackdrop').setAttribute('aria-hidden', 'true');
+    return;
+  }
   if (event.key === 'Escape' && state.summarySettings.open) {
     closeSummarySettings();
     return;
@@ -3146,8 +4051,31 @@ document.addEventListener('keydown', (event) => {
       video.muted = !video.muted;
     } else if (key === 'f') {
       event.preventDefault();
-      if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
-      else $('#videoShell').requestFullscreen().catch(() => {});
+      toggleFullscreen();
+    } else if (key === 'a') {
+      event.preventDefault();
+      toggleAbLoop();
+    } else if (key === 'n') {
+      event.preventDefault();
+      setStudyTab('notes');
+      $('#noteDraft').focus();
+    } else if (key === 'c') {
+      event.preventDefault();
+      captureCurrentFrame();
+    } else if (key === '[' || key === ']') {
+      event.preventDefault();
+      adjustPlaybackRate(key === '[' ? -1 : 1);
+    } else if (/^[0-9]$/.test(key)) {
+      event.preventDefault();
+      seekToOverall(playerTotalDuration() * Number(key) / 10, !video.paused);
+    } else if (key === ',' || key === '.') {
+      event.preventDefault();
+      if (video.paused) seekToOverall(playerOverallPosition() + (key === ',' ? -1 / 30 : 1 / 30), false);
+      else showToast('请先暂停再逐帧查看。', 'info');
+    } else if (key === '?') {
+      event.preventDefault();
+      $('#shortcutBackdrop').classList.remove('hidden');
+      $('#shortcutBackdrop').setAttribute('aria-hidden', 'false');
     }
   }
 });
@@ -3265,29 +4193,50 @@ $('#playerTagFilters').addEventListener('click', (event) => {
   renderPlayerLibrary();
 });
 
-$('#playerLibraryGrid').addEventListener('click', (event) => {
-  const node = event.target.closest('[data-action]');
+function handlePlayerLibraryAction(node) {
   if (!node) return;
   const action = node.dataset.action;
-  if (action === 'play-media') playMedia(node.dataset.id);
-  else if (action === 'goto-aggregation') switchPage('aggregation');
+  const id = node.dataset.id;
+  if (action === 'play-media') playMedia(id);
+  else if (action === 'play-online') {
+    const course = findCourse(id) || playerLibraryItems().find((item) => String(item.newId) === String(id))?.course;
+    if (course) playProgressive(course, 'VGA');
+    else showToast('在线课程信息尚未加载，请刷新后重试。', 'info');
+  } else if (action === 'cache-online') {
+    const course = findCourse(id);
+    if (course) cacheLecture(course, 'VGA');
+  } else if (action === 'goto-aggregation') switchPage('aggregation');
   else if (action === 'goto-courses') switchPage('courses');
-  else if (action === 'reload-media') loadMedia();
-  else if (action === 'reset-player-filter') {
+  else if (action === 'reload-media') {
+    ensureMediaLoaded(true);
+    ensurePlayerCourses();
+  } else if (action === 'retry-player-courses') {
+    state.coursesError = null;
+    loadCourses();
+  } else if (action === 'reset-player-filter') {
     state.player.scope = 'all';
     state.player.query = '';
     state.player.tag = null;
     $('#playerSearchInput').value = '';
     renderPlayerLibrary();
   }
+}
+
+$('#playerLibraryGrid').addEventListener('click', (event) => {
+  handlePlayerLibraryAction(event.target.closest('[data-action]'));
+});
+
+$('#playerRecentSection').addEventListener('click', (event) => {
+  handlePlayerLibraryAction(event.target.closest('[data-action]'));
 });
 
 $('#playerLibraryGrid').addEventListener('keydown', (event) => {
   if (event.key !== 'Enter' && event.key !== ' ') return;
+  if (event.target.closest('button')) return;
   const card = event.target.closest('.media-card');
   if (!card) return;
   event.preventDefault();
-  playMedia(card.dataset.id);
+  handlePlayerLibraryAction(card);
 });
 
 $('#cacheQueueSection').addEventListener('click', async (event) => {
@@ -3334,7 +4283,17 @@ $('#summarySettingsCancel').addEventListener('click', closeSummarySettings);
 $('#summaryBackdrop').addEventListener('click', (event) => {
   if (event.target === $('#summaryBackdrop')) closeSummarySettings();
 });
-$('#loadModelsBtn').addEventListener('click', loadSummaryModels);
+$$('[data-load-models]').forEach((button) => button.addEventListener('click', () => loadSummaryModels(button.dataset.loadModels)));
+$$('[data-test-provider]').forEach((button) => button.addEventListener('click', () => testSummaryProvider(button.dataset.testProvider)));
+$$('[data-provider-role]').forEach((select) => select.addEventListener('change', () => applyProviderDefault(select.dataset.providerRole === 'text' ? 'Text' : 'Vision')));
+$('#summaryAsrProvider').addEventListener('change', () => {
+  const provider = $('#summaryAsrProvider').value;
+  const current = $('#summaryAsrBaseUrl').value.trim();
+  if (['deepseek', 'deepseek-aligned'].includes(provider) && (!current || current.includes('127.0.0.1') || current.includes('localhost'))) $('#summaryAsrBaseUrl').value = 'https://api.deepseek.com';
+  if (provider === 'sensevoice') $('#summaryAsrModel').value = 'sensevoice-small-int8';
+  updateAsrFormState();
+});
+$('#sensevoiceDownloadBtn').addEventListener('click', toggleSenseVoiceModelDownload);
 $('#summarySettingsForm').addEventListener('submit', saveSummarySettingsFromForm);
 
 $('#addNoteBtn').addEventListener('click', addTemporaryNote);
@@ -3430,10 +4389,12 @@ $('#deleteScreenshotBtn').addEventListener('click', async () => {
     showToast(`删除截图失败：${cleanError(error)}`, 'error');
   }
 });
-$('#summaryResult').addEventListener('click', async (event) => {
-  const button = event.target.closest('[data-evidence-id]');
-  if (!button || !state.player.activeId) return;
-  const id = button.dataset.evidenceId;
+async function openEvidenceById(id) {
+  if (!id || !state.player.activeId) return;
+  if (String(id).startsWith('T')) {
+    openTranscriptEvidence(id);
+    return;
+  }
   try {
     const image = await api.readEvidenceImage(state.player.activeId, id);
     const evidence = (state.player.summary.result?.evidence || []).find((item) => item.id === id);
@@ -3447,14 +4408,21 @@ $('#summaryResult').addEventListener('click', async (event) => {
   } catch (error) {
     showToast(cleanError(error), 'error');
   }
+}
+
+$('#summaryResult').addEventListener('click', async (event) => {
+  const button = event.target.closest('[data-evidence-id]');
+  if (button) await openEvidenceById(button.dataset.evidenceId);
 });
 
 const video = $('#videoPlayer');
+const secondaryVideo = $('#secondaryVideoPlayer');
 const volumeInput = $('#volumeInput');
 const savedVolumeRaw = localStorage.getItem('buct.player.volume');
 const savedVolume = savedVolumeRaw === null ? 1 : Number(savedVolumeRaw);
 video.volume = Number.isFinite(savedVolume) ? Math.max(0, Math.min(1, savedVolume)) : 1;
 video.muted = localStorage.getItem('buct.player.muted') === '1';
+secondaryVideo.muted = true;
 volumeInput.value = String(video.volume);
 
 video.addEventListener('loadedmetadata', handleVideoLoadedMetadata);
@@ -3467,22 +4435,32 @@ video.addEventListener('playing', () => {
   state.player.loading = false;
   setVideoLoading(false);
   $('#videoError').classList.add('hidden');
+  if (currentSecondaryTrack() && secondaryVideo.readyState >= 3) secondaryVideo.play().catch(() => {});
   updatePlayerControls();
 });
 video.addEventListener('waiting', () => {
+  if (currentSecondaryTrack()) {
+    state.player.secondaryShouldAutoplay = true;
+    try { secondaryVideo.pause(); } catch { /* ignore */ }
+  }
   if (state.player.stream) setVideoLoading(true, '网络缓冲中…');
 });
 video.addEventListener('play', () => {
   state.player.loading = false;
+  state.player.secondaryShouldAutoplay = Boolean(currentSecondaryTrack());
+  if (currentSecondaryTrack() && secondaryVideo.readyState >= 3) secondaryVideo.play().catch(() => {});
   setVideoLoading(false);
   updatePlayerControls();
 });
 video.addEventListener('pause', () => {
+  state.player.secondaryShouldAutoplay = false;
+  try { secondaryVideo.pause(); } catch { /* ignore */ }
   updatePlayerControls();
   savePlayerProgress(true);
 });
 video.addEventListener('timeupdate', () => {
   updateVideoTimeUI();
+  syncSecondaryDrift();
   savePlayerProgress(false);
 });
 video.addEventListener('progress', updateVideoTimeUI);
@@ -3497,17 +4475,25 @@ video.addEventListener('volumechange', () => {
 video.addEventListener('ratechange', () => {
   const select = $('#playbackRateSelect');
   if (select) select.value = String(video.playbackRate);
+  secondaryVideo.playbackRate = Number(video.playbackRate) || 1;
+  updatePlayerControls();
+});
+
+secondaryVideo.addEventListener('loadedmetadata', handleSecondaryLoadedMetadata);
+secondaryVideo.addEventListener('canplay', () => {
+  if (state.player.secondaryShouldAutoplay && currentSecondaryTrack()) secondaryVideo.play().catch(() => {});
+});
+secondaryVideo.addEventListener('timeupdate', handleSecondaryTimeUpdate);
+secondaryVideo.addEventListener('error', handleSecondaryError);
+secondaryVideo.addEventListener('ratechange', () => {
+  if (Math.abs(secondaryVideo.playbackRate - video.playbackRate) > 0.001) secondaryVideo.playbackRate = video.playbackRate;
 });
 
 $('#playPauseBtn').addEventListener('click', togglePlayback);
 $('#videoCenterPlay').addEventListener('click', togglePlayback);
 video.addEventListener('click', togglePlayback);
-video.addEventListener('dblclick', async () => {
-  try {
-    if (document.fullscreenElement) await document.exitFullscreen();
-    else await $('#videoShell').requestFullscreen();
-  } catch { /* ignore */ }
-});
+video.addEventListener('dblclick', toggleFullscreen);
+secondaryVideo.addEventListener('dblclick', toggleFullscreen);
 $('#skipBackBtn').addEventListener('click', () => seekToOverall(playerOverallPosition() - 10, !video.paused));
 $('#skipForwardBtn').addEventListener('click', () => seekToOverall(playerOverallPosition() + 10, !video.paused));
 $('#seekInput').addEventListener('input', (event) => {
@@ -3540,14 +4526,38 @@ $('#pipBtn').addEventListener('click', async () => {
     showToast('当前环境不支持画中画。', 'info');
   }
 });
-$('#fullscreenBtn').addEventListener('click', async () => {
+async function toggleFullscreen() {
   try {
     if (document.fullscreenElement) await document.exitFullscreen();
     else await $('#videoShell').requestFullscreen();
   } catch {
     showToast('当前环境无法进入全屏。', 'info');
   }
+}
+
+function updateFullscreenControl() {
+  const active = document.fullscreenElement === $('#videoShell');
+  const button = $('#fullscreenBtn');
+  button.innerHTML = active ? ICONS.exitFullscreen : ICONS.fullscreen;
+  button.title = active ? '退出全屏' : '全屏';
+  button.setAttribute('aria-label', button.title);
+  button.setAttribute('aria-pressed', String(active));
+  $('#videoShell').classList.toggle('is-fullscreen', active);
+  renderTrackControls();
+}
+
+$('#fullscreenBtn').addEventListener('click', toggleFullscreen);
+document.addEventListener('fullscreenchange', updateFullscreenControl);
+$('#singleViewBtn').addEventListener('click', () => setPlayerViewMode('single'));
+$('#focusViewBtn').addEventListener('click', () => setPlayerViewMode('focus'));
+$('#compareViewBtn').addEventListener('click', () => setPlayerViewMode('compare'));
+$('#swapTracksBtn').addEventListener('click', swapPlayerTracks);
+$('#trackSwitch').addEventListener('click', (event) => {
+  const button = event.target.closest('[data-track-id]');
+  if (button) selectPrimaryTrack(button.dataset.trackId);
 });
+$('#prevMediaBtn').addEventListener('click', () => playAdjacentMedia(-1));
+$('#nextMediaBtn').addEventListener('click', () => playAdjacentMedia(1));
 $('#videoRetryBtn').addEventListener('click', retryPlayerVideo);
 $('#theaterBackBtn').addEventListener('click', showPlayerLibrary);
 $('#theaterFavBtn').addEventListener('click', () => {
@@ -3564,6 +4574,8 @@ $('#playerCacheRow').addEventListener('click', async (event) => {
     try {
       if (!media?.local) {
         pauseVideoForNavigation();
+        state.player.viewMode = 'single';
+        stopSecondaryVideo();
         video.removeAttribute('src');
         video.load();
       }
@@ -3592,7 +4604,7 @@ $('#playerCacheRow').addEventListener('click', async (event) => {
     Cover: item.cover,
   };
   try {
-    const result = await api.enqueueCache(course, 'auto');
+    const result = await api.enqueueCache(course, state.player.primaryTrackId === 'VGA' ? 'VGA' : 'auto');
     state.player.cacheTaskId = result.id;
     showToast('已加入播放缓存队列', 'success');
     scheduleMediaReload();
@@ -3619,7 +4631,10 @@ $('#playerResumeInfo').addEventListener('click', async (event) => {
 });
 $('#playlistItems').addEventListener('click', (event) => {
   const button = event.target.closest('[data-action="playlist-play"]');
-  if (button) playMedia(button.dataset.id);
+  if (!button) return;
+  const target = state.player.playlist.find((item) => String(item.newId) === String(button.dataset.id));
+  if (target?.online) playProgressive(target.course || findCourse(target.newId), state.player.primaryTrackId);
+  else playMedia(button.dataset.id);
 });
 $('#theaterTags').addEventListener('click', async (event) => {
   const button = event.target.closest('[data-action="remove-tag"]');
@@ -3637,16 +4652,12 @@ $('#theaterTags').addEventListener('click', async (event) => {
     showToast(cleanError(error), 'error');
   }
 });
-$('#addTagForm').addEventListener('submit', async (event) => {
-  event.preventDefault();
-  const input = $('#addTagInput');
-  const tag = input.value.trim();
-  if (!tag) return;
+async function addPlayerTag(tag) {
+  const value = String(tag || '').trim();
   const newId = state.player.activeId;
-  if (!newId) return;
+  if (!value || !newId) return false;
   try {
-    const result = await api.addTag(newId, tag);
-    input.value = '';
+    const result = await api.addTag(newId, value);
     state.media.tags[newId] = result.tags;
     state.media.allTags = result.allTags || [];
     state.media.items.forEach((item) => { if (String(item.newId) === String(newId)) item.tags = result.tags; });
@@ -3654,9 +4665,24 @@ $('#addTagForm').addEventListener('submit', async (event) => {
     renderTheaterMeta();
     if (state.aggregation.loaded) refreshAggregationData();
     showToast('标签已添加', 'success');
+    return true;
   } catch (error) {
     showToast(cleanError(error), 'error');
+    return false;
   }
+}
+
+$('#addTagForm').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const input = $('#addTagInput');
+  if (await addPlayerTag(input.value)) input.value = '';
+});
+$('#playerTagsMenu').addEventListener('click', async (event) => {
+  const button = event.target.closest('[data-tag-suggestion]');
+  if (button) await addPlayerTag(button.dataset.tagSuggestion);
+});
+document.addEventListener('click', (event) => {
+  if (!event.target.closest('#playerTagsMenu')) $('#playerTagsMenu')?.removeAttribute('open');
 });
 $('#generateSummaryBtn').addEventListener('click', () => {
   startSummaryGeneration(Boolean(state.player.summary?.result));
@@ -3676,6 +4702,66 @@ $('#summaryResult').addEventListener('click', (event) => {
   seekToOverall(Number(button.dataset.seconds) || 0, true);
 });
 
+$('#studyTabs').addEventListener('click', (event) => {
+  const button = event.target.closest('[data-study-tab]');
+  if (button) setStudyTab(button.dataset.studyTab);
+});
+$('#abLoopBtn').addEventListener('click', toggleAbLoop);
+$('#shortcutHelpBtn').addEventListener('click', () => {
+  $('#shortcutBackdrop').classList.remove('hidden');
+  $('#shortcutBackdrop').setAttribute('aria-hidden', 'false');
+});
+function closeShortcutHelp() {
+  $('#shortcutBackdrop').classList.add('hidden');
+  $('#shortcutBackdrop').setAttribute('aria-hidden', 'true');
+}
+$('#shortcutCloseBtn').addEventListener('click', closeShortcutHelp);
+$('#shortcutBackdrop').addEventListener('click', (event) => { if (event.target === $('#shortcutBackdrop')) closeShortcutHelp(); });
+$('#seekWrap').addEventListener('mousemove', handleSeekPreview);
+$('#seekWrap').addEventListener('mouseleave', hideSeekPreview);
+$('#chapterMarkers').addEventListener('click', (event) => {
+  const button = event.target.closest('[data-chapter-seek]');
+  if (button) seekToOverall(Number(button.dataset.chapterSeek) || 0, true);
+});
+$('#transcriptSearch').addEventListener('input', (event) => {
+  state.player.transcriptQuery = event.target.value || '';
+  lastTranscriptActive = null;
+  renderTranscript();
+});
+$('#transcriptFollow').addEventListener('change', (event) => { state.player.transcriptFollow = event.target.checked; });
+$('#transcriptList').addEventListener('click', (event) => {
+  const button = event.target.closest('[data-transcript-seek]');
+  if (button) seekToOverall(Number(button.dataset.transcriptSeek) || 0, true);
+});
+$$('[data-export]').forEach((button) => button.addEventListener('click', () => exportStudy(button.dataset.export)));
+$('#selfTestList').addEventListener('click', (event) => {
+  const toggle = event.target.closest('[data-question-toggle]');
+  if (toggle) {
+    const answer = $(`#selfTestAnswer${toggle.dataset.questionToggle}`);
+    answer?.classList.toggle('hidden');
+    toggle.textContent = answer?.classList.contains('hidden') ? '查看答案' : '收起答案';
+    return;
+  }
+  const review = event.target.closest('[data-review-index]');
+  if (review) {
+    setReviewStatus(Number(review.dataset.reviewIndex), review.dataset.reviewStatus);
+    return;
+  }
+  const evidence = event.target.closest('[data-question-evidence]');
+  if (evidence) openEvidenceById(evidence.dataset.questionEvidence);
+});
+$('#reviewCard').addEventListener('click', (event) => {
+  const evidence = event.target.closest('[data-question-evidence]');
+  if (evidence && !event.target.closest('#selfTestList')) openEvidenceById(evidence.dataset.questionEvidence);
+});
+$('#askCourseBtn').addEventListener('click', askCourseQuestion);
+$('#courseQuestion').addEventListener('keydown', (event) => {
+  if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+    event.preventDefault();
+    askCourseQuestion();
+  }
+});
+
 $$('.nav-item').forEach((button) => button.addEventListener('click', () => switchPage(button.dataset.nav)));
 
 $('#refreshBtn').addEventListener('click', async () => {
@@ -3692,9 +4778,10 @@ $('#refreshBtn').addEventListener('click', async () => {
     showToast('课程聚合已刷新', 'success');
   } else if (state.page === 'player') {
     await loadMedia();
+    if (state.user) await loadCourses();
     if (state.player.showLibrary) renderPlayerLibrary();
     else renderTheaterMeta();
-    showToast('本地媒体库已刷新', 'info');
+    showToast('课程与媒体库已刷新', 'info');
   } else if (state.user) {
     await loadCourses();
     showToast('课程列表已刷新', 'success');
@@ -3779,6 +4866,7 @@ window.smartclass.onMediaUpdate(() => {
   if (state.media.loaded) scheduleMediaReload();
 });
 window.smartclass.onSummaryUpdate(handleSummaryUpdate);
+window.smartclass.onSenseVoiceModelUpdate(renderSenseVoiceModelStatus);
 window.smartclass.onSessionValidated((payload) => {
   if (payload.user) {
     const recovering = !state.user;

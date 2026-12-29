@@ -1,7 +1,7 @@
 {
   "name": "buct-smartclass-desktop",
   "version": "0.5.0",
-  "description": "BUCT 智慧课堂 Electron 桌面客户端：扫码登录、WebVPN 校外透传、课程搜索、收藏与下载管理",
+  "description": "BUCT 智慧课堂播放与复习助手：课程下载、流媒体播放、本地 ASR、证据化总结与复习导出",
   "main": "main.js",
   "author": "Jack Wang",
   "license": "SEE LICENSE IN LICENSE",
@@ -19,8 +19,8 @@
     "start:dev": "electron . --devtools",
     "prepare:win-launcher": "node ../scripts/windows-launcher/prepare.mjs",
     "pack": "npm run prepare:win-launcher && electron-builder --win dir --x64 -c.electronDist=build/electron-dist-win-x64",
-    "dist": "npm run dist:win:installer",
-    "dist:win:installer": "npm run prepare:win-launcher && electron-builder --win nsis --x64 --publish never -c.electronDist=build/electron-dist-win-x64",
+    "dist": "npm run dist:win:zip",
+    "dist:win:zip": "npm run prepare:win-launcher && electron-builder --win zip --x64 --publish never -c.electronDist=build/electron-dist-win-x64",
     "dist:win:portable": "npm run prepare:win-launcher && electron-builder --win portable --x64 --publish never -c.electronDist=build/electron-dist-win-x64",
     "release:win": "pwsh -NoProfile -File ../scripts/build-windows-release.ps1",
     "prepack:mac": "sh ../scripts/fetch-mac-media-tools.sh",
@@ -28,12 +28,18 @@
     "predist:mac": "sh ../scripts/fetch-mac-media-tools.sh",
     "dist:mac": "electron-builder --mac --arm64 --publish never",
     "benchmark:media": "node ../scripts/media-baseline.mjs",
-    "test": "node --test tests/core.test.js tests/webvpn.test.js tests/library.test.js tests/summary.test.js tests/summary-evidence.test.js tests/upstream-fixture.test.js tests/fetch-scheduler.test.js tests/media-cache-service.test.js tests/media-engine-repository.test.js tests/media-library-repository.test.js tests/content-repository.test.js tests/screenshot-service.test.js tests/download-manager-v2.test.js"
+    "benchmark:study": "node ../scripts/study-real-course.mjs",
+    "test": "node --test --test-concurrency=1 tests/core.test.js tests/webvpn.test.js tests/library.test.js tests/summary.test.js tests/summary-evidence.test.js tests/model-providers.test.js tests/transcription-service.test.js tests/study-document.test.js tests/study-pipeline.test.js tests/study-export.test.js tests/upstream-fixture.test.js tests/fetch-scheduler.test.js tests/media-cache-service.test.js tests/media-engine-repository.test.js tests/media-library-repository.test.js tests/content-repository.test.js tests/screenshot-service.test.js tests/download-manager-v2.test.js tests/player-view-model.test.js tests/multi-view-stream.test.js tests/media-cache-multiview.test.js tests/timeline-frame-service.test.js tests/study-cli.test.js tests/online-study-input.test.js tests/online-study-flow.test.js tests/online-frames.test.js tests/vision-fallback.test.js tests/visual-summary-fallback.test.js tests/sensevoice-sidecar.test.js tests/study-truncation.test.js"
   },
   "dependencies": {
     "ffmpeg-static": "5.3.0",
     "ffprobe-static": "3.1.0",
-    "qrcode": "1.5.4"
+    "jszip": "3.10.2",
+    "markmap-view": "0.18.13",
+    "qrcode": "1.5.4",
+    "sherpa-onnx-node": "2.0.4",
+    "tar-stream": "3.3.0",
+    "unbzip2-stream": "1.4.3"
   },
   "devDependencies": {
     "electron": "45.8.2",
@@ -80,13 +86,16 @@
     "asarUnpack": [
       "node_modules/ffmpeg-static/**",
       "node_modules/ffprobe-static/**",
-      "src/content-repository-worker.js"
+      "node_modules/sherpa-onnx-*/**/*",
+      "src/content-repository-worker.js",
+      "src/sensevoice-worker.js"
     ],
     "win": {
       "executableName": "BUCT-SmartClass",
+      "artifactName": "BUCT-SmartClass-${version}-win-x64.zip",
       "target": [
         {
-          "target": "nsis",
+          "target": "zip",
           "arch": [
             "x64"
           ]
@@ -109,16 +118,6 @@
     },
     "portable": {
       "artifactName": "BUCT-SmartClass-${version}-portable.exe"
-    },
-    "nsis": {
-      "oneClick": false,
-      "perMachine": false,
-      "allowToChangeInstallationDirectory": true,
-      "artifactName": "BUCT-SmartClass-${version}-win-x64-setup.${ext}",
-      "createDesktopShortcut": true,
-      "createStartMenuShortcut": true,
-      "shortcutName": "BUCT SmartClass",
-      "deleteAppDataOnUninstall": false
     },
     "mac": {
       "target": [

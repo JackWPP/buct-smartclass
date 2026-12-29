@@ -1,0 +1,466 @@
+'use strict';
+
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+const { ffprobeDuration } = require('./download-manager');
+const { SenseVoiceSidecar } = require('./sensevoice-sidecar');
+const { providerError } = require('./model-providers');
+const { mediaInputArguments } = require('./online-study-input');
+
+function cleanText(value) {
+  return String(value ?? '').replace(/\r\n/g, '\n').trim();
+}
+
+function extractJsonObject(raw) {
+  const input = String(raw || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/i, '');
+  try { return JSON.parse(input); } catch { /* try object boundaries */ }
+  const start = input.indexOf('{');
+  const end = input.lastIndexOf('}');
+  if (start >= 0 && end > start) {
+    try { return JSON.parse(input.slice(start, end + 1)); } catch { return null; }
+  }
+  return null;
+}
+
+function formatTimestamp(seconds) {
+  const total = Math.max(0, Math.round(Number(seconds) || 0));
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const rest = total % 60;
+  return hours ? `${hours}:${String(minutes).padStart(2, '0')}:${String(rest).padStart(2, '0')}` : `${minutes}:${String(rest).padStart(2, '0')}`;
+}
+
+function normalizeTranscript({ segments = [], engine = 'unknown', model = '', timePrecision = 'segment', complete = true, reason = '' } = {}) {
+  const normalized = segments.map((segment) => ({
+    startMs: Math.max(0, Math.round(Number(segment.startMs ?? Number(segment.start) * 1000) || 0)),
+    endMs: Math.max(0, Math.round(Number(segment.endMs ?? Number(segment.end) * 1000) || 0)),
+    text: cleanText(segment.text),
+  })).filter((segment) => segment.text).sort((a, b) => a.startMs - b.startMs).map((segment, index) => ({
+    ...segment,
+    endMs: Math.max(segment.startMs, segment.endMs),
+    id: `T${String(index + 1).padStart(3, '0')}`,
+    start: segment.startMs / 1000,
+    end: segment.endMs / 1000,
+  }));
+  const text = normalized.map((segment) => `[${segment.id} ${formatTimestamp(segment.start)}] ${segment.text}`).join('\n');
+  return {
+    schemaVersion: 1,
+    used: normalized.length > 0,
+    complete: Boolean(complete),
+    engine,
+    model,
+    timePrecision: timePrecision === 'chunk' ? 'chunk' : 'segment',
+    reason: cleanText(reason),
+    text,
+    segments: normalized,
+    chunks: normalized,
+  };
+}
+
+function speechIntervalsFromSilence(events, durationMs) {
+  const total = Math.max(0, Math.round(Number(durationMs) || 0));
+  if (!total) return [];
+  const sorted = (events || []).map((event) => ({
+    startMs: Math.max(0, Math.min(total, Math.round(event.startMs))),
+    endMs: Math.max(0, Math.min(total, Math.round(event.endMs))),
+  })).filter((event) => event.endMs > event.startMs).sort((a, b) => a.startMs - b.startMs);
+  const intervals = [];
+  let cursor = 0;
+  for (const silence of sorted) {
+    if (silence.startMs > cursor) intervals.push({ startMs: cursor, endMs: silence.startMs });
+    cursor = Math.max(cursor, silence.endMs);
+  }
+  if (cursor < total) intervals.push({ startMs: cursor, endMs: total });
+  return intervals.filter((interval) => interval.endMs - interval.startMs >= 150);
+}
+
+function groupSpeechIntervals(intervals, maxDurationMs = 110000, maxGapMs = 4000) {
+  const groups = [];
+  let current = null;
+  const flush = () => {
+    if (current && current.endMs > current.startMs) groups.push(current);
+    current = null;
+  };
+  const addWindow = (startMs, endMs) => {
+    if (endMs <= startMs) return;
+    if (current && startMs - current.endMs <= maxGapMs && endMs - current.startMs <= maxDurationMs) {
+      current.endMs = endMs;
+    } else {
+      flush();
+      current = { startMs, endMs };
+    }
+  };
+  for (const interval of intervals || []) {
+    let start = Math.max(0, Number(interval.startMs) || 0);
+    const end = Math.max(start, Number(interval.endMs) || 0);
+    while (end - start > maxDurationMs) {
+      addWindow(start, start + maxDurationMs);
+      flush();
+      start += maxDurationMs;
+    }
+    addWindow(start, end);
+  }
+  flush();
+  return groups;
+}
+
+function runProcess(binary, args, { signal = null, timeoutMs = 3600000 } = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(binary, args, { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
+    let stderr = '';
+    let settled = false;
+    const timer = setTimeout(() => {
+      try { child.kill(); } catch { /* ignore */ }
+      finish(providerError('媒体处理超时。', 'MEDIA_PROCESS_TIMEOUT'));
+    }, timeoutMs);
+    const finish = (error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      if (error) reject(error);
+      else resolve({ stderr });
+    };
+    const onAbort = () => {
+      try { child.kill(); } catch { /* ignore */ }
+      finish(providerError('已取消媒体处理。', 'AI_CANCELLED'));
+    };
+    if (signal) {
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+    child.stderr.on('data', (chunk) => { stderr = `${stderr}${chunk.toString('utf8')}`.slice(-200000); });
+    child.once('error', (error) => finish(new Error(`无法启动媒体处理工具：${error.message}`)));
+    child.once('close', (code) => {
+      if (code === 0) finish();
+      else finish(new Error(`媒体处理失败（${code}）：${stderr.trim().split(/\r?\n/).pop() || '未知错误'}`));
+    });
+  });
+}
+
+class TranscriptionService {
+  constructor({
+    dataDir,
+    ffmpegPath,
+    ffprobePath = null,
+    gateway,
+    senseVoice = null,
+    whisperCli = '',
+    whisperModel = '',
+  } = {}) {
+    if (!dataDir || !ffmpegPath || !gateway) throw new Error('转写服务缺少必要配置。');
+    this.dataDir = path.resolve(dataDir);
+    this.ffmpegPath = ffmpegPath;
+    this.ffprobePath = ffprobePath;
+    this.gateway = gateway;
+    this.senseVoice = senseVoice;
+    this.whisperCli = whisperCli;
+    this.whisperModel = whisperModel;
+  }
+
+  _senseVoiceSidecar(config) {
+    if (this.senseVoice) return this.senseVoice;
+    const root = config.modelRoot || process.env.BUCT_SENSEVOICE_MODEL_DIR || path.join(this.dataDir, 'models', 'sensevoice-small-int8');
+    const modelPath = config.modelPath || path.join(root, 'model.int8.onnx');
+    const tokensPath = config.tokensPath || path.join(root, 'tokens.txt');
+    const vadPath = config.vadPath || process.env.BUCT_SILERO_VAD_PATH || path.join(this.dataDir, 'models', 'silero-vad', 'silero_vad.onnx');
+    if (![modelPath, tokensPath, vadPath].every((target) => fs.existsSync(target))) return null;
+    return new SenseVoiceSidecar({ modelPath, tokensPath, vadPath, numThreads: config.numThreads || 1 });
+  }
+
+  _cacheDir(workDir, config) {
+    const identity = [config.provider, config.baseUrl || '', config.model || '', config.alignmentModel || '', config.asrVersion || '1'].join('|');
+    const hash = crypto.createHash('sha256').update(identity).digest('hex').slice(0, 12);
+    const target = path.join(workDir, 'transcription', `${config.provider}-${hash}`);
+    fs.mkdirSync(target, { recursive: true });
+    return target;
+  }
+
+  _readCached(cacheDir, force) {
+    const target = path.join(cacheDir, 'transcript.json');
+    if (force || !fs.existsSync(target)) return null;
+    try {
+      const cached = JSON.parse(fs.readFileSync(target, 'utf8'));
+      return cached?.used && cached?.complete ? cached : null;
+    } catch {
+      return null;
+    }
+  }
+
+  _writeChunkCache(cacheDir, index, result) {
+    const target = path.join(cacheDir, `chunk-${String(index).padStart(4, '0')}.json`);
+    fs.writeFileSync(target, JSON.stringify(result), 'utf8');
+  }
+
+  _readChunkCache(cacheDir, index, force) {
+    const target = path.join(cacheDir, `chunk-${String(index).padStart(4, '0')}.json`);
+    if (force || !fs.existsSync(target)) return null;
+    try { return JSON.parse(fs.readFileSync(target, 'utf8')); } catch { return null; }
+  }
+
+  async _extractWholeWav(inputPath, target, signal) {
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    await runProcess(this.ffmpegPath, [
+      '-hide_banner', '-loglevel', 'error', '-threads', '1', '-filter_threads', '1', '-y', ...mediaInputArguments(inputPath),
+      '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', target,
+    ], { signal });
+    return target;
+  }
+
+  async _speechIntervals(inputPath, durationMs, signal) {
+    const { stderr } = await runProcess(this.ffmpegPath, [
+      '-hide_banner', '-nostats', '-threads', '1', '-filter_threads', '1', ...mediaInputArguments(inputPath),
+      '-af', 'silencedetect=noise=-35dB:d=0.6', '-vn', '-f', 'null', '-',
+    ], { signal });
+    const events = [];
+    let pending = null;
+    for (const line of stderr.split(/\r?\n/)) {
+      const start = /silence_start:\s*([0-9.]+)/.exec(line);
+      const end = /silence_end:\s*([0-9.]+)/.exec(line);
+      if (start) pending = Number(start[1]) * 1000;
+      if (end && pending != null) {
+        events.push({ startMs: pending, endMs: Number(end[1]) * 1000 });
+        pending = null;
+      }
+    }
+    if (pending != null && pending < durationMs) events.push({ startMs: pending, endMs: durationMs });
+    const intervals = speechIntervalsFromSilence(events, durationMs);
+    return intervals.length ? intervals : [{ startMs: 0, endMs: durationMs }];
+  }
+
+  async _extractCloudChunks(inputPath, cacheDir, durationMs, signal) {
+    const intervals = await this._speechIntervals(inputPath, durationMs, signal);
+    const groups = groupSpeechIntervals(intervals, 110000, 4000);
+    const audioDir = path.join(cacheDir, 'audio');
+    fs.mkdirSync(audioDir, { recursive: true });
+    const chunks = [];
+    for (let index = 0; index < groups.length; index += 1) {
+      const group = groups[index];
+      const target = path.join(audioDir, `chunk-${String(index).padStart(4, '0')}.wav`);
+      if (!fs.existsSync(target)) {
+        await runProcess(this.ffmpegPath, [
+          '-hide_banner', '-loglevel', 'error', '-threads', '1', '-filter_threads', '1', '-y',
+          '-ss', (group.startMs / 1000).toFixed(3), '-t', ((group.endMs - group.startMs) / 1000).toFixed(3),
+          ...mediaInputArguments(inputPath), '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', target,
+        ], { signal });
+      }
+      chunks.push({ ...group, path: target });
+    }
+    return chunks;
+  }
+
+  async _transcribeSenseVoice(inputPath, cacheDir, config, signal, onProgress) {
+    const sidecar = this._senseVoiceSidecar(config);
+    if (!sidecar) throw providerError('本地 SenseVoice 模型尚未安装，请在 AI 设置中下载模型。', 'ASR_MODEL_MISSING');
+    const wavPath = path.join(cacheDir, 'sensevoice-input.wav');
+    if (!fs.existsSync(wavPath)) await this._extractWholeWav(inputPath, wavPath, signal);
+    const raw = await sidecar.transcribe(wavPath, {
+      signal,
+      onProgress: (event) => onProgress?.({ phase: 'audio', progress: 0.16 + 0.24 * (Number(event.progress) || 0), message: `本地 SenseVoice 转写中，已识别 ${event.segmentCount || 0} 句…` }),
+    });
+    return normalizeTranscript({
+      segments: raw.segments,
+      engine: 'sensevoice-small',
+      model: config.model || 'sensevoice-small-int8',
+      timePrecision: 'segment',
+    });
+  }
+
+  async _transcribeWhisper(inputPath, cacheDir, signal, onProgress) {
+    if (!this.whisperCli || !fs.existsSync(this.whisperCli) || !this.whisperModel || !fs.existsSync(this.whisperModel)) {
+      throw providerError('本地 whisper.cpp 工具或模型尚未配置。', 'ASR_MODEL_MISSING');
+    }
+    const wavPath = path.join(cacheDir, 'whisper-input.wav');
+    if (!fs.existsSync(wavPath)) await this._extractWholeWav(inputPath, wavPath, signal);
+    const outBase = path.join(cacheDir, 'whisper-result');
+    onProgress?.({ phase: 'audio', progress: 0.2, message: '正在用本地 Whisper 转写课堂音频…' });
+    await runProcess(this.whisperCli, ['-m', this.whisperModel, '-f', wavPath, '-l', 'zh', '-t', '1', '-oj', '-of', outBase], { signal });
+    const parsed = JSON.parse(fs.readFileSync(`${outBase}.json`, 'utf8'));
+    const segments = (Array.isArray(parsed.transcription) ? parsed.transcription : []).map((segment) => ({
+      startMs: Number(segment.offsets?.from) || 0,
+      endMs: Number(segment.offsets?.to) || 0,
+      text: cleanText(segment.text),
+    }));
+    return normalizeTranscript({ segments, engine: 'whisper.cpp', model: path.basename(this.whisperModel), timePrecision: 'segment' });
+  }
+
+  async _transcribeCloud(inputPath, cacheDir, config, durationMs, signal, onProgress, force) {
+    const chunks = await this._extractCloudChunks(inputPath, cacheDir, durationMs, signal);
+    const segments = [];
+    let complete = true;
+    let reason = '';
+    for (let index = 0; index < chunks.length; index += 1) {
+      if (signal?.aborted) throw providerError('已取消语音转写。', 'AI_CANCELLED');
+      const chunk = chunks[index];
+      let result = this._readChunkCache(cacheDir, index, force);
+      if (!result) {
+        onProgress?.({ phase: 'audio', progress: 0.16 + 0.24 * index / Math.max(1, chunks.length), message: `正在转写音频 ${index + 1}/${chunks.length}…` });
+        try {
+          result = await this.gateway.transcribe(config, { filePath: chunk.path, signal });
+          this._writeChunkCache(cacheDir, index, result);
+        } catch (error) {
+          if (signal?.aborted || error.code === 'AI_CANCELLED') throw error;
+          complete = false;
+          reason = `第 ${index + 1} 块转写失败：${error.message}`;
+          break;
+        }
+      }
+      if (Array.isArray(result.segments) && result.segments.length) {
+        for (const segment of result.segments) {
+          const startMs = Number(segment.startMs ?? Number(segment.start) * 1000) || 0;
+          const endMs = Number(segment.endMs ?? Number(segment.end) * 1000) || startMs;
+          segments.push({ startMs: chunk.startMs + startMs, endMs: chunk.startMs + endMs, text: segment.text });
+        }
+      } else {
+        segments.push({
+          startMs: chunk.startMs,
+          endMs: result.durationMs ? chunk.startMs + result.durationMs : chunk.endMs,
+          text: result.text,
+        });
+      }
+    }
+    return normalizeTranscript({
+      segments,
+      engine: config.provider,
+      model: config.model || 'deepseek-asr',
+      timePrecision: 'chunk',
+      complete,
+      reason,
+    });
+  }
+
+  async _transcribeDeepSeekAligned(inputPath, cacheDir, config, durationMs, signal, onProgress, force) {
+    onProgress?.({ phase: 'audio', progress: 0.16, message: '正在用本地 SenseVoice 建立课程时间轴…' });
+    const local = await this._transcribeSenseVoice(inputPath, cacheDir, config, signal, onProgress);
+    const cloudConfig = { ...config, provider: 'deepseek', model: '', capability: 'asr' };
+    const cloud = await this._transcribeCloud(inputPath, cacheDir, cloudConfig, durationMs, signal, onProgress, force);
+    if (!local.used || !cloud.used) {
+      return normalizeTranscript({
+        segments: local.used ? local.segments : cloud.segments,
+        engine: local.used ? local.engine : cloud.engine,
+        model: local.used ? local.model : cloud.model,
+        timePrecision: local.used ? 'segment' : 'chunk',
+        complete: local.complete && cloud.complete,
+        reason: [cloud.reason, local.reason, '云端校订没有可用文本，已保留原始转写。'].filter(Boolean).join('；'),
+      });
+    }
+    const fallback = (reason) => normalizeTranscript({
+      segments: local.segments,
+      engine: local.engine,
+      model: local.model,
+      timePrecision: 'segment',
+      complete: local.complete && cloud.complete,
+      reason: `云端校订未完成，已保留本地转写：${reason}`,
+    });
+    onProgress?.({ phase: 'audio', progress: 0.38, message: '正在按本地时间轴校订课堂文字…' });
+    let parsed;
+    try {
+      const response = await this.gateway.chat({
+        provider: config.alignmentProvider || 'deepseek',
+        baseUrl: config.alignmentBaseUrl || config.baseUrl,
+        model: config.alignmentModel || 'deepseek-flash',
+        capability: 'asr',
+      }, {
+        messages: [
+          { role: 'system', content: '你是课堂转写校订器。输入包含同一课程的两份转写：带真实句段 ID 和时间的本地转写，以及更准确的云端转写。你的唯一任务是按本地 ID 校订文字，不得增删 ID、合并句段、改变顺序或补充未出现的知识。保留教师原意，修正常见术语、数字和中英文混写，去除无意义语气词。只输出 JSON：{"segments":[{"id":"T001","text":"校订后的原句"}]}' },
+          { role: 'user', content: `本地句段：\n${local.segments.map((item) => `${item.id}: ${item.text}`).join('\n')}\n\n云端参考：\n${cloud.segments.map((item) => `${item.id}: ${item.text}`).join('\n')}` },
+        ],
+        maxTokens: 5000,
+        temperature: 0.1,
+        json: true,
+        signal,
+        timeoutMs: 180000,
+      });
+      parsed = extractJsonObject(response.text);
+    } catch (error) {
+      if (signal?.aborted || error.code === 'AI_CANCELLED') throw error;
+      return fallback(error.message);
+    }
+    if (!Array.isArray(parsed?.segments)) return fallback('校订结果不是有效句段。');
+    const aligned = new Map(parsed.segments.map((item) => [String(item.id), cleanText(item.text)]));
+    const expected = new Set(local.segments.map((item) => item.id));
+    if ([...aligned.keys()].some((id) => !expected.has(id))) return fallback('校订结果包含不存在的句段编号。');
+    let fallbacks = 0;
+    const segments = local.segments.map((segment) => {
+      const corrected = aligned.get(segment.id);
+      const ratio = corrected ? corrected.length / Math.max(1, segment.text.length) : 0;
+      if (!corrected || ratio < 0.35 || ratio > 3) {
+        fallbacks += 1;
+        return segment;
+      }
+      return { ...segment, text: corrected };
+    });
+    return normalizeTranscript({
+      segments,
+      engine: 'deepseek+sensevoice-aligned',
+      model: `${local.model}+${config.alignmentModel || 'deepseek-flash'}`,
+      timePrecision: 'segment',
+      complete: local.complete && cloud.complete,
+      reason: fallbacks ? `${fallbacks} 个句段校订不可靠，已保留本地原文。` : '',
+    });
+  }
+
+  async transcribe({ inputPath, workDir, config, duration = 0, signal = null, onProgress = null, force = false } = {}) {
+    if (!inputPath || !fs.existsSync(inputPath) && !/^http:\/\/127\.0\.0\.1(?::\d+)?\//i.test(inputPath)) {
+      throw providerError('找不到待转写的媒体文件。', 'ASR_INPUT_MISSING');
+    }
+    const normalized = {
+      provider: cleanText(config?.provider || 'sensevoice'),
+      baseUrl: cleanText(config?.baseUrl),
+      model: cleanText(config?.model),
+      capability: 'asr',
+      modelPath: config?.modelPath,
+      tokensPath: config?.tokensPath,
+      vadPath: config?.vadPath,
+      numThreads: config?.numThreads,
+      alignmentProvider: config?.alignmentProvider,
+      alignmentBaseUrl: config?.alignmentBaseUrl,
+      alignmentModel: config?.alignmentModel,
+    };
+    if (normalized.provider === 'none') return normalizeTranscript({ segments: [], engine: 'none', complete: true, reason: '未启用语音转写。' });
+    const cacheDir = this._cacheDir(workDir, normalized);
+    const cached = this._readCached(cacheDir, force);
+    if (cached) {
+      onProgress?.({ phase: 'audio', progress: 0.4, message: '已复用上次的语音转写。' });
+      return cached;
+    }
+    let durationMs = Math.max(0, Number(duration) * 1000 || 0);
+    if (!durationMs) {
+      const probed = await ffprobeDuration(inputPath, this.ffprobePath);
+      durationMs = Math.max(0, Number(probed) * 1000 || 0);
+    }
+    let result;
+    if (normalized.provider === 'sensevoice') {
+      result = await this._transcribeSenseVoice(inputPath, cacheDir, normalized, signal, onProgress);
+    } else if (normalized.provider === 'deepseek-aligned') {
+      if (!durationMs) throw providerError('无法确定音频时长，不能安全分块转写。', 'ASR_DURATION_UNKNOWN');
+      result = await this._transcribeDeepSeekAligned(inputPath, cacheDir, normalized, durationMs, signal, onProgress, force);
+    } else if (normalized.provider === 'whisper.cpp') {
+      result = await this._transcribeWhisper(inputPath, cacheDir, signal, onProgress);
+    } else {
+      if (!durationMs) throw providerError('无法确定音频时长，不能安全分块转写。', 'ASR_DURATION_UNKNOWN');
+      result = await this._transcribeCloud(inputPath, cacheDir, normalized, durationMs, signal, onProgress, force);
+    }
+    if (result.complete && result.used) fs.writeFileSync(path.join(cacheDir, 'transcript.json'), JSON.stringify(result), 'utf8');
+    if (result.complete) {
+      for (const name of ['audio', 'sensevoice-input.wav', 'whisper-input.wav']) {
+        fs.rmSync(path.join(cacheDir, name), { recursive: true, force: true });
+      }
+    }
+    return result;
+  }
+}
+
+module.exports = {
+  TranscriptionService,
+  normalizeTranscript,
+  speechIntervalsFromSilence,
+  groupSpeechIntervals,
+  formatTimestamp,
+  runProcess,
+};

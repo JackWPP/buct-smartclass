@@ -4,18 +4,14 @@
 
 本文是当前源码的 Windows 启动链路基准。旧文档中“根启动器 + `app\BUCT-SmartClass.exe`”的布局已废弃；新版本使用下述平铺布局。
 
-## 1. 支持的两种入口
+## 1. 唯一发布入口：绿色 EXE / ZIP
 
-### 推荐：NSIS 安装包
+当前源码不再生成或分发 NSIS 安装包。绿色版完整解压后直接运行，不写卸载注册信息，也不依赖安装/卸载流程。
 
-下载 `BUCT-SmartClass-<version>-win-x64-setup.exe`，完成安装后从开始菜单或桌面快捷方式启动。
-
-- 按当前用户安装，不要求关闭 UAC，也不要求以管理员身份运行。
-- 安装后运行不需要 NSIS 单文件便携壳在每次启动时解压到 `%TEMP%`。
-- 程序与工作区分离：登录态、设置、数据库和播放缓存使用 Electron 默认 `userData`（当前为 `%APPDATA%\buct-smartclass-desktop`），默认下载目录为当前用户“下载”下的 `BUCT智慧课堂录播`；不在安装目录创建运行数据。卸载默认不删除用户数据。
-- 安装包、卸载包、安装目录中的启动器和 Electron 核心都纳入签名检查（配置证书时）。
-
-### 免安装：绿色 ZIP
+- 启动器和 Electron 核心都纳入签名检查（配置证书时）。
+- 登录态、设置、数据库和播放缓存默认写入绿色目录下的 `userdata\`；下载目录仍默认使用当前用户“下载”下的 `BUCT智慧课堂录播`。
+- 升级先关闭应用并备份 `userdata\`，再使用新绿色目录，不需要卸载旧版。
+- 不提供桌面或开始菜单快捷方式；用户直接打开根目录的 `BUCT-SmartClass.exe`。
 
 1. 下载 `BUCT-SmartClass-<version>-win-x64.zip` 及 `.sha256`。
 2. **完整解压**到当前用户可写的目录；不要在 ZIP 预览窗口里直接运行。
@@ -46,7 +42,7 @@ BUCT-SmartClass-<version>-win-x64/
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows-release.ps1 -SkipInstall -IncludePortable
 ```
 
-它的 NSIS 外壳必须先把运行时解压到 `%TEMP%`。原生启动器在外壳解压完成后才运行，因此无法修复外壳自身的 `Error writing temporary file`。在 `%TEMP%` 不可写、磁盘不足或安全软件拦截解压的环境中，应使用安装包或绿色 ZIP，而不是继续叠加启动器补丁。
+它的 NSIS 外壳必须先把运行时解压到 `%TEMP%`。原生启动器在外壳解压完成后才运行，因此无法修复外壳自身的 `Error writing temporary file`。在 `%TEMP%` 不可写、磁盘不足或安全软件拦截解压的环境中，应使用绿色 ZIP，而不是继续叠加启动器补丁。
 
 ## 2. 为什么需要原生启动器
 
@@ -69,7 +65,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows-releas
 - `userData` 在请求单实例锁之前创建并检查可写性；目录错误与“正常第二实例”分流，前者非零退出。
 - `second-instance` 在异步 `setup()` 完成前不再提前创建窗口；初始化和 IPC 注册结束后才允许建窗，窗口显示逻辑幂等。
 - 内容仓库初始化有 30 秒超时，不会无限持有单实例锁而没有窗口或错误。
-- 安装版与绿色版复用同一个启动器文件。绿色标记只改变数据目录，不再额外复制一个未签名编译副本。
+- 解包版与绿色版复用同一个启动器文件。绿色标记只改变数据目录，不再额外复制一个未签名编译副本。
 - 绿色 ZIP 在专用暂存目录生成；同版本重建不再删除用户可能正在使用的 `release\BUCT-SmartClass-<version>-win-x64\userdata`。
 
 ## 4. 构建与实际启动验收
@@ -80,7 +76,7 @@ npm ci
 npm test
 cd ..
 
-# 默认：安装包 + 绿色 ZIP + SHA-256 + 结构检查 + 实际启动检查
+# 默认：绿色 EXE/ZIP + SHA-256 + 结构检查 + 实际启动检查
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows-release.ps1 -SkipInstall
 
 # 有证书时，任何应签文件未通过 Authenticode 都会使构建失败
@@ -128,16 +124,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-windows-start
 
 > `-CleanupData` 只允许用于全新测试目录。脚本拒绝清理非空或不是本次创建的数据目录；不要对真实用户目录使用。安装版无 `-DataDir` 时会检查真实系统 `%APPDATA%\buct-smartclass-desktop`，若已有工作区会拒绝测试；本地隔离验证请显式使用 `-DataDir`，完整默认工作区验收放在干净 CI/测试用户中。
 
-最终安装包另有独立生命周期验收：
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-windows-installer.ps1 `
-  -InstallerPath release/BUCT-SmartClass-<version>-win-x64-setup.exe `
-  -WorkDir artifacts/windows-installer-e2e `
-  -ReceiptPath artifacts/windows-installer.json
-```
-
-该脚本拒绝在检测到已有 BUCT 安装或同名快捷方式时运行；`WorkDir` 必须不存在。它验证含空格的自定义安装路径、注册路径、桌面与开始菜单快捷方式、安装后真实启动，以及卸载后的安装目录、注册信息和快捷方式清理。绿色 ZIP 另在中文 + 空格的全新路径做启动验收。NSIS 外层可能先返回，脚本会等待内层安装真正完成，最长 5 分钟。安装后的启动不传 `--data-dir`，在干净测试用户中验证默认系统 `userData`；只清理本次新建的工作区，已有默认工作区会拒绝测试。有证书的发布构建追加 `-RequireSignature`，同时验证外层安装包、安装后的启动器/核心和卸载器。
+绿色 ZIP 在中文 + 空格的全新路径做启动验收。默认构建会从最终 ZIP 重新解压，验证结构、实际首窗、初始化期第二实例、renderer bootstrap 和正常退出；测试数据目录只清理本次新建的工作区，已有默认工作区会拒绝测试。
 
 发布 ZIP 前还会检查：不含 `userdata`、锁文件、缓存或测试数据库；ASAR 不超过 64 MiB，且不含嵌套 Electron、构建目录或测试目录。默认构建随后会**从最终 ZIP 重新解压到中文 + 空格路径**，再次执行结构、实际首窗、初始化期第二实例、renderer bootstrap 和正常退出验收，而不是只启动压缩前的暂存目录。
 
@@ -161,9 +148,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-windows-insta
 GitHub Release 目前只构建 Windows 与 Python，因此签名门禁只判断 `WINDOWS_*` 两项 Secret；macOS 的签名/公证完全由维护者本地处理，不进入仓库 CI。配置 Windows 证书后：
 
 - electron-builder 使用 SHA-256 和 RFC 3161 时间戳签名；
-- 验证外层安装包，以及安装生命周期中实际落地的卸载器；
-- 验证安装目录的 `BUCT-SmartClass.exe` 与 `BUCT-SmartClass-Electron.exe`，并检查随包 FFmpeg/FFprobe；
-- 验证绿色暂存目录中的同名启动器和核心；绿色启动器与安装版哈希一致；
+- 验证解包目录的 `BUCT-SmartClass.exe` 与 `BUCT-SmartClass-Electron.exe`，并检查随包 FFmpeg/FFprobe；
+- 验证绿色暂存目录中的同名启动器和核心；绿色启动器与解包版哈希一致；
 - 任一应签文件为 `NotSigned` 或签名无效时，`-RequireSignature` 使发布失败。
 
 证书应向受信任的 CA 或组织认可的代码签名服务申请。EV 证书/云签名服务能否立即减少 SmartScreen 提示取决于其类型、信任和微软信誉机制，项目不作“所有机器永远没有提示”的承诺。
@@ -172,7 +158,7 @@ GitHub Release 目前只构建 Windows 与 Python，因此签名门禁只判断 
 
 - 自签证书：只对明确安装了对应根证书的测试机有效，不会让公众 Windows 自动信任。
 - 修改 exe 名称、图标或版本资源：不会形成 Authenticode 信任。
-- 只签外层 setup.exe：安装后的核心和绿色启动器仍可能显示未签名，必须全部覆盖。
+- 只签启动器外壳：内部 Electron 核心、绿色副本和媒体工具仍可能显示未签名，必须全部覆盖。
 - 让用户关闭 SmartScreen、安装陌生根证书或关闭安全软件：不属于本项目的修复方案。
 
 没有 Windows 证书时仍可构建和运行，Release 会明确标为“Windows 未签名预发布”。此时 SmartScreen 的“未知发布者”是签名信任问题，不等同于启动器崩溃；核对来源与 SHA-256 后是否继续由用户决定。
@@ -182,7 +168,7 @@ GitHub Release 目前只构建 Windows 与 Python，因此签名门禁只判断 
 | 现象 | 分类与处理 |
 |---|---|
 | 直接运行 Electron 核心时 `0x80000003` | 高完整性令牌/UAC 环境的核心启动问题；必须运行外层 `BUCT-SmartClass.exe` |
-| `Error writing temporary file` | 旧式 portable 的 NSIS 外壳无法写 `%TEMP%`；换安装包或绿色 ZIP |
+| `Error writing temporary file` | 旧式 portable 的 NSIS 外壳无法写 `%TEMP%`；换绿色 ZIP |
 | `Lock file can not be created` / 数据目录拒绝访问 | 数据目录权限或安全软件策略；查看错误框中的实际路径，使用可写目录，不要关闭安全防护 |
 | 双击后静默退出且没有窗口 | 新版本应显示非零启动错误；重新构建完整产物，不要混用旧 ZIP、新核心和旧启动器 |
 | “Windows 已保护你的电脑 / 未知发布者” | 未配置可信证书或信誉尚未建立；属于签名信任提示，见上节 |
@@ -195,7 +181,7 @@ Agent/CI 启动与普通桌面双击还必须分开判断：某些自动化执�
 
 | 平台 | 桌面端 | CLI / Agent Skill | 当前边界 |
 |---|---|---|---|
-| Windows 10/11 x64 | NSIS 安装包、绿色 ZIP；原生启动器处理高完整性/UAC 环境 | `sc.cmd` / `python smartclass.py` | 本轮重点验收对象；不声称支持 ARM64 或 32 位 |
+| Windows 10/11 x64 | 绿色 EXE/ZIP，解压直接运行；原生启动器处理高完整性/UAC 环境 | `sc.cmd` / `python smartclass.py` | 本轮重点验收对象；不声称支持 ARM64 或 32 位 |
 | macOS 13+ Apple Silicon | 本地 DMG/ZIP，系统 Keychain、菜单/Dock 与独立媒体工具 | `./sc` / `python3 smartclass.py` | 当前仅 arm64；GitHub 不再运行 macOS CI/CD，构包、签名、公证与发行由维护者本地完成 |
 | macOS/Linux/WSL CLI | 不要求 Electron | `./sc`，优先项目 uv 环境，回退 Python 3.10+ | 核心网络、下载和续传逻辑跨平台；GUI 不承诺 Linux 发行包 |
 

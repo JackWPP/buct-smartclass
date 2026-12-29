@@ -55,7 +55,9 @@ test('capture builds an accurate seek and writes a local PNG outside the rendere
     assert.ok(fs.existsSync(shot.filePath));
     assert.deepEqual(fs.readFileSync(shot.filePath), TINY_PNG);
     const seekIndex = seenArgs.indexOf('-ss');
-    assert.equal(seenArgs[seekIndex + 1], '123.456');
+    assert.equal(seenArgs[seekIndex + 1], '121.456');
+    const secondSeekIndex = seenArgs.indexOf('-ss', seekIndex + 1);
+    assert.equal(seenArgs[secondSeekIndex + 1], '2.000');
     assert.equal(seenArgs[seenArgs.indexOf('-frames:v') + 1], '1');
     assert.ok(shot.filePath.startsWith(path.join(root, 'screenshots', 'lecture_unsafe')));
   } finally {

@@ -55,7 +55,11 @@ desktop/
   src/aggregation.js         课程聚合纯函数（Node 测试与渲染层共用）
   src/media-server.js        127.0.0.1 带令牌的本地 Range 媒体服务器
   src/progressive-stream.js  边下边播远端 Range 代理与签名 URL 刷新
-  src/summarize.js           Magpie/OpenAI-compatible 关键帧/可选转写摘要服务
+  src/multi-view-stream.js   双视角清单与独立分段时间轴
+  src/timeline-frame-service.js 精确时间点预览、单路抽帧与有界缓存
+  src/online-study-input.js  在线多段连续时间轴（不预导出整课）
+  src/study-cli.js           面向其他 Agent 的学习成果读取与导出
+  src/summarize.js           Magpie/DeepSeek/OpenAI-compatible 转写、摘要与持久化
   renderer/                 index.html + styles.css + app.js
   tests/core.test.js        Node 单测
   tests/webvpn.test.js      WebVPN 与下载透传单测
@@ -69,6 +73,41 @@ tests/                      Python 单测（offline / network / download）
 docs/                       文档与脱敏截图
 third_party/licenses/       第三方许可证文本
 ```
+
+### 学习中心与 Agent 接口验收
+
+```bash
+cd desktop && npm test
+cd .. && uv run --frozen python -m unittest discover -s tests -v
+node scripts/ci-static-check.mjs
+
+# 已启动 Electron 且打开远程调试端口后，执行真实控件点击/全屏/双视角/缩放验收
+node scripts/verify-player-e2e.mjs --port 9228 --new-id <真实课程 NewID>
+# 公开录播可免登录验证真实双轨、跨段截图与在线视觉摘要（会调用已配置的模型）
+node scripts/verify-player-e2e.mjs --port 9228 --public-id <公开课程 NewID> --study
+# 登录事件等待与课程发现
+node scripts/verify-player-e2e.mjs --port 9228 --inspect-only --wait-auth
+
+# 其他 Agent 读取桌面已有学习成果，不读取或解密校园会话/API Key
+./sc study list --data-dir <桌面 userData/data>
+./sc study show <NewID> --data-dir <桌面 userData/data>
+./sc study export <NewID> --format markdown --output <目标.md> --data-dir <桌面 userData/data>
+```
+
+完整 Electron 验收使用 CDP `Input.dispatchMouseEvent` 点击实际控件，并保存截图到 `artifacts/player-e2e/`。在线媒体链路的自动测试位于 `online-study-flow.test.js`，覆盖未完成缓存的多段流、跨段抽帧与 SQLite 持久化；本地 ASR、真实校园长课仍单独串行验证，避免并发重负载。
+
+### 真实 ASR 验证
+
+先启动桌面端并开启远程调试端口，在需要测试的课程页面运行：
+
+```bash
+# 密钥仅通过进程环境变量提供，不要写入项目、日志或命令历史
+# BUCT_APP_DATA_DIR 指向桌面 userData/data；DEEPSEEK_API_KEY 由用户本人设置
+node scripts/verify-asr-real-course.mjs
+node scripts/verify-asr-alignment.mjs
+```
+
+`verify-asr-real-course.mjs` 默认从公开双轨课程提取 90 秒真实音频，依次调用 DeepSeek 和单线程本地 SenseVoice，模型缺失时调用现有下载/校验管理器。`verify-asr-alignment.mjs` 使用同一段音频执行本地时间轴 + DeepSeek 校订，检查句段 ID、起止时间和术语修正。结果写入 `artifacts/asr-validation/`，不包含 API Key。可用 `BUCT_ASR_TEST_START`、`BUCT_ASR_TEST_SECONDS`、`BUCT_ASR_COURSE_ID` 和 `BUCT_CDP_PORT` 调整测试片段。
 
 ## 3. 运行 CLI 与测试
 
@@ -148,11 +187,11 @@ Node 测试使用内置 `node:test`，测试文件随功能增加：`core.test.j
 
 ## 5. 构建桌面端
 
-### Windows（x64 安装包 + 绿色 ZIP）
+### Windows（x64 绿色 EXE + ZIP）
 
 ```powershell
 cd desktop
-npm run release:win   # npm ci + 单测 + 安装包 + 绿色 ZIP + 结构/启动验收 + SHA-256
+npm run release:win   # npm ci + 单测 + 绿色 EXE/ZIP + 结构/启动验收 + SHA-256
 
 # 已安装依赖且只需快速重建（在仓库根目录）：
 cd ..
@@ -160,12 +199,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows-releas
 
 # 单独构建：
 cd desktop
-npm run pack                 # 解包目录：release\win-unpacked\
-npm run dist                 # NSIS 安装包（与 dist:win:installer 相同）
-npm run dist:win:portable    # 仅兼容用途：需要可写 TEMP 的旧式单文件便携版
+npm run pack           # 解包目录：release\win-unpacked\
+npm run dist           # 绿色 ZIP（与 dist:win:zip 相同）
+npm run dist:win:portable  # 仅兼容用途：需要可写 TEMP 的旧式单文件便携版
 ```
 
-- 默认产物为 `release\BUCT-SmartClass-<version>-win-x64-setup.exe` 与 `release\BUCT-SmartClass-<version>-win-x64.zip`，均有 `.sha256`。旧式 portable 只有给一键脚本显式加 `-IncludePortable` 才生成，不进入公开 Release。
+- 默认产物为 `release\BUCT-SmartClass-<version>-win-x64.zip` 与 `.sha256`。完整解压后直接运行根目录 `BUCT-SmartClass.exe`，无需安装。旧式 portable 只有给一键脚本显式加 `-IncludePortable` 才生成，不进入公开 Release。
 - `scripts/windows-launcher/prepare.mjs` 生成自定义 Electron 目录：根目录 `BUCT-SmartClass.exe` 是原生启动器，同目录 `BUCT-SmartClass-Electron.exe` 是核心。绿色版在专用 `desktop\build\windows-green\` 暂存，添加 `.buct-green` 后数据写入同目录 `userdata\`；安装版使用默认 Electron `userData`。不要直接运行内部核心。
 - `build.files` 与 `win.files` 都排除 `build/` 与 `tests/`，防止 Windows 平台过滤覆盖全局规则后，自定义 Electron 运行时被再次打入 `app.asar`。`scripts/verify-windows-package.mjs` 另设 64 MiB ASAR 上限，并拒绝嵌套 Electron、开发依赖和旧 `app/` 布局。
 - `scripts/verify-windows-startup.ps1` 会实际启动最终启动器，覆盖环境变量清理、初始化期第二实例、唯一主窗口、`window.smartclass.bootstrap()` 与正常退出；构建随后删除暂存 `userdata`，检查 ZIP 不含用户数据，并从最终 ZIP 重解压到中文/空格路径重复启动验收。`-SkipStartupTest` 仅供受限环境诊断，不能作为发布验收。
@@ -177,7 +216,7 @@ npm run dist:win:portable    # 仅兼容用途：需要可写 TEMP 的旧式单�
 
 ### Windows 自动构建与发布（GitHub Actions）
 
-- PR/main：`.github/workflows/ci.yml` 构建解包目录和 NSIS 安装包，执行 ASAR/布局检查与最终应用实际启动冒烟。
+- PR/main：`.github/workflows/ci.yml` 构建解包目录和绿色 ZIP，执行 ASAR/布局检查与最终应用实际启动冒烟。
 - 标签发布：`.github/workflows/release.yml`，运行环境为 `windows-latest` + Node.js 24；默认发布安装包、绿色 ZIP 和各自 `.sha256`，不再上传 portable。
 - `workflow_dispatch` 可填写已有标签并只保留 Actions artifacts，勾选 `publish` 后才上传到 Release。GitHub 仅运行 Windows + Python，macOS 不再执行 CI/CD；Windows 签名 Secrets、验签范围与预发布规则见 [发布流程](releasing.md)。
 
@@ -238,7 +277,7 @@ shasum -a 256 BUCT-SmartClass-0.5.0-macOS-arm64.dmg BUCT-SmartClass-0.5.0-macOS-
 shasum -a 256 -c SHA256SUMS.txt
 ```
 
-Windows 默认安装包/绿色 ZIP 使用 `Get-FileHash -Algorithm SHA256` 生成 `.sha256`，并分别用 `verify-windows-package.mjs`、`verify-windows-startup.ps1`、`verify-windows-installer.ps1` 做结构、启动和安装生命周期验收。macOS 应用无需解压运行时。界面深度冒烟可临时用 `--remote-debugging-port` 打开 DevTools 目标（注意清理隔离数据目录）。完整自动化测试：`cd desktop && npm test` 与仓库根 `uv run --frozen python -m unittest discover -s tests -v`。
+Windows 绿色 EXE/ZIP 使用 `Get-FileHash -Algorithm SHA256` 生成 `.sha256`，并用 `verify-windows-package.mjs` 与 `verify-windows-startup.ps1` 做结构和实际启动验收；不再把 NSIS 安装生命周期作为交付门禁。macOS 应用无需解压运行时。界面深度冒烟可临时用 `--remote-debugging-port` 打开 DevTools 目标（注意清理隔离数据目录）。完整自动化测试：`cd desktop && npm test` 与仓库根 `uv run --frozen python -m unittest discover -s tests -v`。
 
 ## 6. Skill 安装、修复与发布
 
@@ -325,6 +364,80 @@ Skill 辅助脚本新增/修改后至少执行一次 PowerShell 语法解析（`
 
 - `desktop/package.json` 的 `npm test` 现包含新增的 SQLite 仓库、调度器、分块缓存、引擎-仓库集成、媒体库集成、截图服务与摘要证据校验测试。需要真实 FFmpeg 的 `summary.test.js` 在限制子进程创建的沙箱中可能失败或被阻塞，CI 的正常 runner 会执行完整链路。
 - 若要只跑 CI 中不依赖 FFmpeg 的快速回归，可逐文件运行 `desktop/tests/` 下的新测试；`npm run benchmark:media` 会输出当前播放代理/后续统一引擎的源站字节与回看重复回源指标。
-- Windows 推荐 `npm run release:win` 产出 NSIS 安装包、绿色 ZIP 与各自 `.sha256`；`npm run dist` 与 `npm run dist:win:installer` 等价，旧 portable 仅通过 `dist:win:portable` 或 `-IncludePortable` 显式构建。CI 标签发布流程约定与签名配置见 [releasing.md](releasing.md)。
+- Windows 推荐 `npm run release:win` 产出绿色 EXE/ZIP 与 `.sha256`；`npm run dist` 与 `npm run dist:win:zip` 等价，旧 portable 仅通过 `dist:win:portable` 或 `-IncludePortable` 显式构建。CI 标签发布流程约定与签名配置见 [releasing.md](releasing.md)。
 - 最终安装包用 `scripts/verify-windows-installer.ps1` 做独立安装/快捷方式/启动/卸载验收。NSIS 外层进程可能先返回，不能仅凭它退出就认定安装完成；脚本等待注册信息和卸载器就绪。普通 GUI 无窗口、自动化目录限制和可信签名缺失是三类不同问题，不再统一要求“用管理员终端”或回退 portable。
-- 本地 AI 转写需要提供 `BUCT_WHISPER_CLI` 与 `BUCT_WHISPER_MODEL`，或把工具/模型放到 `<userData>/ai-tools/whisper/` 与 `<userData>/models/ggml-small.bin`。未提供时仍可使用已配置的远程转写模型，否则摘要只基于关键帧并明确标注。
+- 本地 AI 转写优先使用设置页下载的 SenseVoice Small + Silero VAD；也支持 whisper.cpp（`BUCT_WHISPER_CLI` / `BUCT_WHISPER_MODEL`，或 `<userData>/ai-tools/whisper/` 与 `<userData>/models/ggml-small.bin`）以及 DeepSeek/OpenAI-compatible 远程转写。`deepseek-aligned` 额外用本地句段约束 DeepSeek 的文字校订。
+
+## 12. 学习中心开发与真实课程评测
+
+### 新模块
+
+- `desktop/src/model-providers.js`：文本/视觉/ASR provider、模型模态、截断与重试。
+- `desktop/src/transcription-service.js`：统一转写段落、静音分块、逐块缓存和 DeepSeek 校订。
+- `desktop/src/sensevoice-sidecar.js` / `sensevoice-worker.js`：低优先级、默认单线程的本地识别进程。
+- `desktop/src/sensevoice-model-manager.js`：固定模型下载、SHA-256 和白名单解压。
+- `desktop/src/study-document.js` / `study-export.js`：严格证据、分层文档和统一导出。
+- `scripts/verify-study-renderer.mjs`：连接开发版 CDP 后执行真实 renderer 深度验收。
+- `scripts/study-real-course.mjs`：复用生产代码执行真实课程 ASR/总结基准。
+
+桌面测试使用单并发：`cd desktop && npm test`。不要并行运行多个本地 ASR、长视频 FFmpeg、Electron 冒烟或完整构建；SenseVoice 默认单线程且独立低优先级进程，摘要同时只允许一个任务。
+
+### 本地 SenseVoice 路径
+
+生产环境在设置页下载模型即可，无需手工配置。开发评测可复用已下载模型：
+
+```bash
+export BUCT_SENSEVOICE_MODEL_DIR=/path/to/models/sensevoice-small-int8
+export BUCT_SILERO_VAD_PATH=/path/to/models/silero-vad/silero_vad.onnx
+# Windows PowerShell 使用 $env:BUCT_SENSEVOICE_MODEL_DIR / $env:BUCT_SILERO_VAD_PATH
+```
+
+whisper.cpp 兼容路径仍为 `BUCT_WHISPER_CLI` / `BUCT_WHISPER_MODEL`，或 `<userData>/ai-tools/whisper/` 与 `<userData>/models/ggml-small.bin`。
+
+### 真实课程评测
+
+```bash
+# 本地 ASR
+node scripts/study-real-course.mjs --stage asr --asr sensevoice \
+  --work artifacts/real-course-eval/sensevoice --video /path/to/lecture.mp4
+
+# 校订 + 总结（DeepSeek Key 只放当前进程环境，不写文件或命令输出）
+node scripts/study-real-course.mjs --stage summary \
+  --asr deepseek-aligned --asr-model deepseek-flash \
+  --text-provider deepseek --text-model deepseek-flash \
+  --vision-provider none --work artifacts/real-course-eval/aligned \
+  --video /path/to/lecture.mp4
+
+# 同一缓存上追问
+node scripts/study-real-course.mjs --stage summary \
+  --asr deepseek-aligned --asr-model deepseek-flash \
+  --text-provider deepseek --text-model deepseek-flash \
+  --vision-provider none --work artifacts/real-course-eval/aligned \
+  --question "保险公司为什么能够共担风险？" --video /path/to/lecture.mp4
+```
+
+`DEEPSEEK_API_KEY` 仅由 `ModelGateway` 读取并放入 HTTPS `Authorization` 头，不写日志或结果。真实素材、参考听写和输出只放 Git 忽略的 `artifacts/`，不要提交真实姓名、学号、课程画面、Key 或带签名的媒体 URL。
+
+评测至少记录：CER/术语错误（有参考文本时）、句段数、时间精度、RTF、峰值资源占用、失败/恢复、引用合法率、章节覆盖和人工抽样事实错误。成功返回 JSON 不能代替质量验收。
+
+### Electron CDP 深度验收
+
+1. 用 FFmpeg 生成短合成视频，并通过本地文件或支持 Range 的服务提供。
+2. 在隔离数据目录启动：
+
+```bash
+cd desktop
+npm start -- --no-sandbox --remote-debugging-port=9228 --data-dir ../artifacts/electron-study-data
+```
+
+3. 在另一个进程执行：
+
+```bash
+BUCT_SMOKE_VIDEO_URL=file:///absolute/path/test.mp4 node scripts/verify-study-renderer.mjs --port 9228
+```
+
+脚本会验证真实媒体加载、逐字稿跳转、思维导图、自测、章节、AB 状态和模型设置。结束后关闭测试应用并清理隔离数据。Windows 下 `--data-dir` 与目录必须分成两个参数，且应清除 `ELECTRON_RUN_AS_NODE` 而不是把它赋为空字符串。
+
+### 依赖注意事项
+
+思维导图只使用 `markmap-view` 和 D3 的本地浏览器资产，节点数据由本项目生成；不引入 `markmap-lib` 的 HTML 解析依赖链。模型下载解压使用 `tar-stream` + `unbzip2-stream`，仅允许白名单文件。安装前执行 `npm audit` 检查依赖，发布前再执行 `npm ci && npm test`。

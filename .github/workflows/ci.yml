@@ -39,8 +39,8 @@ jobs:
       - name: Run node --check on desktop and scripts modules
         run: node scripts/ci-static-check.mjs
 
-      - name: Validate release versions, notes and installer contract
-        run: node scripts/release-preflight.mjs --require-installer
+      - name: Validate release versions, notes and green ZIP contract
+        run: node scripts/release-preflight.mjs
 
   python:
     name: Python tests and package build
@@ -141,9 +141,9 @@ jobs:
         working-directory: desktop
         run: npm run pack
 
-      - name: Build Windows NSIS installer
+      - name: Build Windows green ZIP
         working-directory: desktop
-        run: npm run dist:win:installer
+        run: npm run dist:win:zip
 
       - name: Verify unpacked Windows executable
         shell: pwsh
@@ -158,13 +158,13 @@ jobs:
             throw "Unpacked executable is empty: $exe"
           }
           $version = (Get-Content -LiteralPath 'desktop/package.json' -Raw | ConvertFrom-Json).version
-          $installer = "release/BUCT-SmartClass-$version-win-x64-setup.exe"
-          if (-not (Test-Path -LiteralPath $installer -PathType Leaf)) {
-            throw "Expected Windows installer was not produced: $installer"
+          $package = "release/BUCT-SmartClass-$version-win-x64.zip"
+          if (-not (Test-Path -LiteralPath $package -PathType Leaf)) {
+            throw "Expected Windows green ZIP was not produced: $package"
           }
-          $installerItem = Get-Item -LiteralPath $installer
-          if ($installerItem.Length -lt 50MB) {
-            throw "Windows installer is unexpectedly small: $($installerItem.Length) bytes"
+          $packageItem = Get-Item -LiteralPath $package
+          if ($packageItem.Length -lt 50MB) {
+            throw "Windows green ZIP is unexpectedly small: $($packageItem.Length) bytes"
           }
           $hash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
           New-Item -ItemType Directory -Path 'artifacts/ci' -Force | Out-Null
@@ -172,8 +172,8 @@ jobs:
             'BUCT-SmartClass.exe'
             "bytes=$($item.Length)"
             "sha256=$hash"
-            "installer=$installer"
-            "installer_bytes=$($installerItem.Length)"
+            "green_zip=$package"
+            "green_zip_bytes=$($packageItem.Length)"
           ) | Set-Content -LiteralPath 'artifacts/ci/windows-pack-smoke.txt' -Encoding utf8
           Write-Host "Verified $exe ($($item.Length) bytes), SHA-256 $hash"
           node scripts/verify-windows-package.mjs --app-dir release/win-unpacked
@@ -189,16 +189,6 @@ jobs:
             -ReceiptPath artifacts/ci/windows-startup.json
           if (-not $?) { throw 'Windows 实际启动验收失败' }
 
-      - name: Verify Windows installer lifecycle
-        shell: pwsh
-        run: |
-          $version = (Get-Content -LiteralPath 'desktop/package.json' -Raw | ConvertFrom-Json).version
-          & scripts/verify-windows-installer.ps1 `
-            -InstallerPath "release/BUCT-SmartClass-$version-win-x64-setup.exe" `
-            -WorkDir artifacts/ci/windows-installer-e2e `
-            -ReceiptPath artifacts/ci/windows-installer.json
-          if (-not $?) { throw 'Windows 安装生命周期验收失败' }
-
       - name: Upload Windows smoke receipt
         if: success()
         uses: actions/upload-artifact@v4
@@ -207,6 +197,5 @@ jobs:
           path: |
             artifacts/ci/windows-pack-smoke.txt
             artifacts/ci/windows-startup.json
-            artifacts/ci/windows-installer.json
           if-no-files-found: error
           retention-days: 7

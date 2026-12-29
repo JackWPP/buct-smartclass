@@ -101,3 +101,79 @@ test('scheduler reports active work per asset and rejects waiters on dispose', a
   await assert.rejects(second.promise, (error) => error instanceof TaskCancelledError);
   release();
 });
+
+test('three background tasks use the default capacity and a seek gets the reserved slot', async () => {
+  const scheduler = new FetchScheduler();
+  assert.equal(scheduler.currentConcurrency, 4);
+  assert.equal(scheduler.maxConcurrency, 6);
+  assert.equal(scheduler.backgroundConcurrency, 3);
+  const started = [];
+  const releases = new Map();
+  const run = (name) => async () => {
+    started.push(name);
+    await new Promise((resolve) => releases.set(name, resolve));
+    return { bytes: 0 };
+  };
+  const background = ['background-1', 'background-2', 'background-3', 'background-4']
+    .map((name) => scheduler.prefetch(name, { assetKey: 'asset', priority: 2, run: run(name) }));
+  await tick();
+  assert.deepEqual(started, ['background-1', 'background-2', 'background-3']);
+  assert.equal(scheduler.stats.peakBackgroundActive, 3);
+
+  const seek = scheduler.scheduleDemand('seek', { assetKey: 'asset', priority: 0, run: run('seek') });
+  await tick();
+  assert.deepEqual(started, ['background-1', 'background-2', 'background-3', 'seek']);
+  assert.equal(scheduler.active.size, 4);
+  releases.get('seek')();
+  await seek.promise;
+  assert.equal(started.includes('background-4'), false, 'the demand slot stays reserved after a seek finishes');
+
+  releases.get('background-1')();
+  await background[0];
+  await tick();
+  assert.deepEqual(started, ['background-1', 'background-2', 'background-3', 'seek', 'background-4']);
+  for (const release of releases.values()) release();
+  await Promise.all(background);
+  scheduler.dispose();
+});
+
+test('active playback limits new background work so a second track has a free slot', async () => {
+  const scheduler = new FetchScheduler({ concurrency: 4, maxConcurrency: 6 });
+  const started = [];
+  const releases = new Map();
+  const run = (name) => async () => {
+    started.push(name);
+    await new Promise((resolve) => releases.set(name, resolve));
+    return { bytes: 0 };
+  };
+  const primary = scheduler.scheduleDemand('primary', { assetKey: 'primary', priority: 0, run: run('primary') });
+  const background = ['look-ahead-1', 'look-ahead-2', 'look-ahead-3']
+    .map((name) => scheduler.prefetch(name, { assetKey: 'primary', priority: 1, run: run(name) }));
+  await tick();
+  assert.deepEqual(started, ['primary', 'look-ahead-1', 'look-ahead-2']);
+
+  const secondary = scheduler.scheduleDemand('secondary', { assetKey: 'secondary', priority: 0, run: run('secondary') });
+  await tick();
+  assert.deepEqual(started, ['primary', 'look-ahead-1', 'look-ahead-2', 'secondary']);
+  assert.equal(scheduler.active.size, 4);
+  for (const release of releases.values()) release();
+  await Promise.all([primary.promise, secondary.promise]);
+  await tick();
+  for (const release of releases.values()) release();
+  await Promise.all(background);
+  scheduler.dispose();
+});
+
+test('a task failure retains adaptive slowdown and resets the success streak', async () => {
+  const scheduler = new FetchScheduler({ concurrency: 4, maxConcurrency: 6 });
+  scheduler.successStreak = 2;
+  const waiter = scheduler.scheduleDemand('broken-chunk', {
+    assetKey: 'asset',
+    run: async () => { throw new Error('mock transport failure'); },
+  });
+  await assert.rejects(waiter.promise, /mock transport failure/);
+  assert.equal(scheduler.currentConcurrency, 3);
+  assert.equal(scheduler.successStreak, 0);
+  assert.equal(scheduler.stats.failed, 1);
+  scheduler.dispose();
+});

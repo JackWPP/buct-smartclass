@@ -36,13 +36,15 @@ function Wait-NativeProcess([string]$FilePath, [string]$Arguments, [int]$Timeout
   $psi.FileName = $FilePath
   $psi.Arguments = $Arguments
   $psi.WorkingDirectory = Split-Path -Parent $FilePath
-  # 与真实双击一致使用 ShellExecute；CreateProcess 会把 NSIS 内层留在某些 Agent/IDE 的受限 Job 中。
-  $psi.UseShellExecute = $true
+  # 当前桌面/Agent 环境中 ShellExecute 可能直接返回而未安装；CreateProcess 配合后续注册/卸载器等待可覆盖 NSIS 内外层。
+  $psi.UseShellExecute = $false
   $process = [Diagnostics.Process]::Start($psi)
+  Write-Host "启动原生进程：$FilePath（PID $($process.Id)）"
   if (-not $process.WaitForExit($TimeoutSec * 1000)) {
     Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
     throw "进程超时：$FilePath $Arguments"
   }
+  Write-Host "原生进程退出：$($process.ExitCode)（PID $($process.Id)）"
   return $process.ExitCode
 }
 

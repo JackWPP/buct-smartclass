@@ -73,7 +73,7 @@ test('SummaryService extracts frames, calls OpenAI-compatible chat, caches resul
         } else {
           content = JSON.stringify({
             overview: '这是一段蓝色画面的测试课程。',
-            keyPoints: ['蓝色画面', '测试视频'],
+            keyPointItems: [{ text: '蓝色画面', evidence: ['F001'] }, { text: '测试视频', evidence: ['F001'] }],
             sections: [{ start: '0:00', end: '0:03', title: '测试片段', summary: '画面保持纯蓝色。' }],
             terms: [{ term: '测试', explanation: '用于验证摘要链路。' }],
             questions: ['这段视频的主色调是什么？'],

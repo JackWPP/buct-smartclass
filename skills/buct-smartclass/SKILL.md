@@ -1,6 +1,6 @@
 ---
 name: buct-smartclass
-description: "使用本仓库的 BUCT 智慧课堂 CLI（sc.cmd / ./sc / python smartclass.py / uv run --frozen buct-smartclass）完成网络诊断、WebVPN 认证、扫码登录、课程检索、录播解析、断点续传/跳过已完成文件与多段合并校验。当用户要查看 buct.smartclass.cn 的本人录播、下载课程录播（主画面/课件录屏/全部机位）、在校外经 WebVPN 访问，或排查 DNS/代理、登录、下载、合并问题时使用。"
+description: "使用本仓库的 BUCT 智慧课堂 CLI（sc.cmd / ./sc / python smartclass.py / uv run --frozen buct-smartclass）完成网络诊断、WebVPN 认证、扫码登录、课程检索、录播解析、断点续传/跳过已完成文件与多段合并校验，并以纯 JSON 发现、读取和导出桌面端已生成的转写、总结、带图笔记与复习学习包。当用户要查看或下载 buct.smartclass.cn 录播、复用本地学习成果、在校外经 WebVPN 访问，或排查 DNS/代理、登录、下载、合并问题时使用。"
 ---
 
 # BUCT 智慧课堂录播下载（Agent Skill）
@@ -15,6 +15,7 @@ description: "使用本仓库的 BUCT 智慧课堂 CLI（sc.cmd / ./sc / python 
 - 用户要查看自己在 BUCT 智慧课堂的录播列表，或某门课有哪些录播。
 - 用户要把某节录播下载成本地 MP4：默认主画面、课件录屏（VGA）或全部机位。
 - 用户要续传/重试之前中断的下载，或核对已下载文件的位置、大小、时长。
+- 用户或其他 Agent 要发现、读取、再利用桌面端已生成的转写、总结、带图笔记，或导出 Markdown/Obsidian/JSON/ZIP 学习包。
 - 用户遇到本工具“未登录/会话过期/合并失败/缺 ffmpeg/该录播不支持”等问题需要排查。
 - 用户处于 Clash/代理环境，出现 DNS 解析失败、198.18.x.x 伪 IP、资源 HEAD/下载失败。
 - 用户在校外，直连不可用，希望通过 BUCT 网页版 VPN（WebVPN）访问智慧课堂。
@@ -64,6 +65,23 @@ description: "使用本仓库的 BUCT 智慧课堂 CLI（sc.cmd / ./sc / python 
 - 机器可读：`whoami --json`、`courses --json`、`inspect --json`；但 stdout 前后仍可能带人类可读行（如 `[解析] NewID=...`、`共 N 条...`），**整段 stdout 不是严格单一 JSON**。优先读文件：`.smartclass/courses.json`（`{base_url, saved_at, mode, count, items[]}`）和录播目录里的 `video.json`（`download --dry-run` 也会生成它）。
 - 退出码：`0` 成功（含 `--dry-run`、`--list-tracks`、`--track all` 完成、`doctor` 发现至少一条可用路径）；`1` 业务/网络/WebVPN 错误或 `doctor` 无可用路径；`2` 下载已落盘但合并或时长校验失败（参数用法错误也是 2，看输出区分）；`130` 被 Ctrl+C 中断，`.part` 保留。
 - `courses` 会把最近一次列表写入 `.smartclass/courses.json`；`inspect 1`/`download 1` 的序号只对这份**最近缓存**有效。`--limit` 会截断缓存；要下载更靠后的课，去掉 `--limit` 重跑 `courses`，或直接传 NewID / 播放页 URL。
+
+## 本地学习成果（其他 Agent 可调用）
+
+已有桌面转写、总结、个人笔记或截图时，使用 `study`，无需登录或 API Key，也不要重新生成摘要：
+
+```powershell
+.\sc.cmd study list --data-dir "<桌面 userData/data>"
+.\sc.cmd study show "<NewID>" --data-dir "<桌面 userData/data>"
+.\sc.cmd study export "<NewID>" --format markdown --output "D:\review\lesson.md" --data-dir "<桌面 userData/data>"
+.\sc.cmd study export "<NewID>" --format zip --output "D:\review\lesson.zip" --data-dir "<桌面 userData/data>"
+```
+
+- `list` / `show` / `export` 成功时 stdout 是单一 JSON，顶层 `schemaVersion` 当前为 `1`；错误以 JSON 写 stderr。其他 Agent 应先 `list` 选择 `newId`，再 `show` 读取真实原文、时间戳、章节、证据和自测，或 `export` 后继续处理产物。
+- `markdown` / `obsidian` 会附相对路径证据图、课堂截图与个人笔记；`zip` 是含字幕、结构化文档和图片的完整学习包；`json` 供结构化再利用。
+- `--data-dir` 直接对应仓储的 `userData/data`（不是 GUI 的 `userData` 根）。直接运行 `node scripts/study-cli.mjs ...` 时必须显式传它或设置 `BUCT_APP_DATA_DIR`；`sc study` 只回退到已存在的桌面常用目录。摘要实际位于 `<data-dir>/summaries.json`。
+- 该接口只读已有成果，除导出目标外不写数据，不读取会话/加密 Key，不调用 AI，不输出原始媒体 URL 或截图本机路径。它是 CLI/Skill 接口，不是 MCP server。
+- 字段、导出布局、错误码及安全边界详见 `references/study-api.md`。其他 Agent 可在 `show` 结果上继续整理复习计划或练习，但应保留证据编号并核对 `limitations`。
 
 ## 端到端工作流
 
@@ -271,5 +289,6 @@ pwsh -File "<本 skill 目录>\scripts\verify-download.ps1" -Path "<[产物] 路
 
 ## 参考
 
-- `references/cli-reference.md`：全部子命令/参数、退出码、产物结构、JSON 字段、状态文件、接口速查。
+- `references/cli-reference.md`：下载相关子命令/参数、退出码、产物结构、JSON 字段、状态文件、接口速查。
+- `references/study-api.md`：本地学习成果 `list/show/export` 的稳定 JSON schema、图片附件与安全边界。
 - 仓库 `README.md`：项目说明、实测记录与限制。

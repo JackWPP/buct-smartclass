@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: blob: https://*.smartclass.cn:* https://*.smartclass.cn; media-src 'self' blob: http://127.0.0.1:*; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self' data:; connect-src 'none';">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>BUCT 智慧课堂录播下载器</title>
+  <title>BUCT 智慧课堂 · 播放与复习助手</title>
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -22,7 +22,7 @@
 
       <div class="nav-label">工作台</div>
       <nav class="nav" aria-label="主导航">
-        <button class="nav-item active" data-nav="courses" type="button">
+        <button class="nav-item" data-nav="courses" type="button">
           <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="4" y="5" width="16" height="14" rx="3" stroke="currentColor" stroke-width="1.8"/><path d="M9 10.5 12 13l4-4.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
           <span>课程库</span>
           <span class="nav-count" id="navCourseCount">—</span>
@@ -32,9 +32,9 @@
           <span>课程聚合</span>
           <span class="nav-count" id="navGroupCount">—</span>
         </button>
-        <button class="nav-item" data-nav="player" type="button">
+        <button class="nav-item active" data-nav="player" type="button">
           <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="8.2" stroke="currentColor" stroke-width="1.8"/><path d="M10 8.8v6.4l5-3.2-5-3.2Z" fill="currentColor"/></svg>
-          <span>本地播放器</span>
+          <span>学习中心</span>
           <span class="nav-count accent" id="navMediaCount">0</span>
         </button>
         <button class="nav-item" data-nav="favorites" type="button">
@@ -81,8 +81,8 @@
     <main class="main">
       <header class="topbar">
         <div class="page-heading">
-          <span class="eyebrow" id="pageEyebrow">LIBRARY</span>
-          <h1 id="pageTitle">课程录播</h1>
+          <span class="eyebrow" id="pageEyebrow">PLAYER &amp; REVIEW</span>
+          <h1 id="pageTitle">学习中心</h1>
         </div>
         <div class="topbar-actions">
           <button class="ghost-btn vpn-trigger" id="webvpnBtn" type="button" title="校外访问与 WebVPN 透传设置">
@@ -278,9 +278,9 @@
           <div id="playerLibraryView">
             <div class="downloads-hero player-hero">
               <div>
-                <span class="hero-kicker">MEDIA PLAYER &amp; CACHE</span>
-                <h2>缓存、收藏、标签，都在一个播放器里。</h2>
-                <p>未缓存课程也能直接在线播放；支持续播、倍速、快捷键、同课程连播，以及可选的边播边存。</p>
+                <span class="hero-kicker">MEDIA PLAYER &amp; REVIEW</span>
+                <h2>打开即播，教师与课件同框复习。</h2>
+                <p>最近播放与最近课程优先展示；在线课程直接播放，本地课程离线续播，双视角共享同一条时间轴。</p>
               </div>
               <div class="download-stats">
                 <div class="stat-card"><span id="playerCount">0</span><small>可播放</small></div>
@@ -296,7 +296,7 @@
                 <i aria-hidden="true"></i>
               </label>
               <label class="switch-row" for="autoplayNextToggle">
-                <span><strong>自动连播</strong><small>播完当前录播后，自动继续同课程的下一节本地视频。</small></span>
+                <span><strong>自动连播</strong><small>播完当前录播后，自动继续同课程的下一节可播放视频。</small></span>
                 <input id="autoplayNextToggle" type="checkbox">
                 <i aria-hidden="true"></i>
               </label>
@@ -305,23 +305,25 @@
                 AI 摘要设置
               </button>
             </div>
+            <div id="playerRecentSection" class="player-recent-section"></div>
             <div class="library-toolbar player-toolbar">
               <div class="filter-chips" id="playerScopeChips">
                 <button class="filter-chip active" data-scope="all" type="button">全部</button>
+                <button class="filter-chip" data-scope="online" type="button">在线课程</button>
                 <button class="filter-chip" data-scope="local" type="button">已下载</button>
                 <button class="filter-chip" data-scope="cache" type="button">已缓存</button>
                 <button class="filter-chip" data-scope="favorites" type="button">我的收藏</button>
               </div>
               <div class="search-box">
                 <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="11" cy="11" r="6.2" stroke="currentColor" stroke-width="1.8"/><path d="m16 16 4 4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
-                <input id="playerSearchInput" type="search" autocomplete="off" spellcheck="false" placeholder="搜索标题、课程或标签…">
+                <input id="playerSearchInput" type="search" autocomplete="off" spellcheck="false" placeholder="搜索在线课程、本地视频或标签…">
               </div>
             </div>
             <div id="playerTagFilters" class="tag-filter-row"></div>
             <div class="list-head">
               <div class="list-head-left">
-                <h3>本地媒体库</h3>
-                <span id="playerListMeta">还没有本地视频</span>
+                <h3 id="playerListTitle">最近课程 · 在线与本地</h3>
+                <span id="playerListMeta">正在整理可播放课程…</span>
               </div>
               <div class="list-head-right" id="playerListHint"></div>
             </div>
@@ -333,7 +335,7 @@
               <button class="ghost-btn" id="theaterBackBtn" type="button">← 返回媒体库</button>
               <div class="theater-heading">
                 <span class="eyebrow" id="theaterCourseLabel">NOW PLAYING</span>
-                <strong id="theaterHeaderTitle">本地播放器</strong>
+                <strong id="theaterHeaderTitle">学习中心</strong>
               </div>
               <div class="theater-head-actions">
                 <button class="ghost-btn" id="openFolderFromPlayer" type="button">打开文件夹</button>
@@ -341,35 +343,66 @@
             </div>
             <div class="theater-layout">
               <main class="theater-main">
-                <section class="video-shell" id="videoShell">
-                  <video id="videoPlayer" playsinline preload="metadata"></video>
-                  <div class="video-loading hidden" id="videoLoading"><span class="spinner"></span><span id="videoLoadingText">正在准备播放…</span></div>
-                  <div class="video-error hidden" id="videoError">
-                    <strong id="videoErrorTitle">播放失败</strong>
-                    <span id="videoErrorText">请检查本地文件或重新连接。</span>
-                    <button class="ghost-btn" id="videoRetryBtn" type="button">重试</button>
+                <section class="video-shell" id="videoShell" data-view-mode="single" data-primary-track="VGA">
+                  <div class="video-stage" id="videoStage" data-view-mode="single">
+                    <div class="video-pane primary" id="primaryVideoPane">
+                      <span class="video-pane-label" id="primaryTrackLabel">课件录屏</span>
+                      <video id="videoPlayer" playsinline preload="metadata" aria-label="主画面"></video>
+                    </div>
+                    <div class="video-pane secondary" id="secondaryVideoPane" hidden>
+                      <span class="video-pane-label" id="secondaryTrackLabel">教师画面</span>
+                      <span class="video-pane-audio">静音 · 同步播放</span>
+                      <video id="secondaryVideoPlayer" playsinline preload="metadata" muted aria-label="次画面，静音"></video>
+                    </div>
+                    <div class="video-loading hidden" id="videoLoading"><span class="spinner"></span><span id="videoLoadingText">正在准备播放…</span></div>
+                    <div class="video-error hidden" id="videoError">
+                      <strong id="videoErrorTitle">播放失败</strong>
+                      <span id="videoErrorText">请检查本地文件或重新连接。</span>
+                      <button class="ghost-btn" id="videoRetryBtn" type="button">重试</button>
+                    </div>
+                    <button class="video-center-play" id="videoCenterPlay" type="button" aria-label="播放"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M8 6.8v10.4l9-5.2-9-5.2Z" fill="currentColor"/></svg></button>
                   </div>
-                  <button class="video-center-play" id="videoCenterPlay" type="button" aria-label="播放">▶</button>
                   <div class="video-controls" id="videoControls">
-                    <div class="seek-wrap">
+                    <div class="view-control-row" id="viewControls">
+                      <div class="view-mode-switch" role="group" aria-label="视角布局">
+                        <button class="active" id="singleViewBtn" data-view-mode="single" type="button" aria-pressed="true"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="4" y="5" width="16" height="14" rx="2" stroke="currentColor" stroke-width="1.7"/></svg>单视角</button>
+                        <button id="focusViewBtn" data-view-mode="focus" type="button" aria-pressed="false" title="主视角全幅显示，另一视角以小窗同步播放" disabled><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2" stroke="currentColor" stroke-width="1.7"/><rect x="12" y="11" width="7" height="6" rx="1" fill="currentColor"/></svg>聚合</button>
+                        <button id="compareViewBtn" data-view-mode="compare" type="button" aria-pressed="false" disabled><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3" y="5" width="8" height="14" rx="1.5" stroke="currentColor" stroke-width="1.7"/><rect x="13" y="5" width="8" height="14" rx="1.5" stroke="currentColor" stroke-width="1.7"/></svg>教师 + 课件</button>
+                      </div>
+                      <div class="track-switch" id="trackSwitch" role="group" aria-label="主画面视角"></div>
+                      <button class="view-action-btn" id="swapTracksBtn" type="button" title="交换主次画面" aria-label="交换主次画面" disabled><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M7 7h11m0 0-3-3m3 3-3 3M17 17H6m0 0 3 3m-3-3 3-3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>交换</button>
+                      <details class="player-tags-menu" id="playerTagsMenu">
+                        <summary class="view-action-btn" title="管理本课标签" aria-label="管理本课标签"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 5h6l10 10-5 5L5 10V5Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><circle cx="8" cy="8" r="1.2" fill="currentColor"/></svg>标签 <span class="tag-count" id="playerTagCount">0</span></summary>
+                        <div class="player-tags-popover">
+                          <div class="player-tags-popover-head"><strong>本课标签</strong><small>用于筛选与复习</small></div>
+                          <div class="tag-list" id="theaterTags"></div>
+                          <div class="tag-suggestions"><button type="button" data-tag-suggestion="重点">+ 重点</button><button type="button" data-tag-suggestion="待复习">+ 待复习</button><button type="button" data-tag-suggestion="难点">+ 难点</button></div>
+                          <form class="tag-form" id="addTagForm"><input id="addTagInput" type="text" maxlength="24" placeholder="自定义标签，回车添加" aria-label="自定义标签"><button type="submit">添加</button></form>
+                        </div>
+                      </details>
+                      <span class="view-status" id="viewStatus">单视角</span>
+                    </div>
+                    <div class="seek-wrap" id="seekWrap">
+                      <div class="seek-preview hidden" id="seekPreview"><img id="seekPreviewImage" alt="时间点画面预览"><span id="seekPreviewTime">0:00</span></div>
                       <div class="seek-track">
                         <div class="seek-buffered" id="seekBuffered"></div>
                         <div class="seek-played" id="seekPlayed"></div>
+                        <div class="chapter-markers" id="chapterMarkers"></div>
                         <input id="seekInput" type="range" min="0" max="1000" step="1" value="0" aria-label="播放进度">
                       </div>
                     </div>
                     <div class="control-row">
-                      <button class="player-icon-btn play" id="playPauseBtn" type="button" aria-label="播放/暂停">▶</button>
-                      <button class="player-icon-btn" id="skipBackBtn" type="button" title="快退 10 秒">−10s</button>
-                      <button class="player-icon-btn" id="skipForwardBtn" type="button" title="快进 10 秒">+10s</button>
+                      <button class="player-icon-btn play" id="playPauseBtn" type="button" aria-label="播放/暂停"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M8 6.8v10.4l9-5.2-9-5.2Z" fill="currentColor"/></svg></button>
+                      <button class="player-icon-btn icon-only" id="skipBackBtn" type="button" title="快退 10 秒" aria-label="快退 10 秒"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M5 8V4m0 4h4M5.4 8a7.5 7.5 0 1 1-.1 7.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><text x="8" y="15" fill="currentColor" font-size="7">10</text></svg></button>
+                      <button class="player-icon-btn icon-only" id="skipForwardBtn" type="button" title="快进 10 秒" aria-label="快进 10 秒"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M19 8V4m0 4h-4m3.6 0a7.5 7.5 0 1 0 .1 7.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><text x="9" y="15" fill="currentColor" font-size="7">10</text></svg></button>
                       <span class="player-time" id="timeLabel">0:00 / 0:00</span>
                       <span class="control-spacer"></span>
                       <span class="part-pill hidden" id="partLabel"></span>
-                      <button class="player-icon-btn" id="prevMediaBtn" type="button" title="上一节">⏮</button>
-                      <button class="player-icon-btn" id="nextMediaBtn" type="button" title="下一节">⏭</button>
-                      <button class="player-icon-btn" id="muteBtn" type="button" title="静音">🔊</button>
-                      <input class="volume-range" id="volumeInput" type="range" min="0" max="1" step="0.05" value="1" aria-label="音量">
-                      <select class="rate-select" id="playbackRateSelect" aria-label="播放倍速">
+                      <div class="volume-control">
+                        <button class="player-icon-btn icon-only" id="muteBtn" type="button" title="静音" aria-label="静音"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M5 10v4h3l4 3V7l-4 3H5Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M15 9.5a4 4 0 0 1 0 5M17.5 7a7.5 7.5 0 0 1 0 10" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></button>
+                        <input class="volume-range" id="volumeInput" type="range" min="0" max="1" step="0.05" value="1" aria-label="音量">
+                      </div>
+                      <select class="rate-select" id="playbackRateSelect" aria-label="播放倍速" title="播放倍速">
                         <option value="0.5">0.5×</option>
                         <option value="0.75">0.75×</option>
                         <option value="1" selected>1×</option>
@@ -377,9 +410,20 @@
                         <option value="1.5">1.5×</option>
                         <option value="1.75">1.75×</option>
                         <option value="2">2×</option>
+                        <option value="2.5">2.5×</option>
+                        <option value="3">3×</option>
                       </select>
-                      <button class="player-icon-btn" id="pipBtn" type="button" title="画中画">画中画</button>
-                      <button class="player-icon-btn" id="fullscreenBtn" type="button" title="全屏">全屏</button>
+                      <button class="player-icon-btn" id="abLoopBtn" type="button" title="设置 A/B 循环（A）">AB 循环</button>
+                      <button class="player-icon-btn icon-only" id="pipBtn" type="button" title="画中画" aria-label="画中画"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="2" stroke="currentColor" stroke-width="1.7"/><rect x="12" y="11" width="6.5" height="5" rx="1" fill="currentColor"/></svg></button>
+                      <button class="player-icon-btn icon-only" id="fullscreenBtn" type="button" title="全屏" aria-label="进入全屏" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M8.5 4H4v4.5M15.5 4H20v4.5M20 15.5V20h-4.5M8.5 20H4v-4.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+                      <details class="player-more" id="playerMore">
+                        <summary class="player-icon-btn icon-only" title="更多播放控制" aria-label="更多播放控制"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="5" cy="12" r="1.5" fill="currentColor"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/><circle cx="19" cy="12" r="1.5" fill="currentColor"/></svg></summary>
+                        <div class="player-more-menu">
+                          <button id="prevMediaBtn" type="button">上一节</button>
+                          <button id="nextMediaBtn" type="button">下一节</button>
+                          <button id="shortcutHelpBtn" type="button">快捷键</button>
+                        </div>
+                      </details>
                     </div>
                   </div>
                 </section>
@@ -393,16 +437,15 @@
                     <button class="round-btn fav" id="theaterFavBtn" type="button" title="收藏">★</button>
                   </div>
                   <div class="player-resume-info" id="playerResumeInfo"></div>
-                  <div class="player-tags-row">
-                    <span class="tag-label">标签</span>
-                    <div class="tag-list" id="theaterTags"></div>
-                    <form class="tag-form" id="addTagForm">
-                      <input id="addTagInput" type="text" maxlength="24" placeholder="添加标签，回车保存">
-                      <button type="submit">添加</button>
-                    </form>
-                  </div>
                   <div class="player-cache-row" id="playerCacheRow"></div>
                 </section>
+                <nav class="study-tabs" id="studyTabs" aria-label="复习工作台">
+                  <button class="active" data-study-tab="notes" type="button">复习笔记</button>
+                  <button data-study-tab="transcript" type="button">逐字稿</button>
+                  <button data-study-tab="mindmap" type="button">思维导图</button>
+                  <button data-study-tab="review" type="button">自测问答</button>
+                </nav>
+                <div class="study-panel" id="studyPanelNotes" data-study-panel="notes">
                 <section class="notes-card" id="notesCard">
                   <div class="notes-head">
                     <div>
@@ -434,6 +477,43 @@
                   </div>
                   <div class="summary-status hidden" id="summaryStatus"></div>
                   <div id="summaryResult"></div>
+                  <div class="summary-export-bar" id="summaryExportBar">
+                    <span>导出：</span>
+                    <button class="tiny-btn" data-export="markdown" type="button">Markdown</button>
+                    <button class="tiny-btn" data-export="obsidian" type="button">Obsidian</button>
+                    <button class="tiny-btn" data-export="zip" type="button">完整学习包</button>
+                    <button class="tiny-btn" data-export="json" type="button">JSON</button>
+                  </div>
+                </section>
+                </div>
+                <section class="summary-card study-panel hidden" id="transcriptCard" data-study-panel="transcript">
+                  <div class="summary-head">
+                    <div><span class="soft-badge">SEARCHABLE TRANSCRIPT</span><h3>课程逐字稿</h3><p>点击原句回跳；句级与块级时间会明确区分。</p></div>
+                    <div class="summary-actions"><button class="tiny-btn" data-export="srt" type="button">导出 SRT</button><button class="tiny-btn" data-export="vtt" type="button">导出 VTT</button></div>
+                  </div>
+                  <div class="transcript-toolbar">
+                    <input id="transcriptSearch" type="search" placeholder="搜索本课原句…" aria-label="搜索逐字稿">
+                    <label class="check-inline"><input id="transcriptFollow" type="checkbox" checked> 跟随播放</label>
+                  </div>
+                  <div class="transcript-status" id="transcriptStatus"></div>
+                  <div class="transcript-list" id="transcriptList"></div>
+                </section>
+                <section class="summary-card study-panel hidden" id="mindmapCard" data-study-panel="mindmap">
+                  <div class="summary-head">
+                    <div><span class="soft-badge">EVIDENCE MINDMAP</span><h3>课程思维导图</h3><p>由已校验章节生成，节点可折叠、缩放并回跳。</p></div>
+                    <div class="summary-actions"><button class="tiny-btn" data-export="markmap" type="button">Markmap</button><button class="tiny-btn" data-export="svg" type="button">SVG</button><button class="tiny-btn" data-export="png" type="button">PNG</button></div>
+                  </div>
+                  <div class="mindmap-status" id="mindmapStatus">生成复习文档后显示思维导图。</div>
+                  <div class="mindmap-canvas-wrap" id="mindmapCanvasWrap"><svg id="mindmapCanvas" class="markmap" role="img" aria-label="课程思维导图"></svg></div>
+                </section>
+                <section class="summary-card study-panel hidden" id="reviewCard" data-study-panel="review">
+                  <div class="summary-head"><div><span class="soft-badge">ACTIVE RECALL</span><h3>自测与课程问答</h3><p>先作答再查看答案；答错可回到对应原文。</p></div></div>
+                  <div class="self-test-list" id="selfTestList"></div>
+                  <div class="course-qa">
+                    <h3>追问这节课</h3>
+                    <div class="course-qa-form"><textarea id="courseQuestion" rows="2" maxlength="1000" placeholder="例如：这个公式的适用条件是什么？"></textarea><button class="primary-btn small" id="askCourseBtn" type="button">依据原文回答</button></div>
+                    <div class="course-answer" id="courseAnswer"></div>
+                  </div>
                 </section>
               </main>
               <aside class="theater-side">
@@ -472,6 +552,18 @@
         <div id="webvpnModalBody"></div>
       </section>
     </div>
+    <div id="shortcutBackdrop" class="vpn-backdrop hidden" aria-hidden="true">
+      <section class="vpn-modal shortcut-modal" role="dialog" aria-modal="true" aria-labelledby="shortcutTitle">
+        <div class="summary-modal-head"><div><span class="soft-badge">KEYBOARD</span><h2 id="shortcutTitle">播放器快捷键</h2></div><button class="round-btn" id="shortcutCloseBtn" type="button" aria-label="关闭">×</button></div>
+        <div class="shortcut-grid">
+          <span><kbd>Space</kbd> / <kbd>K</kbd></span><span>播放 / 暂停</span><span><kbd>J</kbd> / <kbd>L</kbd></span><span>快退 / 快进 10 秒</span>
+          <span><kbd>←</kbd> / <kbd>→</kbd></span><span>快退 / 快进 5 秒</span><span><kbd>,</kbd> / <kbd>.</kbd></span><span>暂停后逐帧</span>
+          <span><kbd>[</kbd> / <kbd>]</kbd></span><span>降低 / 提高倍速</span><span><kbd>A</kbd></span><span>设置 A 点、B 点或取消循环</span>
+          <span><kbd>N</kbd></span><span>记录当前时刻</span><span><kbd>C</kbd></span><span>截取当前画面</span>
+          <span><kbd>0</kbd>–<kbd>9</kbd></span><span>跳到课程对应百分比</span><span><kbd>F</kbd> / <kbd>M</kbd></span><span>全屏 / 静音</span>
+        </div>
+      </section>
+    </div>
     <div id="summaryBackdrop" class="vpn-backdrop hidden" aria-hidden="true">
       <section class="vpn-modal summary-modal" id="summaryModal" role="dialog" aria-modal="true" aria-labelledby="summaryDialogTitle">
         <div class="summary-modal-head">
@@ -483,51 +575,64 @@
           <button class="round-btn" id="summaryModalClose" type="button" aria-label="关闭">×</button>
         </div>
         <form id="summarySettingsForm" class="summary-settings-form">
-          <label>
-            <span>服务地址（OpenAI-compatible Base URL）</span>
-            <input id="summaryBaseUrl" type="url" required placeholder="http://127.0.0.1:3425/v1">
-            <small>非本机地址必须使用 HTTPS。</small>
-          </label>
+          <section class="ai-role-section">
+            <h3>文本总结模型</h3>
+            <div class="form-row three">
+              <label><span>提供方</span><select id="summaryTextProvider" data-provider-role="text"><option value="magpie">Magpie</option><option value="deepseek">DeepSeek</option><option value="openai-compatible">OpenAI-compatible</option></select></label>
+              <label><span>Base URL</span><input id="summaryTextBaseUrl" type="url" required></label>
+              <label><span>模型</span><input id="summaryTextModel" type="text" required list="summaryTextModelList"></label>
+            </div>
+            <datalist id="summaryTextModelList"></datalist>
+            <div class="form-row">
+              <label><span>文本 API Key（留空不修改）</span><input id="summaryTextApiKey" type="password" autocomplete="off"></label>
+              <div class="ai-role-actions"><button class="ghost-btn" data-load-models="text" type="button">加载模型</button><button class="ghost-btn" data-test-provider="text" type="button">测试文本</button></div>
+            </div>
+          </section>
+          <section class="ai-role-section">
+            <h3>视觉理解模型</h3>
+            <label class="check-inline"><input id="summaryVisionEnabled" type="checkbox" checked> 启用关键帧与画面理解（纯文本模型请关闭）</label>
+            <div class="form-row three">
+              <label><span>提供方</span><select id="summaryVisionProvider" data-provider-role="vision"><option value="magpie">Magpie</option><option value="deepseek">DeepSeek</option><option value="openai-compatible">OpenAI-compatible</option></select></label>
+              <label><span>Base URL</span><input id="summaryVisionBaseUrl" type="url"></label>
+              <label><span>模型</span><input id="summaryVisionModel" type="text" list="summaryVisionModelList"></label>
+            </div>
+            <datalist id="summaryVisionModelList"></datalist>
+            <div class="form-row">
+              <label><span>视觉 API Key（留空不修改）</span><input id="summaryVisionApiKey" type="password" autocomplete="off"></label>
+              <div class="ai-role-actions"><button class="ghost-btn" data-load-models="vision" type="button">加载模型</button><button class="ghost-btn" data-test-provider="vision" type="button">测试视觉</button></div>
+            </div>
+          </section>
+          <section class="ai-role-section">
+            <h3>语音转写</h3>
+            <div class="form-row three">
+              <label><span>引擎</span><select id="summaryAsrProvider"><option value="sensevoice">本地 SenseVoice Small</option><option value="deepseek">DeepSeek ASR</option><option value="deepseek-aligned">DeepSeek 校订 + 本地时间轴</option><option value="magpie">Magpie 转写</option><option value="openai-compatible">OpenAI-compatible 转写</option><option value="whisper.cpp">本地 whisper.cpp</option><option value="none">不转写</option></select></label>
+              <label><span>Base URL</span><input id="summaryAsrBaseUrl" type="url"></label>
+              <label><span>转写模型</span><input id="summaryAsrModel" type="text"></label>
+            </div>
+            <div class="form-row">
+              <label><span>ASR API Key（留空不修改）</span><input id="summaryAsrApiKey" type="password" autocomplete="off"></label>
+              <div class="ai-role-actions"><button class="ghost-btn" data-test-provider="asr" type="button">测试转写</button></div>
+            </div>
+            <div class="local-model-row"><span id="sensevoiceModelStatus">正在检查本地 SenseVoice 模型…</span><button class="ghost-btn" id="sensevoiceDownloadBtn" type="button">下载本地模型</button></div>
+            <small>DeepSeek ASR 单块最长 120 秒且不返回句级时间；本地 SenseVoice 用于精确逐句回跳。</small>
+          </section>
+          <label class="check-inline"><input id="summarySceneDetect" type="checkbox" checked> 优先场景切换并去除相似画面（静态课件自动定时兜底）</label>
           <div class="form-row">
-            <label>
-              <span>视觉/摘要模型</span>
-              <input id="summaryChatModel" type="text" required list="summaryModelList" placeholder="auto/qwen4-max">
-            </label>
-            <button class="ghost-btn load-models-btn" id="loadModelsBtn" type="button">从服务加载模型</button>
+            <label><span>最多关键帧</span><input id="summaryMaxFrames" type="number" min="6" max="240" step="1" value="36"></label>
+            <label><span>抽帧间隔（秒，0 为自动）</span><input id="summaryFrameInterval" type="number" min="0" max="1800" step="5" value="0"></label>
           </div>
-          <datalist id="summaryModelList"></datalist>
-          <div class="form-row">
-            <label>
-              <span>语音转写模型（可选）</span>
-              <input id="summaryTranscribeModel" type="text" placeholder="留空自动尝试本地 Whisper；也可填 local 或服务模型名">
-            </label>
-            <label>
-              <span>最多关键帧</span>
-              <input id="summaryMaxFrames" type="number" min="6" max="48" step="1" value="24">
-            </label>
-          </div>
-          <div class="form-row">
-            <label>
-              <span>抽帧间隔（秒，0 为自动）</span>
-              <input id="summaryFrameInterval" type="number" min="0" max="1800" step="5" value="0">
-            </label>
-            <label>
-              <span>API Key（可选）</span>
-              <input id="summaryApiKey" type="password" autocomplete="off" placeholder="留空则不修改">
-            </label>
-          </div>
-          <label class="check-inline"><input id="summaryClearApiKey" type="checkbox"> 清除已保存的 API Key</label>
+          <label class="check-inline"><input id="summaryClearApiKey" type="checkbox"> 清除文本、视觉和 ASR 三类已保存 Key</label>
           <div class="summary-settings-status" id="summarySettingsStatus"></div>
-          <div class="summary-modal-actions">
-            <button class="ghost-btn" id="summarySettingsCancel" type="button">取消</button>
-            <button class="primary-btn" type="submit">保存设置</button>
-          </div>
+          <div class="summary-modal-actions"><button class="ghost-btn" id="summarySettingsCancel" type="button">取消</button><button class="primary-btn" type="submit">保存设置</button></div>
         </form>
       </section>
     </div>
     <div id="toasts" class="toasts" aria-live="polite"></div>
   </div>
   <script src="../src/aggregation.js"></script>
+  <script src="../node_modules/d3/dist/d3.min.js"></script>
+  <script src="../node_modules/markmap-view/dist/browser/index.js"></script>
+  <script src="player-view-model.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

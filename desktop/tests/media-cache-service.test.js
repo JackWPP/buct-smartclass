@@ -4,6 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
+const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 
@@ -108,8 +109,6 @@ async function createHarness({
     resolvePlan,
     chunkSize,
     lookaheadChunks,
-    concurrency: 2,
-    maxConcurrency: 4,
   });
   await engine.init();
   const mediaServer = new LocalMediaServer({});
@@ -138,6 +137,15 @@ async function readRange(url, start, end) {
   });
   const body = Buffer.from(await response.arrayBuffer());
   return { status: response.status, body, headers: response.headers };
+}
+
+async function waitFor(predicate, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await predicate()) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error('等待测试条件超时');
 }
 
 test('serves a range from chunks and reuses cached bytes without another origin request', async () => {
@@ -328,6 +336,147 @@ test('fill computes a content digest and export writes the exact original bytes'
     assert.equal(stored.contentDigest, filled.contentDigest);
   } finally {
     await harness.close();
+  }
+});
+
+test('fill reaches three parallel background Range requests and preserves exact bytes', async () => {
+  const harness = await createHarness({
+    fixtureOptions: { size: 512 * 1024, delay: 8, chunkSize: 16 * 1024 },
+  });
+  try {
+    const manifest = await harness.engine.open({ lectureId: 'lecture-parallel-fill', mode: 'auto' });
+    assert.equal(harness.engine.scheduler.currentConcurrency, 4);
+    assert.equal(harness.engine.scheduler.maxConcurrency, 6);
+    assert.equal(harness.engine.scheduler.backgroundConcurrency, 3);
+    await harness.engine.fill(manifest.assetKey);
+    assert.equal(harness.engine.scheduler.stats.peakBackgroundActive, 3);
+
+    const expectedRanges = Array.from({ length: 8 }, (_, index) => {
+      const start = index * 64 * 1024;
+      return `bytes=${start}-${start + 64 * 1024 - 1}`;
+    });
+    const actualRanges = harness.upstream.fixture.requests
+      .filter((entry) => entry.method === 'GET')
+      .map((entry) => entry.range)
+      .sort();
+    assert.deepEqual(actualRanges, expectedRanges.sort());
+    assert.equal(harness.upstream.fixture.bytesSent, 512 * 1024);
+
+    const output = path.join(harness.root, 'parallel', 'lecture.mp4');
+    await harness.engine.exportAsset(manifest.assetKey, output);
+    assert.deepEqual(fs.readFileSync(output), harness.upstream.fixture.payload);
+  } finally {
+    await harness.close();
+  }
+});
+
+test('two playback streams receive exact seek chunks while a background fill is active', async () => {
+  const harness = await createHarness({
+    fixtureOptions: { size: 768 * 1024, delay: 20, chunkSize: 16 * 1024 },
+  });
+  try {
+    const background = await harness.engine.open({ lectureId: 'lecture-background', mode: 'auto' });
+    const primary = await harness.engine.open({ lectureId: 'lecture-primary', mode: 'auto' });
+    const secondary = await harness.engine.open({ lectureId: 'lecture-secondary', mode: 'auto' });
+    const filling = harness.engine.fill(background.assetKey);
+    await waitFor(() => {
+      const { backgroundActive } = harness.engine.scheduler._activeCounts();
+      return backgroundActive === 3 && harness.engine.scheduler.queue.some((task) => !task.cancelled);
+    });
+
+    const primaryStart = 9 * 64 * 1024;
+    const secondaryStart = 10 * 64 * 1024;
+    const [first, second] = await Promise.all([
+      readRange(primary.parts[0].url, primaryStart, primaryStart + 64 * 1024 - 1),
+      readRange(secondary.parts[0].url, secondaryStart, secondaryStart + 64 * 1024 - 1),
+    ]);
+    assert.equal(first.status, 206);
+    assert.equal(second.status, 206);
+    assert.deepEqual(first.body, harness.upstream.fixture.payload.subarray(primaryStart, primaryStart + 64 * 1024));
+    assert.deepEqual(second.body, harness.upstream.fixture.payload.subarray(secondaryStart, secondaryStart + 64 * 1024));
+    assert.ok(harness.engine.scheduler.stats.peakActive >= 4);
+    await filling;
+    await harness.engine.idle();
+  } finally {
+    await harness.close();
+  }
+});
+
+test('pause cancels queued chunks and a later fill resumes only missing ranges', async () => {
+  const harness = await createHarness({
+    fixtureOptions: { size: 512 * 1024, delay: 12, chunkSize: 16 * 1024 },
+  });
+  try {
+    const manifest = await harness.engine.open({ lectureId: 'lecture-pause-resume', mode: 'auto' });
+    const firstFill = harness.engine.fill(manifest.assetKey);
+    await waitFor(() => {
+      const { backgroundActive } = harness.engine.scheduler._activeCounts();
+      return backgroundActive >= 2 && harness.engine.scheduler.queue.some((task) => !task.cancelled);
+    });
+    const paused = harness.engine.pauseAsset(manifest.assetKey);
+    assert.ok(paused.queued > 0);
+    await assert.rejects(firstFill, (error) => error.code === 'TASK_CANCELLED');
+    await harness.engine.idle();
+
+    const completed = await harness.repository.listCompletedChunks(manifest.assetKey);
+    assert.ok(completed.length > 0);
+    assert.ok(completed.length < 8);
+    const requestCount = harness.upstream.fixture.requests.length;
+    await harness.engine.fill(manifest.assetKey);
+
+    const resumedRanges = harness.upstream.fixture.requests.slice(requestCount).map((entry) => entry.range);
+    for (const row of completed) {
+      const start = row.chunkIndex * 64 * 1024;
+      const range = `bytes=${start}-${start + row.bytes - 1}`;
+      assert.equal(resumedRanges.includes(range), false, `completed range was fetched again: ${range}`);
+    }
+    const allRanges = harness.upstream.fixture.requests.map((entry) => entry.range);
+    assert.equal(allRanges.length, 8);
+    assert.equal(new Set(allRanges).size, 8);
+
+    const output = path.join(harness.root, 'resumed', 'lecture.mp4');
+    await harness.engine.exportAsset(manifest.assetKey, output);
+    assert.deepEqual(fs.readFileSync(output), harness.upstream.fixture.payload);
+  } finally {
+    await harness.close();
+  }
+});
+
+test('real HTTP chunk failures reduce scheduler concurrency', async () => {
+  const requests = [];
+  const upstream = http.createServer((req, res) => {
+    requests.push(req.headers.range || null);
+    res.writeHead(500, { 'Content-Type': 'text/plain' });
+    res.end('mock upstream failure');
+  });
+  await new Promise((resolve, reject) => {
+    upstream.once('error', reject);
+    upstream.listen(0, '127.0.0.1', resolve);
+  });
+  const { port } = upstream.address();
+  const root = tempDir('buct-media-slowdown-');
+  let engine = null;
+  try {
+    engine = new UnifiedMediaCacheService({
+      cacheRoot: path.join(root, 'cache'),
+      repository: createMemoryRepository(),
+      createClient: () => ({ baseUrl: `http://127.0.0.1:${port}`, timeout: 5000, webvpn: null }),
+      resolvePlan: async () => planFor(`http://127.0.0.1:${port}/failure`, 64 * 1024),
+      chunkSize: 64 * 1024,
+      concurrency: 4,
+      maxConcurrency: 4,
+    });
+    await engine.init();
+    const manifest = await engine.open({ lectureId: 'lecture-slowdown', mode: 'auto' });
+    await assert.rejects(engine.fill(manifest.assetKey), /HTTP 500/);
+    assert.equal(engine.scheduler.currentConcurrency, 3);
+    assert.equal(engine.scheduler.stats.failed, 1);
+    assert.deepEqual(requests, ['bytes=0-65535', 'bytes=0-65535', 'bytes=0-65535']);
+  } finally {
+    engine?.dispose();
+    upstream.closeAllConnections?.();
+    await new Promise((resolve) => upstream.close(resolve));
+    await fsp.rm(root, { recursive: true, force: true });
   }
 });
 

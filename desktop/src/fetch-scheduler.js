@@ -18,15 +18,15 @@ class TaskCancelledError extends Error {
 class FetchScheduler {
   constructor({
     fetch,
-    concurrency = 2,
-    maxConcurrency = 4,
-    backgroundConcurrency = 1,
+    concurrency = 4,
+    maxConcurrency = 6,
+    backgroundConcurrency = 3,
   } = {}) {
     this.fetch = typeof fetch === 'function' ? fetch : null;
-    this.maxConcurrency = Math.max(1, Number(maxConcurrency) || 4);
+    this.maxConcurrency = Math.max(1, Number(maxConcurrency) || 6);
     this.minConcurrency = 1;
-    this.currentConcurrency = Math.max(1, Math.min(this.maxConcurrency, Number(concurrency) || 2));
-    this.backgroundConcurrency = Math.max(1, Number(backgroundConcurrency) || 1);
+    this.currentConcurrency = Math.max(1, Math.min(this.maxConcurrency, Number(concurrency) || 4));
+    this.backgroundConcurrency = Math.max(1, Number(backgroundConcurrency) || 3);
     this.tasks = new Map();
     this.queue = [];
     this.active = new Map();
@@ -38,6 +38,7 @@ class FetchScheduler {
       failed: 0,
       cancelled: 0,
       peakActive: 0,
+      peakBackgroundActive: 0,
     };
   }
 
@@ -161,16 +162,29 @@ class FetchScheduler {
     return cancelled;
   }
 
-  _nextTask() {
+  _activeCounts() {
+    let demandActive = 0;
     let backgroundActive = 0;
     for (const task of this.active.values()) {
-      if ((task.priority ?? 0) >= 2) backgroundActive += 1;
+      if ((task.priority ?? 0) >= 1) backgroundActive += 1;
+      else demandActive += 1;
     }
+    return { demandActive, backgroundActive };
+  }
+
+  _nextTask() {
+    const { demandActive, backgroundActive } = this._activeCounts();
+    const desiredDemandReserve = demandActive > 0 ? 2 : 1;
+    const demandReserve = Math.min(desiredDemandReserve, Math.max(0, this.currentConcurrency - 1));
+    const backgroundLimit = Math.min(
+      this.backgroundConcurrency,
+      Math.max(1, this.currentConcurrency - demandReserve),
+    );
     let bestIndex = -1;
     for (let index = 0; index < this.queue.length; index += 1) {
       const task = this.queue[index];
       if (task.cancelled) continue;
-      if ((task.priority ?? 0) >= 2 && backgroundActive >= this.backgroundConcurrency) continue;
+      if ((task.priority ?? 0) >= 1 && backgroundActive >= backgroundLimit) continue;
       if (bestIndex < 0) {
         bestIndex = index;
         continue;
@@ -193,6 +207,8 @@ class FetchScheduler {
       this.active.set(task.key, task);
       this.stats.started += 1;
       this.stats.peakActive = Math.max(this.stats.peakActive, this.active.size);
+      const { backgroundActive } = this._activeCounts();
+      this.stats.peakBackgroundActive = Math.max(this.stats.peakBackgroundActive, backgroundActive);
       this._runTask(task);
     }
   }

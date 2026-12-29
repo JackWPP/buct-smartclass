@@ -66,7 +66,7 @@ Base URL: http://127.0.0.1:3425/v1
 
 `desktop/src/summarize.js` 实现：
 
-1. 读取本地已完成视频文件，使用 ffprobe 获取真实时长，按文件路径+大小+mtime 生成缓存签名。
+1. 本地视频按路径+大小+mtime 生成缓存签名；在线视频按选轨和分段内容标识生成签名，多段通过连续时间轴输入 FFmpeg。
 2. 使用随包 FFmpeg 按自适应间隔抽取最多 24 张 JPEG 关键帧（可配置 6–48 张与抽帧间隔）。
 3. 可选：抽取音频并调用 OpenAI-compatible `/audio/transcriptions`，按 20 分钟分段；未配置转写模型时自动跳过并明确标注“仅画面分析”。
 4. Map：每 6 张关键帧调用一次视觉模型，要求按时间顺序抄录 PPT/黑板/公式/代码并总结主题，明确禁止编造画面外内容。
@@ -120,7 +120,7 @@ Base URL: http://127.0.0.1:3425/v1
 
 ### 3.3 长视频处理最佳实践
 
-1. **指纹与时间基准**：只接受已完成下载文件，使用真实时长和文件指纹做缓存；不要相信课表元数据时长。
+1. **指纹与时间基准**：本地文件使用真实时长和文件指纹做缓存；在线媒体使用分段标识与连续时间轴，不能用任一分段的本地时间替代课程整体时间。
 2. **分块与转写**：16 kHz 单声道 WAV/MP3，按 8–20 分钟或静音边界分块；保留每块的 `startMs` 与状态，失败只重跑失败块。
 3. **证据时间戳**：转写保留 segment 级时间；视觉结论保留帧时间/ID；最终章节时间由程序校验单调、不越界，不能无条件信任模型自填的时间。
 4. **Map-Reduce**：每块先抽取结构化笔记（主题、要点、公式、术语、问题、不确定项），再归并去重；超长文本做树形 reduce。
@@ -197,5 +197,99 @@ Base URL: http://127.0.0.1:3425/v1
 - **章节证据**：`sections[].evidence` 保存引用编号；摘要结果顶层 `evidence` 保留帧/转写时间与标签，但不包含本地文件路径。播放器“依据 F001”按钮通过主进程读取受控证据图，渲染层不直接拿到任意文件路径。
 - **阶段恢复**：工作目录以内容签名的哈希命名；抽帧清单（`frames.json`）、转写（`transcript.json`）和视觉批次笔记（`vision-notes.json`）分别持久化，取消或退出后对同一文件再次生成会复用已完成阶段。`force` 会使用新目录并重新计算所有阶段。
 - **本地 Whisper**：当转写模型填写 `local`，或没有配置转写模型但检测到本地工具/模型时，FFmpeg 先切出 16 kHz 单声道 WAV，再逐块调用 whisper.cpp 输出 JSON 与时间偏移；每块可以独立重试，成功后转写阶段才写入缓存。工具与模型路径见 [开发指南](development.md)。
-- **任务持久化**：生成过程向 SQLite `ai_jobs` 写入阶段、状态、输入签名与配置签名，取消/失败会记录状态；摘要在只有单段完整缓存或本地成片时可用，多分段缓存目前需要先生成成片。
-- **仍存在的限制**：还没有随安装包自动下载 whisper.cpp 二进制与模型；固定间隔抽帧尚未替换为场景检测；摘要缓存仍以 `summaries.json` 作为快速读取索引，分阶段产物则已按内容哈希落盘。
+- **任务持久化**：生成过程向 SQLite `ai_jobs` 写入阶段、状态、输入签名与配置签名，取消/失败会记录状态；最终结果同时写入 `ai_states`，快速读取索引为 `summaries.json`。多段在线媒体通过连续时间轴生成复习文档，无需整课导出。
+- **仍存在的限制**：whisper.cpp 工具与模型需要自行配置；SenseVoice 可在设置页按需下载。场景检测与定时兜底已可用；真实校园长课的模型质量与耗时仍需在取得有效登录后评测。
+
+## 9. 当前开发版：学习中心、校订转写与真实课程迭代
+
+本节描述 0.5.0 之后的实现，前八节保留作历史路线。当前下载器已升级为“播放与复习助手”。
+
+### 9.1 新增的产品工作流
+
+- 播放器改为“学习中心”：0.5×–3×、AB 循环、章节标记、悬停缩略图、暂停逐帧、数字百分比定位和快捷键帮助。
+- “复习笔记 / 逐字稿 / 思维导图 / 自测问答”共用课程全局时间；原句、证据、章节、导图节点和自测依据均可回跳。
+- 自测题包含答案、证据和掌握状态。单课追问先检索原句，再要求模型只依据命中片段回答并附引用。
+- 导出 Markdown、Obsidian、完整学习包 ZIP、JSON、SRT、WebVTT、Markmap Markdown、SVG、PNG。完整学习包包含个人笔记和证据图。
+
+### 9.2 模型与转写分层
+
+`desktop/src/model-providers.js` 将文本、视觉和 ASR 拆成独立 provider：
+
+- Magpie、DeepSeek 直连、OpenAI-compatible 分别处理 Base URL、模型和 safeStorage 中的 Key。
+- DeepSeek 聊天/视觉使用 `/chat/completions`；DeepSeek ASR 使用独立的 `/v1/tools/asr`，不能套用 OpenAI 的 `/audio/transcriptions`。
+- 统一处理模型模态、JSON mode 回退、输出截断、限流/超时重试和推理模型的输出预算。
+- 本机 Magpie 只表示网关在本机，模型仍可能路由到云端；设置和文档不再把 localhost 等同于本地推理。
+
+`desktop/src/transcription-service.js` 统一输出：
+
+```text
+engine / model / timePrecision / complete
+segments[{ id, startMs, endMs, text }]
+chunks / text / reason
+```
+
+- `sensevoice`：本地 sherpa-onnx + SenseVoice Small + Silero VAD，输出真实 VAD 句段起止时间。
+- `deepseek`：静音感知分块，单块最多 110 秒，保留块级时间；静音空文本是合法结果，继续后续块。
+- `deepseek-aligned`：先由本地 SenseVoice 建立句段，再让 DeepSeek 只按这些 ID 校订文字；禁止增删 ID、合并句段或改变顺序，并检查异常长度，失败时明确回退。
+- `whisper.cpp` / OpenAI-compatible：保留既有兼容路径，统一转换为相同段落结构。
+
+多段在线课程通过 `summary-media/<assetKey>/online.ffconcat` 保存媒体清单，用 FFprobe 获取各段实际时长，再按整体时间分配采样点。每张图片从所属分段快速 seek 后精确取帧，记录段内/整体时间，按 SHA-256 去除完全重复画面；不再为了 AI 顺序扫描整课或预先导出 MP4。`frames-partial.json` 逐帧保存进度，`frames.json` 的 `segmented-v1` 策略标识会让旧抽帧缓存自动重建。音频转写仍复用连续时间轴。在线、已缓存和已下载来源都可以生成学习资料。
+
+### 9.3 分层摘要与严格证据
+
+- 抽帧：`select(scene) + mpdecimate` 做场景切换和相似帧去重，静态课件自动使用定时抽帧；从 FFmpeg `showinfo` 的 `pts_time` 写证据清单。
+- 转写按自然段和 token 预算切成知识块，Map 提取知识点/章节/术语/自测，长课分层 Reduce；不通过随机删除字幕来缩短上下文。
+- 正式 `keyPointItems`、`sections`、`questionItems` 必须引用真实 F/T 证据；程序计算时间并检查引用、范围与顺序。无证据章节不再回退到模型自填时间。
+- 缓存指纹包含媒体、文本/视觉/ASR 配置、抽帧配置和 prompt 版本，避免换模型后误读旧摘要。在线 `.ffconcat` 只作为输入描述文件，缓存身份使用媒体与分段内容签名，不使用描述文件的 mtime。
+- 视觉每批最多 4 帧，要求每帧笔记不超过 160 字；输出截断时拆小批次并缓存单帧结果，后续只请求未完成帧。最终结构化汇总限制章节、知识点、术语和自测题数量，避免冗长输出截断。
+- 若整课 JSON 仍然截断，则按 `visual-groups-v1` 将画面笔记两批一组整理，再分层归并；每组结构化和证据先校验，结果保存在 `visual-groups.json`，再次运行直接复用。归并仍截断时保留已验证分组结果，无法归并的组保留原始画面笔记并标注信息缺口。
+- 纯视觉摘要与历史缓存都会补齐 `mindmap`；读取旧结果时同步更新 `summaries.json` 和 SQLite，Agent 导出也复用同一结构。
+- Markdown 和思维导图由同一份校验后的结构化学习数据生成，避免不同输出各说一套。
+
+### 9.4 本地模型下载与资源约束
+
+- SenseVoice 官方归档固定为 `sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09.tar.bz2`，Silero VAD 使用固定官方文件；字节数与 SHA-256 均写入 `sensevoice-model-manager.js`。
+- 下载支持 Range 续传、取消、校验和白名单解压，只取 `model.int8.onnx` 与 `tokens.txt`，不执行归档中的任何内容。
+- 模型按需下载到 `userData/data/models/`，不强制进入安装包；sherpa-onnx 和 `sensevoice-worker.js` 按平台解包。
+- 本地识别使用独立低优先级子进程，默认单线程、VAD 最长 12 秒；同时只允许一个复习生成任务。FFmpeg/Whisper 限线程，桌面测试使用 `--test-concurrency=1`，避免并行重负载造成风扇和卡顿问题。
+
+### 9.5 真实课程迭代记录
+
+评测素材为一节 **3 分 21 秒的中文财务管理录播**（1080p，含约 110 秒无讲话开场）。所有素材、转写与导出仅保存在 Git 忽略的 `artifacts/`，不公开真实课程画面。
+
+| 轮次 | 路线 | 结果与发现 |
+|---|---|---|
+| 1 | 本地 SenseVoice + DeepSeek 文本总结 | 约 11.7 秒完成转写，得到 6 个句段；能识别主要内容，但“大数法则”等术语出现误识别。摘要得到 7 个知识点、2 个章节、6 道自测题。 |
+| 2 | DeepSeek ASR + DeepSeek 文本总结 | 云端文本更准确，正确返回“8.3 节”“大数法则”；但只有 1 个块级证据，章节时间过粗。首块静音返回空文本的问题已修复为继续处理。 |
+| 3 | DeepSeek 校订 + SenseVoice 时间轴 | 6 个句段保留原时间，文本校订为“8.3 节、T+0、大数法则”；生成 3 个章节、5 个知识点、5 道自测题，全部证据有效。 |
+| 4 | 校订转写 + DeepSeek 视觉融合 | 使用 6 张真实 JPEG 场景帧，生成 4 个可用章节，覆盖章节定位、保险机制、基金/股票对比和保险分类。 |
+| 问答 | 检索原句 + DeepSeek | “保险公司为什么能够共担风险”回答“基于大数法则进行风险共担”，正确引用 T002。 |
+
+补充验证：
+
+- DeepSeek 直连 ASR、文本总结、视觉理解和问答均已实测。
+- Magpie 路由 `auto/deepseek-v4.1-flash` 的文本与真实 JPEG 视觉调用通过；视觉测试样本由 1×1 PNG 改为 128×128 JPEG，并增加推理输出预算。
+- SenseVoice 官方模型下载、SHA-256、完整性和低优先级单线程识别通过。
+- 合成 12 秒视频的 Electron CDP 验收覆盖媒体加载、逐字稿跳转、思维导图、自测、章节、AB 状态和设置，无渲染异常。
+- 桌面端 75 项、Python 25 项测试通过。
+
+当前环境无法访问校园直连且未配置 WebVPN，因此尚未在本轮完成 45–90 分钟校园长课复测；后续应使用已授权长课继续检查 Map/Reduce 的覆盖和恢复。macOS 的原生 sidecar/打包配置已完成，但当前 Windows 机器不能作为 macOS 实际运行证明。
+
+### 9.6 新增外部源码借鉴
+
+- **BiliNote**：转写缓存、时间/截图标记、Markdown 与 Markmap、历史版本、模型就绪门禁。项目保留这些便利能力，同时把自由时间标记升级为程序校验的证据编号。
+- **BiliSum**：FunASR 独立子进程、ASR RTF/内存基准、分块策略、图文笔记、思维导图和 Obsidian 导出。项目借鉴 sidecar、基准和导出结构，但保留现有 Electron/SQLite 技术栈。
+- **VideoRAG / VideoMind**：分段转写+画面描述、先定位再验证。当前只实现轻量单课检索问答，没有引入图数据库或自主 Agent。
+- **Open Notebook**：独立 transformation、模型分工和截断检测，防止把达到长度上限的内容误存为完整摘要。
+- **BibiGPT / YouTube Summarizer**：章节时间戳、完整转写和 Markdown/字幕导出；不采用旧示例中随机丢弃字幕来凑上下文的做法。
+
+关键源码参考：
+
+- <https://github.com/JefferyHcool/BiliNote/blob/master/backend/app/services/note.py>
+- <https://github.com/lycohana/BiliSum/blob/master/packages/core/src/video_sum_core/transcribe_funasr_subprocess.py>
+- <https://github.com/lycohana/BiliSum/blob/master/packages/core/src/video_sum_core/markdown_exports.py>
+- <https://github.com/HKUDS/VideoRAG/blob/main/Vimo-desktop/python_backend/videorag/_videoutil/caption.py>
+- <https://github.com/lfnovo/open-notebook/blob/main/open_notebook/graphs/transformation.py>
+- <https://github.com/k2-fsa/sherpa-onnx/blob/master/nodejs-addon-examples/test_vad_with_non_streaming_asr_sense_voice.js>
+- <https://api-docs.deepseek.com/guides/asr>
+- <https://api-docs.deepseek.com/guides/vision>

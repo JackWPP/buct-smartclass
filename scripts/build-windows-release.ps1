@@ -22,8 +22,6 @@ if (-not (Test-Path -LiteralPath $desktopDir -PathType Container)) {
 }
 
 $unpackedDir = Join-Path $releaseDir 'win-unpacked'
-$installerPath = Join-Path $releaseDir "BUCT-SmartClass-$version-win-x64-setup.exe"
-$installerChecksumPath = "$installerPath.sha256"
 $portablePath = Join-Path $releaseDir "BUCT-SmartClass-$version-portable.exe"
 $portableChecksumPath = "$portablePath.sha256"
 $launcherPath = Join-Path $unpackedDir 'BUCT-SmartClass.exe'
@@ -45,7 +43,7 @@ $startupVerifier = Join-Path $root 'scripts\verify-windows-startup.ps1'
 
 New-Item -ItemType Directory -Path $releaseDir -Force | Out-Null
 $cleanPaths = @(
-  $unpackedDir, $installerPath, $installerChecksumPath,
+  $unpackedDir,
   $portablePath, $portableChecksumPath,
   $greenDir, $zipPath, $zipChecksumPath
 )
@@ -69,9 +67,9 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "桌面端测试失败（退出码 $LASTEXITCODE）" }
   }
 
-  Write-Host '==> electron-builder --win nsis --x64'
-  & npm.cmd run dist:win:installer
-  if ($LASTEXITCODE -ne 0) { throw "Windows 安装包构建失败（退出码 $LASTEXITCODE）" }
+  Write-Host '==> electron-builder --win zip --x64'
+  & npm.cmd run dist:win:zip
+  if ($LASTEXITCODE -ne 0) { throw "Windows 绿色 ZIP 构建失败（退出码 $LASTEXITCODE）" }
 
   if ($IncludePortable) {
     # 仅作为兼容旧用户、且明确需要可写 TEMP 的可选产物；不再是默认发布入口。
@@ -83,7 +81,7 @@ try {
   Pop-Location
 }
 
-foreach ($required in @($installerPath, $launcherPath, $corePath)) {
+foreach ($required in @($launcherPath, $corePath)) {
   if (-not (Test-Path -LiteralPath $required -PathType Leaf)) {
     throw "构建成功但缺少 Windows 产物：$required"
   }
@@ -91,6 +89,9 @@ foreach ($required in @($installerPath, $launcherPath, $corePath)) {
 if ($IncludePortable -and -not (Test-Path -LiteralPath $portablePath -PathType Leaf)) {
   throw "构建成功但未找到可选便携版：$portablePath"
 }
+
+# electron-builder 的 ZIP 只作为中间产物；最终绿色 ZIP 必须重新创建，避免更新旧压缩包造成重复文件。
+if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
 
 Write-Host '==> 检查 ASAR、启动器与核心布局'
 & node $packageVerifier --app-dir $unpackedDir
@@ -119,10 +120,6 @@ if ($LASTEXITCODE -ne 0) { throw "随包 ffmpeg.exe 无法运行（退出码 $LA
 $ffprobeVersion = (& $ffprobePath -version 2>&1 | Select-Object -First 1)
 if ($LASTEXITCODE -ne 0) { throw "随包 ffprobe.exe 无法运行（退出码 $LASTEXITCODE）" }
 
-$installer = Get-Item -LiteralPath $installerPath
-if ($installer.Length -lt 50MB) { throw "Windows 安装包体积异常：$($installer.Length) 字节" }
-$installerHash = (Get-FileHash -LiteralPath $installerPath -Algorithm SHA256).Hash.ToLowerInvariant()
-[IO.File]::WriteAllText($installerChecksumPath, "$installerHash  $($installer.Name)`n", [Text.Encoding]::ASCII)
 $portable = $null
 $portableHash = $null
 if ($IncludePortable) {
@@ -147,7 +144,7 @@ if ((Get-FileHash -LiteralPath $launcherPath -Algorithm SHA256).Hash -ne (Get-Fi
 & node $packageVerifier --app-dir $greenDir --green
 if ($LASTEXITCODE -ne 0) { throw 'Windows 绿色目录结构验收失败。' }
 
-$signatureTargets = @($launcherPath, $corePath, $greenLauncherPath, $greenCorePath, $installerPath, $ffmpegPath, $ffprobePath)
+$signatureTargets = @($launcherPath, $corePath, $greenLauncherPath, $greenCorePath, $ffmpegPath, $ffprobePath)
 if ($IncludePortable) { $signatureTargets += $portablePath }
 foreach ($file in $signatureTargets) {
   $signature = Get-AuthenticodeSignature -LiteralPath $file
@@ -219,11 +216,9 @@ if (-not $SkipStartupTest) {
 }
 
 Write-Host ''
-Write-Host '==> Windows x64 安装包与绿色 ZIP 构建完成'
+Write-Host '==> Windows x64 绿色 EXE / ZIP 构建完成'
 Write-Host "版本: $version"
-Write-Host "安装包（推荐）: $installerPath（$([Math]::Round($installer.Length / 1MB, 2)) MB）"
-Write-Host "安装包 SHA256: $installerHash"
-Write-Host "绿色 ZIP（免安装）: $zipPath（$([Math]::Round($zip.Length / 1MB, 2)) MB）"
+Write-Host "绿色 ZIP（免安装，解压后直接运行）: $zipPath（$([Math]::Round($zip.Length / 1MB, 2)) MB）"
 Write-Host "绿色 ZIP SHA256: $zipHash"
 Write-Host "绿色版暂存目录: $greenDir"
 if ($IncludePortable) {

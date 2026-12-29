@@ -57,7 +57,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ -n "$INPUT_TAG" ]; then TAG="$INPUT_TAG"; else TAG="${GITHUB_REF_NAME}"; fi
-          node scripts/release-preflight.mjs --tag "$TAG" --require-installer --notes-out "$RUNNER_TEMP/release-notes.md" --json > "$RUNNER_TEMP/preflight.json"
+          node scripts/release-preflight.mjs --tag "$TAG" --notes-out "$RUNNER_TEMP/release-notes.md" --json > "$RUNNER_TEMP/preflight.json"
           node - "$RUNNER_TEMP/preflight.json" "$RUNNER_TEMP/meta.env" <<'NODE'
           const fs = require('node:fs');
           const manifest = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
@@ -81,7 +81,7 @@ jobs:
           retention-days: 3
 
   windows:
-    name: Windows x64 installer and green ZIP
+    name: Windows x64 green EXE and ZIP
     needs: meta
     runs-on: windows-latest
     timeout-minutes: 60
@@ -102,7 +102,7 @@ jobs:
         working-directory: desktop
         run: npm ci
 
-      - name: Test, build installer and green ZIP
+      - name: Test and build green EXE / ZIP
         shell: pwsh
         env:
           CSC_LINK: ${{ secrets.WINDOWS_CERTIFICATE_PFX_BASE64 }}
@@ -114,26 +114,12 @@ jobs:
           & scripts/build-windows-release.ps1 @buildArgs
           if ($LASTEXITCODE -ne 0) { throw "Windows 构建失败（退出码 $LASTEXITCODE）" }
 
-      - name: Verify install, shortcuts, startup and uninstall
-        shell: pwsh
-        env:
-          REQUIRE_WINDOWS_SIGNATURE: ${{ needs.meta.outputs.windows_signing }}
-        run: |
-          $verifyArgs = @{
-            InstallerPath = "release/BUCT-SmartClass-${{ needs.meta.outputs.version }}-win-x64-setup.exe"
-            WorkDir = "$env:RUNNER_TEMP/buct-installer-e2e"
-          }
-          if ($env:REQUIRE_WINDOWS_SIGNATURE -eq 'true') { $verifyArgs['RequireSignature'] = $true }
-          & scripts/verify-windows-installer.ps1 @verifyArgs
-          if (-not $?) { throw 'Windows 安装生命周期验收失败' }
-
       - name: Verify Authenticode signatures
         if: needs.meta.outputs.windows_signing == 'true'
         shell: pwsh
         run: |
           $version = '${{ needs.meta.outputs.version }}'
           $files = @(
-            "release/BUCT-SmartClass-$version-win-x64-setup.exe",
             'release/win-unpacked/BUCT-SmartClass.exe',
             'release/win-unpacked/BUCT-SmartClass-Electron.exe',
             "desktop/build/windows-green/BUCT-SmartClass-$version-win-x64/BUCT-SmartClass.exe",
@@ -150,8 +136,6 @@ jobs:
         with:
           name: windows-release
           path: |
-            release/BUCT-SmartClass-${{ needs.meta.outputs.version }}-win-x64-setup.exe
-            release/BUCT-SmartClass-${{ needs.meta.outputs.version }}-win-x64-setup.exe.sha256
             release/BUCT-SmartClass-${{ needs.meta.outputs.version }}-win-x64.zip
             release/BUCT-SmartClass-${{ needs.meta.outputs.version }}-win-x64.zip.sha256
           if-no-files-found: error
@@ -226,8 +210,6 @@ jobs:
           cp THIRD_PARTY_NOTICES.md dist/THIRD_PARTY_NOTICES.md
           cp third_party/licenses/ffmpeg-GPL-3.0.txt dist/ffmpeg-GPL-3.0.txt
           for file in \
-            "dist/BUCT-SmartClass-${version}-win-x64-setup.exe" \
-            "dist/BUCT-SmartClass-${version}-win-x64-setup.exe.sha256" \
             "dist/BUCT-SmartClass-${version}-win-x64.zip" \
             "dist/BUCT-SmartClass-${version}-win-x64.zip.sha256" \
             "dist/LICENSE" \

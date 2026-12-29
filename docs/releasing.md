@@ -5,7 +5,7 @@ GitHub CI/Release 目前只负责 **Windows x64 桌面端与 Python CLI**。macO
 ## 发布前检查
 
 ```bash
-node scripts/release-preflight.mjs --tag v0.5.0 --require-installer --notes-out release/RELEASE_NOTES_v0.5.0.md
+node scripts/release-preflight.mjs --tag v0.5.0 --notes-out release/RELEASE_NOTES_v0.5.0.md
 ```
 
 脚本检查：
@@ -21,7 +21,7 @@ node scripts/release-preflight.mjs --tag v0.5.0 --require-installer --notes-out 
 cd desktop
 npm ci
 npm test
-npm run dist:win:installer
+npm run dist:win:zip
 pwsh -NoProfile -File ../scripts/build-windows-release.ps1
 cd ..
 uv run --frozen python -m unittest discover -s tests -v
@@ -38,7 +38,7 @@ git push origin v0.5.0
 Release 工作流依次执行：
 
 1. **meta**：版本、标签、CHANGELOG/发布说明和 Windows 签名密钥是否齐全；
-2. **windows**：测试、NSIS `setup.exe`、绿色 ZIP、ASAR/布局检查、真实启动冒烟及安装/快捷方式/卸载生命周期验收，计算 SHA-256；配置 Windows 证书时签名并校验安装包、卸载器、启动器、Electron 核心、媒体工具及绿色副本；
+2. **windows**：测试、绿色 EXE/ZIP、ASAR/布局检查和真实启动冒烟，计算 SHA-256；配置 Windows 证书时签名并校验启动器、Electron 核心、媒体工具及绿色副本；
 3. **python**：测试并构建 wheel / sdist；
 4. **publish**：在仅拥有 `contents: write` 的任务中下载全部产物，生成 `SHA256SUMS.txt`，先写入 draft、核对资产数量，再公开 Release。
 
@@ -61,12 +61,12 @@ Release 工作流依次执行：
 
 | 类型 | 资产 |
 |---|---|
-| Windows | `BUCT-SmartClass-<v>-win-x64-setup.exe`（推荐安装包）+ `.sha256`、`-win-x64.zip` + `.sha256` |
+| Windows | `BUCT-SmartClass-<v>-win-x64.zip`（绿色 EXE，解压直接运行）+ `.sha256` |
 | CLI | `buct_smartclass-<v>-py3-none-any.whl`、`buct_smartclass-<v>.tar.gz` |
 | 许可证 | `LICENSE`、`THIRD_PARTY_NOTICES.md`、`ffmpeg-GPL-3.0.txt` |
 | 统一校验 | `SHA256SUMS.txt` |
 
-Windows 安装包为按用户安装、可选择安装目录的 NSIS；绿色 ZIP 的根目录 `BUCT-SmartClass.exe` 是原生启动器，同目录 `BUCT-SmartClass-Electron.exe` 是核心，`.buct-green` 让数据写到同目录 `userdata/`。旧式单文件 portable 需要每次启动时写入 `%TEMP%`，不再是默认发布资产；只有本地显式给构建脚本加 `-IncludePortable` 才生成。
+Windows 只发布绿色 EXE/ZIP：完整解压后直接运行，不需要安装或写卸载注册信息。ZIP 根目录 `BUCT-SmartClass.exe` 是原生启动器，同目录 `BUCT-SmartClass-Electron.exe` 是核心，`.buct-green` 让数据写到同目录 `userdata/`。旧式单文件 portable 需要每次启动时写入 `%TEMP%`，不再是默认发布资产；只有本地显式给构建脚本加 `-IncludePortable` 才生成。
 
 ## macOS：仅本地手动打包
 
@@ -93,6 +93,6 @@ npm run dist:mac
 
 ## 仍需人工确认
 
-- 真实 GitHub 托管 runner 上的工作流、可信证书签名和 Release 上传需要实际运行验证；当前 Agent 对 NSIS 注册表/快捷方式写入有限制，完整安装/卸载以 CI 门禁结果为准。
+- 真实 GitHub 托管 runner 上的工作流、可信证书签名和 Release 上传需要实际运行验证；Windows 交付以绿色 EXE/ZIP 的结构和启动验收为准，不再执行 NSIS 安装生命周期门禁。
 - macOS 本地构包、签名、公证、Gatekeeper 和真实启动全部由维护者验收，GitHub 不再提供相应通过记录。
 - 发布前请在真实校园网、WebVPN、离线环境检查播放、缓存、笔记、截图和摘要流程，且不要提交真实账号数据或截图。

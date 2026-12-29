@@ -12,7 +12,8 @@ Skill 不复制核心逻辑：所有网络请求、会话、下载、合并、�
 skills/buct-smartclass/
 ├── SKILL.md                       # 入口：何时使用、前置条件、端到端流程、错误处理、汇报格式
 ├── references/
-│   └── cli-reference.md           # 子命令/参数、退出码、JSON 字段、产物结构、接口速查
+│   ├── cli-reference.md           # 下载子命令/参数、退出码、JSON 字段、产物结构、接口速查
+│   └── study-api.md               # 本地学习成果 list/show/export 的稳定 JSON 与附件契约
 └── scripts/
     ├── _common.ps1                # 公共函数：定位仓库根目录
     ├── start-login.ps1            # 后台启动 `sc.cmd login`，写日志并返回二维码路径
@@ -137,6 +138,25 @@ pwsh -File .\skills\buct-smartclass\scripts\verify-download.ps1 -Path "D:\BUCT\<
 - **不支持的情况**：播放密码/答题类录播、纯云端点播（无本地分段）、只提供 `DownFileUrl` 单文件的资源。CLI 会明确报错，Agent 会如实汇报，不会伪造产物。
 - **常见故障**：会话过期 → 重新 `login` 后重试；缺 `ffmpeg`/合并失败 → 安装 ffmpeg 或加 `--reencode` 重跑（分段保留在 `parts\`）；时长校验偏差超过 `max(10 秒, 3%)` → 以退出码 2 失败，不当作成功。
 
+## 本地学习成果接口
+
+除下载工作流外，其他 Agent 可以通过 `study` 复用桌面端已经生成的转写、总结、带图笔记和复习导出，无需登录、ASR、LLM 或 API Key。这是本地 CLI/Skill 接口，不是 MCP server，也不引入新的智能体框架。
+
+```powershell
+.\sc.cmd study list --data-dir "<桌面 userData/data>"
+.\sc.cmd study show "<NewID>" --data-dir "<桌面 userData/data>"
+.\sc.cmd study export "<NewID>" --format markdown --output "D:\review\lesson.md" --data-dir "<桌面 userData/data>"
+.\sc.cmd study export "<NewID>" --format obsidian --output "D:\vault\lesson.md" --data-dir "<桌面 userData/data>"
+.\sc.cmd study export "<NewID>" --format zip --output "D:\review\lesson.zip" --data-dir "<桌面 userData/data>"
+.\sc.cmd study export "<NewID>" --format json --output "D:\review\lesson.json" --data-dir "<桌面 userData/data>"
+```
+
+也可直接运行 `node scripts/study-cli.mjs ...`。Node 脚本要求显式 `--data-dir` 或 `BUCT_APP_DATA_DIR`，目录直接对应 `ContentRepository` 的 `userData/data`；`sc study` 在未指定时只回退到已存在的桌面常用数据目录。实际 `SummaryService.cachePath` 为 `<data-dir>/summaries.json`，证据图位于 `<data-dir>/summary-work/`，截图位于 `<data-dir>/screenshots/`。
+
+成功 stdout 始终是单一 JSON，`schemaVersion` 当前为 `1`；错误 JSON 写 stderr。`list` 返回课程元数据和转写片段、笔记、截图、证据图数量；`show` 返回完整原文、时间戳、章节、证据、自测以及 notes/screenshots。Agent 可据此继续比较课程、整理复习计划或练习，并保留证据编号、核对 `limitations`。导出使用桌面 `writeStudyExport`：Markdown/Obsidian 附相对图片资源目录，ZIP 含结构化文档、字幕和真实图片附件，JSON 供其他工具继续处理。
+
+接口不读取或解密会话和 API Key，不生成摘要，不输出缓存索引中的原始媒体 URL 或截图本机路径。`list/show` 只读且关闭仓储；只有 `export` 写目标文件与 Markdown 附件。完整 schema、时间单位、错误码和目录布局见 `skills/buct-smartclass/references/study-api.md`。
+
 ## 助手脚本说明
 
 这些脚本都只调用仓库 CLI / `ffprobe`，不实现下载逻辑；它们按以下顺序定位仓库根：`-ProjectRoot` → 环境变量 `BUCT_SMARTCLASS_HOME` → skill 目录内 `project-root.txt` → skill 目录上两级（仓库内布局）→ 联接目标 → 当前目录逐级向上。没有内置任何作者本机绝对路径。
@@ -167,8 +187,8 @@ pwsh -File .\skills\buct-smartclass\scripts\verify-download.ps1 -Path "D:\BUCT\<
 仓库同时提供一个面向普通用户的 Electron 桌面客户端，入口：
 
 - macOS 13+ Apple Silicon（v0.5.0）：在本地执行 `cd desktop && npm ci && npm run dist:mac` 生成 `BUCT-SmartClass-0.5.0-macOS-arm64.dmg`（或 `.zip`），安装 `BUCT SmartClass.app`；GitHub 不再运行 macOS CI/CD。默认 ad-hoc 签名、未公证，首次打开按 Gatekeeper 指引放行（13/14 右键“打开”；15+“系统设置 → 隐私与安全性 → 仍要打开”）；签名/公证由维护者本地配置。
-- Windows：优先使用当前 Release 的 `-win-x64-setup.exe`；免安装则完整解压 `-win-x64.zip` 并运行根目录 `BUCT-SmartClass.exe`。仓库内可运行 `sc-gui.cmd`（解包版 → 绿色目录 → 旧 portable → 开发版）。
-- 重新构建：macOS 执行 `cd desktop && npm ci && npm run dist:mac`（会先下载并校验固定版本的 arm64 FFmpeg/FFprobe 9.1）；Windows 执行 `cd desktop && npm install && npm run dist`（本机 npm 若禁止安装脚本，需要先运行 `node node_modules/electron/install.js` 下载 Electron 二进制）。0.5.0 默认提供 Windows 安装包与绿色 ZIP。
+- Windows：完整解压当前 Release 的 `-win-x64.zip`，直接运行根目录 `BUCT-SmartClass.exe`，无需安装。仓库内可运行 `sc-gui.cmd`（解包版 → 绿色目录 → 旧 portable → 开发版）。
+- 重新构建：macOS 执行 `cd desktop && npm ci && npm run dist:mac`（会先下载并校验固定版本的 arm64 FFmpeg/FFprobe 9.1）；Windows 执行 `cd desktop && npm install && npm run dist`（本机 npm 若禁止安装脚本，需要先运行 `node node_modules/electron/install.js` 下载 Electron 二进制）。当前开发版默认提供 Windows 绿色 EXE/ZIP。
 
 桌面客户端与 CLI 的关系：
 

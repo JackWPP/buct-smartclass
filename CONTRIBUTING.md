@@ -8,7 +8,7 @@
 ## 1. 提交 Issue 前
 
 1. 搜索现有 Issues，避免重复。
-2. 确认使用最新 Release（公开版本与 Windows 资产以 Releases 页面为准；当前源码的新 Windows 安装包/绿色 ZIP 可能尚未随标签发布）；旧版本问题可能已修复。
+2. 确认使用最新 Release（公开版本与 Windows 资产以 Releases 页面为准；当前源码的新 Windows 绿色 EXE/ZIP 可能尚未随标签发布）；旧版本问题可能已修复。
 3. 准备好最小复现信息：系统版本、入口（桌面端 / CLI / Skill）、操作步骤、实际与预期结果、完整报错文字。
 4. **先脱敏**：删除姓名、学号、账号 ID、Cookie、二维码、`session.json`、带有个人信息的截图。请不要把 `session.json` 或二维码内容贴进 Issue。
 

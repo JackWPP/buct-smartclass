@@ -26,6 +26,7 @@ class ScreenshotService {
     ffmpegPath,
     spawnImpl = spawn,
     timeoutMs = 45000,
+    queue = null,
   }) {
     if (!dataDir) throw new Error('截图服务缺少数据目录。');
     if (!ffmpegPath) throw new Error('截图服务缺少 FFmpeg 路径。');
@@ -33,6 +34,7 @@ class ScreenshotService {
     this.ffmpegPath = ffmpegPath;
     this.spawnImpl = spawnImpl;
     this.timeoutMs = timeoutMs;
+    this.queue = queue;
   }
 
   async init() {
@@ -43,11 +45,15 @@ class ScreenshotService {
     const seconds = Math.max(0, Number(timeMs) || 0) / 1000;
     return [
       '-hide_banner',
+      '-threads', '1',
+      '-filter_threads', '1',
       '-loglevel', 'error',
       '-nostdin',
       '-y',
-      '-ss', seconds.toFixed(3),
+      '-ss', Math.max(0, seconds - 2).toFixed(3),
+      '-accurate_seek',
       '-i', input,
+      '-ss', Math.min(2, seconds).toFixed(3),
       '-map', '0:v:0',
       '-frames:v', '1',
       '-c:v', 'png',
@@ -59,7 +65,7 @@ class ScreenshotService {
   validateInput(input) {
     const value = String(input || '');
     if (/^https?:\/\//i.test(value)) {
-      if (!isLoopbackHttp(value)) throw new Error('截图只允许读取已缓存媒体的本机地址。');
+      if (!isLoopbackHttp(value)) throw new Error('截图只允许读取已接入媒体的本机地址。');
       return value;
     }
     if (value.startsWith('file://')) {
@@ -70,10 +76,23 @@ class ScreenshotService {
     return resolved;
   }
 
-  async capture({
+  capture(options = {}) {
+    if (!this.queue) return this._capture(options);
+    return this.queue.run(() => this._capture(options), {
+      signal: options.signal || null,
+      cancelMessage: '已取消截图。',
+    });
+  }
+
+  async _capture({
     lectureId,
     assetKey = 'default',
+    trackId = null,
+    view = null,
     positionMs = 0,
+    globalPositionMs = null,
+    partIndex = null,
+    sourceKey = null,
     input,
     signal = null,
   }) {
@@ -138,13 +157,34 @@ class ScreenshotService {
     });
 
     const stat = await fsp.stat(outputPath);
+    const resolvedTrackId = String(trackId || assetKey || 'default');
+    const overallMs = globalPositionMs == null || !Number.isFinite(Number(globalPositionMs))
+      ? timeMs
+      : Math.max(0, Math.round(Number(globalPositionMs)));
+    const resolvedPartIndex = Number.isInteger(partIndex) && partIndex >= 0 ? partIndex : null;
+    const metadata = {
+      trackId: resolvedTrackId,
+      view: view == null ? null : String(view),
+      sourceKey: sourceKey == null ? null : String(sourceKey),
+      globalPositionMs: overallMs,
+      partIndex: resolvedPartIndex,
+      partPositionMs: timeMs,
+      seekAccuracy: 'accurate',
+    };
     return {
       lectureId: String(lectureId),
       assetKey: String(assetKey || 'default'),
+      trackId: resolvedTrackId,
+      view: metadata.view,
       positionMs: timeMs,
+      globalPositionMs: overallMs,
+      partIndex: resolvedPartIndex,
+      partPositionMs: timeMs,
+      sourceKey: metadata.sourceKey,
       filePath: outputPath,
       size: stat.size,
       format: 'png',
+      metadata,
       createdAt: new Date().toISOString(),
     };
   }

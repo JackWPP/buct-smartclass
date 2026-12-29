@@ -7,7 +7,6 @@ import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const INSTALLER_SCRIPT = 'dist:win:installer';
 const SEMVER_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 const TAG_PATTERN = /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 
@@ -19,8 +18,6 @@ function usage() {
     '  --tag <vX.Y.Z>         Validate this release tag (default: v<desktop/package.json version>)',
     '  --json                 Print a machine-readable manifest to stdout',
     '  --notes-out <file>     Also write the resolved release notes body to <file>',
-    '  --require-installer    Require desktop/package.json scripts["dist:win:installer"]',
-    '                         and build.nsis.artifactName (used by the release workflow)',
     '  -h, --help             Show this help',
     '',
     'This script only reads repository files. It never edits package manifests,',
@@ -33,7 +30,6 @@ function parseArgs(argv) {
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === '--json') options.json = true;
-    else if (arg === '--require-installer') options.requireInstaller = true;
     else if (arg === '-h' || arg === '--help') options.help = true;
     else if (arg === '--tag') {
       index += 1;
@@ -163,28 +159,6 @@ function buildManifest({ pkg, project, tag, version, notes, sources, requireInst
   const expand = (template, vars) => safeFilename(expandTemplate(template, vars), 'artifactName');
   const zipName = safeFilename(`${winExecutableName}-${version}-win-x64.zip`, 'Windows ZIP 文件名');
 
-  const installerScriptConfigured = Boolean(
-    pkg.scripts && typeof pkg.scripts[INSTALLER_SCRIPT] === 'string' && pkg.scripts[INSTALLER_SCRIPT].trim(),
-  );
-  const installerTemplateConfigured = Boolean(firstString(build.nsis?.artifactName));
-  if (requireInstaller) {
-    if (!installerScriptConfigured) {
-      throw new Error(`desktop/package.json scripts 缺少 "${INSTALLER_SCRIPT}"；发布工作流依赖该稳定脚本名`);
-    }
-    if (!installerTemplateConfigured) {
-      throw new Error('desktop/package.json 未配置 build.nsis.artifactName，无法稳定定位安装包');
-    }
-  } else {
-    if (!installerScriptConfigured) {
-      warnings.push(`desktop/package.json scripts 缺少 "${INSTALLER_SCRIPT}"；发布前需补齐，否则发布工作流会失败`);
-    }
-    if (!installerTemplateConfigured) {
-      warnings.push('desktop/package.json 未配置 build.nsis.artifactName；当前按约定推算安装包名');
-    }
-  }
-  const installerTemplate = firstString(build.nsis?.artifactName) || '${winExecutableName}-${version}-win-x64-setup.${ext}';
-  const installerName = expand(installerTemplate, { ...baseVars, arch: 'x64', ext: 'exe' });
-
   if (!project.name) throw new Error('pyproject.toml [project].name 缺失，无法推算 Python 资产名');
   const normalizedProjectName = project.name.toLowerCase().replace(/[-_.]+/g, '_');
   const wheelName = safeFilename(`${normalizedProjectName}-${version}-py3-none-any.whl`, 'wheel 文件名');
@@ -204,7 +178,6 @@ function buildManifest({ pkg, project, tag, version, notes, sources, requireInst
   }
 
   const assets = [
-    { id: 'windows-installer', platform: 'windows', kind: 'primary', name: installerName, buildPath: `${outputRel}/${installerName}` },
     { id: 'windows-zip', platform: 'windows', kind: 'primary', name: zipName, buildPath: `${outputRel}/${zipName}` },
     { id: 'python-wheel', platform: 'python', kind: 'primary', name: wheelName, buildPath: `${outputRel}/${wheelName}` },
     { id: 'python-sdist', platform: 'python', kind: 'primary', name: sdistName, buildPath: `${outputRel}/${sdistName}` },
@@ -219,20 +192,10 @@ function buildManifest({ pkg, project, tag, version, notes, sources, requireInst
     semverPrerelease: version.includes('-'),
     sources,
     releaseNotes: notes,
-    installer: {
-      script: INSTALLER_SCRIPT,
-      scriptConfigured: installerScriptConfigured,
-      artifactNameConfigured: installerTemplateConfigured,
-      name: installerName,
-      buildPath: `${outputRel}/${installerName}`,
-    },
     checksumFile: checksumName,
     assets,
     legal,
     windows: {
-      installerScript: INSTALLER_SCRIPT,
-      installerScriptConfigured,
-      installerArtifactNameConfigured: installerTemplateConfigured,
       greenDir,
       launcherPath: `${greenDir}/${winExecutableName}.exe`,
       packagedExePath: `${greenDir}/${winExecutableName}-Electron.exe`,
@@ -396,8 +359,8 @@ function main() {
   console.log(`  smartclass.py:        ${sources.cliVersion}`);
   console.log(`  CHANGELOG.md:         ${sources.changelogFound ? `## [${desktopVersion}]` : 'missing'}`);
   console.log(`  release notes:        ${manifest.releaseNotes.source}`);
-  console.log(`  installer script:     ${manifest.installer.script} (${manifest.installer.scriptConfigured && manifest.installer.artifactNameConfigured ? 'configured' : 'NOT configured'})`);
-  console.log(`  installer:            ${manifest.installer.buildPath}`);
+  console.log('  green build script:   dist:win:zip');
+  console.log(`  green ZIP:            ${manifest.assets.find((asset) => asset.id === 'windows-zip')?.buildPath}`);
   console.log(`  checksum file:        ${manifest.checksumFile}`);
   console.log('  expected release assets:');
   for (const asset of manifest.assets) console.log(`    - ${asset.name} (${asset.platform}/${asset.kind})`);

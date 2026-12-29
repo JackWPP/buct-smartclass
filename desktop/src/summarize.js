@@ -5,14 +5,37 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { ffprobeDuration } = require('./download-manager');
+const { mediaInputArguments, readOnlineTimeline } = require('./online-study-input');
+const { resolveMediaTimestamp } = require('./timeline-frame-service');
+const { ModelGateway, validateBaseUrl, normalizeProvider, DEFAULT_BASE_URLS } = require('./model-providers');
+const { TranscriptionService } = require('./transcription-service');
+const {
+  normalizeStudySummary,
+  validateStudyEvidence,
+  createTranscriptChunks,
+  mergeStudyMaps,
+  buildMindmap,
+} = require('./study-document');
 
 const DEFAULT_SETTINGS = {
   baseUrl: 'http://127.0.0.1:3425/v1',
   chatModel: 'auto/qwen4-max',
   transcribeModel: '',
-  maxFrames: 24,
+  textProvider: 'magpie',
+  textBaseUrl: 'http://127.0.0.1:3425/v1',
+  textModel: 'auto/qwen4-max',
+  visionProvider: 'magpie',
+  visionBaseUrl: 'http://127.0.0.1:3425/v1',
+  visionModel: 'auto/qwen4-max',
+  visionEnabled: true,
+  sceneDetect: true,
+  asrProvider: 'sensevoice',
+  asrBaseUrl: 'https://api.deepseek.com',
+  asrModel: 'sensevoice-small-int8',
+  maxFrames: 36,
   frameIntervalSec: 0,
   timeoutMs: 180000,
+  promptVersion: 'study-v1',
 };
 
 function sleep(ms) {
@@ -28,20 +51,8 @@ function truncate(value, max = 4000) {
   return text.length > max ? `${text.slice(0, max)}…` : text;
 }
 
-function validateBaseUrl(value) {
-  let parsed;
-  try {
-    parsed = new URL(String(value || '').trim());
-  } catch {
-    throw new Error('LLM 服务地址格式无效，例如 http://127.0.0.1:3425/v1。');
-  }
-  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-    throw new Error('LLM 服务地址只支持 http:// 或 https://。');
-  }
-  if (parsed.protocol === 'http:' && !['127.0.0.1', 'localhost', '[::1]', '::1'].includes(parsed.hostname)) {
-    throw new Error('非本机的 LLM 服务必须使用 https://，避免摘要内容和密钥明文传输。');
-  }
-  return parsed.toString().replace(/\/+$/, '');
+function evidenceIdsForAnswer(value, allowed) {
+  return [...new Set((Array.isArray(value) ? value : []).map(String))].filter((id) => allowed.has(id)).slice(0, 8);
 }
 
 function formatTimestamp(seconds) {
@@ -168,7 +179,7 @@ function validateSummaryEvidence(summary, evidence, duration) {
 
 async function runFfmpeg(ffmpegPath, args, signal, timeoutMs = 10 * 60 * 1000) {
   return new Promise((resolve, reject) => {
-    const child = spawn(ffmpegPath, args, { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
+    const child = spawn(ffmpegPath, ['-threads', '1', '-filter_threads', '1', ...args], { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
     let stderr = '';
     let settled = false;
     const timer = setTimeout(() => {
@@ -185,7 +196,7 @@ async function runFfmpeg(ffmpegPath, args, signal, timeoutMs = 10 * 60 * 1000) {
       clearTimeout(timer);
       signal?.removeEventListener('abort', onAbort);
       if (error) reject(error);
-      else resolve();
+      else resolve({ stderr });
     };
     if (signal?.aborted) {
       onAbort();
@@ -193,7 +204,7 @@ async function runFfmpeg(ffmpegPath, args, signal, timeoutMs = 10 * 60 * 1000) {
     }
     signal?.addEventListener('abort', onAbort, { once: true });
     child.stderr.on('data', (chunk) => {
-      stderr = `${stderr}${chunk.toString('utf8')}`.slice(-6000);
+      stderr = `${stderr}${chunk.toString('utf8')}`.slice(-200000);
     });
     child.on('error', (error) => finish(new Error(`无法启动 ffmpeg：${error.message}`)));
     child.on('close', (code) => {
@@ -211,7 +222,7 @@ async function runWhisperCli(cliPath, args, signal, timeoutMs = 60 * 60 * 1000) 
   return new Promise((resolve, reject) => {
     let child;
     try {
-      child = spawn(cliPath, args, { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
+      child = spawn(cliPath, ['-t', '1', ...args], { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
     } catch (error) {
       reject(new Error(`无法启动本地语音识别：${error.message}`));
       return;
@@ -264,6 +275,8 @@ class SummaryService {
     repository = null,
     localAsrCli = '',
     localAsrModel = '',
+    frameExtractor = null,
+    probeDuration = ffprobeDuration,
   }) {
     if (!dataDir) throw new Error('SummaryService 缺少 dataDir。');
     if (!ffmpegPath) throw new Error('SummaryService 缺少 ffmpegPath。');
@@ -275,6 +288,8 @@ class SummaryService {
     this.repository = repository;
     this.localAsrCli = String(localAsrCli || '');
     this.localAsrModel = String(localAsrModel || '');
+    this.frameExtractor = frameExtractor;
+    this.probeDuration = probeDuration;
     this.settingsPath = path.join(this.dataDir, 'summary-settings.json');
     this.cachePath = path.join(this.dataDir, 'summaries.json');
     this.workRoot = path.join(this.dataDir, 'summary-work');
@@ -283,13 +298,40 @@ class SummaryService {
     this.settings = this._loadSettings();
     this.cache = this._loadCache();
     this.jobs = new Map();
+    this.gateway = new ModelGateway({
+      getApiKey: (_provider, config) => this.getApiKey(config.capability || 'text'),
+    });
+    this.transcription = new TranscriptionService({
+      dataDir: this.dataDir,
+      ffmpegPath: this.ffmpegPath,
+      ffprobePath: this.ffprobePath,
+      gateway: this.gateway,
+      whisperCli: this.localAsrCli,
+      whisperModel: this.localAsrModel,
+    });
   }
 
   _loadSettings() {
     try {
       if (fs.existsSync(this.settingsPath)) {
         const raw = JSON.parse(fs.readFileSync(this.settingsPath, 'utf8'));
-        return { ...DEFAULT_SETTINGS, ...(raw && typeof raw === 'object' ? raw : {}) };
+        const source = raw && typeof raw === 'object' ? raw : {};
+        const merged = { ...DEFAULT_SETTINGS, ...source };
+        if (!source.textBaseUrl) merged.textBaseUrl = merged.baseUrl;
+        if (!source.textModel) merged.textModel = merged.chatModel;
+        if (!source.visionBaseUrl) merged.visionBaseUrl = merged.baseUrl;
+        if (!source.visionModel) merged.visionModel = merged.chatModel;
+        if (!source.asrProvider) {
+          const legacyModel = cleanText(merged.transcribeModel);
+          if (!legacyModel) merged.asrProvider = 'none';
+          else if (['local', 'whisper', 'whisper.cpp', '本地'].includes(legacyModel.toLowerCase())) merged.asrProvider = 'whisper.cpp';
+          else {
+            merged.asrProvider = 'openai-compatible';
+            merged.asrBaseUrl = merged.baseUrl;
+            merged.asrModel = legacyModel;
+          }
+        }
+        return merged;
       }
     } catch {
       // ignore
@@ -320,20 +362,108 @@ class SummaryService {
   getSettings() {
     return {
       ...this.settings,
-      hasApiKey: Boolean(cleanText(this.getApiKey())),
+      hasApiKey: ['text', 'vision', 'asr'].some((role) => Boolean(cleanText(this.getApiKey(role)))),
+      hasTextApiKey: Boolean(cleanText(this.getApiKey('text'))),
+      hasVisionApiKey: Boolean(cleanText(this.getApiKey('vision'))),
+      hasAsrApiKey: Boolean(cleanText(this.getApiKey('asr'))),
     };
+  }
+
+  _providerConfig(role = 'text') {
+    if (role === 'asr') {
+      return {
+        provider: this.settings.asrProvider || 'none',
+        baseUrl: this.settings.asrBaseUrl,
+        model: this.settings.asrModel,
+        capability: 'asr',
+        alignmentProvider: this.settings.textProvider,
+        alignmentBaseUrl: this.settings.textBaseUrl,
+        alignmentModel: this.settings.textModel,
+      };
+    }
+    const prefix = role === 'vision' ? 'vision' : 'text';
+    return {
+      provider: this.settings[`${prefix}Provider`],
+      baseUrl: this.settings[`${prefix}BaseUrl`],
+      model: this.settings[`${prefix}Model`],
+      capability: prefix,
+    };
+  }
+
+  _configFingerprint() {
+    return JSON.stringify({
+      text: this._providerConfig('text'),
+      vision: this._providerConfig('vision'),
+      asr: this._providerConfig('asr'),
+      visionEnabled: this.settings.visionEnabled,
+      sceneDetect: this.settings.sceneDetect,
+      maxFrames: this.settings.maxFrames,
+      frameIntervalSec: this.settings.frameIntervalSec,
+      promptVersion: this.settings.promptVersion,
+      framePipeline: 'segmented-frames-v1',
+      studyPipeline: 'map-reduce-v2',
+    });
   }
 
   saveSettings(patch = {}) {
     const next = { ...this.settings };
-    if (patch.baseUrl !== undefined) next.baseUrl = validateBaseUrl(patch.baseUrl);
+    if (patch.baseUrl !== undefined) {
+      next.baseUrl = validateBaseUrl(patch.baseUrl);
+      next.textBaseUrl = next.baseUrl;
+      next.visionBaseUrl = next.baseUrl;
+    }
     if (patch.chatModel !== undefined) {
       const model = cleanText(patch.chatModel);
       if (!model) throw new Error('请填写用于生成摘要的模型。');
       next.chatModel = model.slice(0, 160);
+      next.textModel = next.chatModel;
+      next.visionModel = next.chatModel;
     }
-    if (patch.transcribeModel !== undefined) next.transcribeModel = cleanText(patch.transcribeModel).slice(0, 160);
-    if (patch.maxFrames !== undefined) next.maxFrames = Math.max(6, Math.min(48, Math.round(Number(patch.maxFrames) || DEFAULT_SETTINGS.maxFrames)));
+    for (const role of ['text', 'vision']) {
+      const prefix = role;
+      if (patch[`${prefix}Provider`] !== undefined) {
+        next[`${prefix}Provider`] = normalizeProvider(patch[`${prefix}Provider`]);
+        if (patch[`${prefix}BaseUrl`] === undefined) next[`${prefix}BaseUrl`] = DEFAULT_BASE_URLS[next[`${prefix}Provider`]];
+      }
+      if (patch[`${prefix}BaseUrl`] !== undefined) {
+        next[`${prefix}BaseUrl`] = validateBaseUrl(patch[`${prefix}BaseUrl`], next[`${prefix}Provider`]);
+      }
+      if (patch[`${prefix}Model`] !== undefined) {
+        const model = cleanText(patch[`${prefix}Model`]);
+        if (!model && (role === 'text' || (patch.visionEnabled ?? next.visionEnabled))) throw new Error(role === 'text' ? '请填写文本总结模型。' : '请填写视觉理解模型。');
+        next[`${prefix}Model`] = model.slice(0, 200);
+      }
+      if (patch[`${prefix}ApiKey`] !== undefined) this.setApiKey(String(patch[`${prefix}ApiKey`] || '').trim(), role);
+    }
+    if (patch.visionEnabled !== undefined) next.visionEnabled = Boolean(patch.visionEnabled);
+    if (patch.sceneDetect !== undefined) next.sceneDetect = Boolean(patch.sceneDetect);
+    if (patch.asrProvider !== undefined) {
+      const provider = cleanText(patch.asrProvider);
+      if (!['sensevoice', 'whisper.cpp', 'deepseek', 'deepseek-aligned', 'magpie', 'openai-compatible', 'none'].includes(provider)) throw new Error('不支持的语音转写提供方。');
+      next.asrProvider = provider;
+      if (patch.asrBaseUrl === undefined && ['deepseek', 'deepseek-aligned', 'magpie', 'openai-compatible'].includes(provider)) next.asrBaseUrl = DEFAULT_BASE_URLS[provider === 'deepseek-aligned' ? 'deepseek' : provider];
+      if (provider === 'sensevoice') next.asrModel = 'sensevoice-small-int8';
+    }
+    if (patch.asrBaseUrl !== undefined && ['deepseek', 'deepseek-aligned', 'magpie', 'openai-compatible'].includes(next.asrProvider)) {
+      next.asrBaseUrl = validateBaseUrl(patch.asrBaseUrl, next.asrProvider === 'deepseek-aligned' ? 'deepseek' : next.asrProvider);
+    }
+    if (patch.asrModel !== undefined) next.asrModel = cleanText(patch.asrModel).slice(0, 200);
+    if (patch.asrApiKey !== undefined) this.setApiKey(String(patch.asrApiKey || '').trim(), 'asr');
+    if (patch.transcribeModel !== undefined) {
+      const model = cleanText(patch.transcribeModel).slice(0, 160);
+      next.transcribeModel = model;
+      if (!model) {
+        next.asrProvider = 'sensevoice';
+        next.asrModel = 'sensevoice-small-int8';
+      } else if (['local', 'whisper', 'whisper.cpp', '本地'].includes(model.toLowerCase())) {
+        next.asrProvider = 'whisper.cpp';
+      } else {
+        next.asrProvider = 'openai-compatible';
+        next.asrBaseUrl = next.baseUrl;
+        next.asrModel = model;
+      }
+    }
+    if (patch.maxFrames !== undefined) next.maxFrames = Math.max(6, Math.min(240, Math.round(Number(patch.maxFrames) || DEFAULT_SETTINGS.maxFrames)));
     if (patch.frameIntervalSec !== undefined) {
       const interval = Number(patch.frameIntervalSec);
       next.frameIntervalSec = Number.isFinite(interval) && interval > 0 ? Math.max(5, Math.min(1800, interval)) : 0;
@@ -341,7 +471,7 @@ class SummaryService {
     if (patch.timeoutMs !== undefined) next.timeoutMs = Math.max(30000, Math.min(600000, Math.round(Number(patch.timeoutMs) || DEFAULT_SETTINGS.timeoutMs)));
     if (patch.apiKey !== undefined) {
       const key = String(patch.apiKey || '').trim();
-      this.setApiKey(key);
+      for (const role of ['text', 'vision', 'asr']) this.setApiKey(key, role);
     }
     this.settings = next;
     this._saveSettings();
@@ -386,58 +516,113 @@ class SummaryService {
     }
   }
 
-  async listModels() {
-    const response = await this._fetch('models', { method: 'GET' });
-    const text = await response.text();
-    if (!response.ok) throw new Error(`读取模型列表失败（HTTP ${response.status}）：${truncate(text, 300)}`);
-    let payload;
-    try {
-      payload = JSON.parse(text);
-    } catch {
-      throw new Error('LLM 服务返回的模型列表不是有效 JSON。');
-    }
-    const models = Array.isArray(payload.data) ? payload.data : (Array.isArray(payload.models) ? payload.models : []);
-    return models.map((model) => {
-      const input = model.modalities && model.modalities.input;
-      return {
-        id: String(model.id || ''),
-        displayName: String(model.display_name || model.magpie_label || model.id || ''),
-        ownedBy: String(model.owned_by || ''),
-        input: Array.isArray(input) ? input.map(String) : [],
-        contextLength: Number(model.context_length || model.context_window) || null,
-      };
-    }).filter((model) => model.id);
+  async listModels(role = 'text') {
+    return this.gateway.listModels(this._providerConfig(role), { timeoutMs: Math.min(30000, this.settings.timeoutMs) });
   }
 
-  async _chat(messages, { maxTokens = 2000, signal = null, temperature = 0.2 } = {}) {
-    const response = await this._fetch('chat/completions', {
-      method: 'POST',
-      signal,
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model: this.settings.chatModel,
-        messages,
-        temperature,
-        max_tokens: maxTokens,
-      }),
+  async testProvider(role = 'text') {
+    const config = this._providerConfig(role);
+    if (role === 'asr') {
+      if (config.provider === 'none') return { ok: true, message: '当前未启用语音转写。' };
+      if (['sensevoice', 'whisper.cpp'].includes(config.provider)) {
+        const available = config.provider === 'sensevoice'
+          ? Boolean(this.transcription._senseVoiceSidecar(config))
+          : Boolean(this.localAsrCli && fs.existsSync(this.localAsrCli) && this.localAsrModel && fs.existsSync(this.localAsrModel));
+        if (!available) throw new Error('本地识别模型尚未安装或配置完整。');
+        return { ok: true, message: '本地语音识别工具与模型已就绪。' };
+      }
+      if (config.provider === 'deepseek-aligned' && !this.transcription._senseVoiceSidecar(config)) {
+        throw new Error('该模式还需要本地 SenseVoice 时间轴，请先下载本地模型。');
+      }
+      const target = path.join(this.dataDir, 'asr-connection-test.wav');
+      await runFfmpeg(this.ffmpegPath, [
+        '-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'anullsrc=r=16000:cl=mono',
+        '-t', '0.5', '-c:a', 'pcm_s16le', target,
+      ], null, 30000);
+      try {
+        const remoteConfig = config.provider === 'deepseek-aligned' ? { ...config, provider: 'deepseek', model: '' } : config;
+        const result = await this.gateway.transcribe(remoteConfig, { filePath: target, timeoutMs: 30000 });
+        return { ok: true, message: `语音转写服务连接成功${result.text ? '，已返回测试文本。' : '。'}` };
+      } catch (error) {
+        if (error.code === 'ASR_EMPTY_RESPONSE') return { ok: true, message: '语音转写服务连接成功；静音测试没有文本，属于预期结果。' };
+        throw error;
+      } finally {
+        fs.rmSync(target, { force: true });
+      }
+    }
+    let content = '请只回复 OK。';
+    if (role === 'vision') {
+      const target = path.join(this.dataDir, 'vision-connection-test.jpg');
+      try {
+        await runFfmpeg(this.ffmpegPath, [
+          '-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'color=c=0x2255cc:s=128x128:d=1',
+          '-frames:v', '1', '-q:v', '2', target,
+        ], null, 30000);
+        content = [
+          { type: 'text', text: '请只回复 OK。' },
+          { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${fs.readFileSync(target).toString('base64')}` } },
+        ];
+      } finally {
+        fs.rmSync(target, { force: true });
+      }
+    }
+    const result = await this.gateway.chat(config, {
+      messages: [{ role: 'user', content }], maxTokens: 256, temperature: 0, timeoutMs: 60000,
     });
-    const text = await response.text();
-    if (!response.ok) {
-      throw new Error(`LLM 请求失败（HTTP ${response.status}）：${truncate(text, 500)}`);
+    return { ok: true, message: `模型连接成功（${result.model}）。` };
+  }
+
+  async answerQuestion({ newId, question, signal = null } = {}) {
+    const id = String(newId || '');
+    const query = cleanText(question);
+    if (!query || query.length > 1000) throw new Error('请输入 1–1000 字的课程问题。');
+    const entry = this.getExportEntry(id);
+    const segments = entry?.result?.transcript?.segments || [];
+    if (!segments.length) throw new Error('这节课还没有可检索的逐字稿，请先生成转写和复习文档。');
+    const normalized = query.toLowerCase();
+    const tokens = [...new Set([
+      ...(normalized.match(/[a-z0-9_+-]{2,}|[\u4e00-\u9fff]{2,}/g) || []),
+      ...(normalized.replace(/[^\u4e00-\u9fff]/g, '').match(/[\u4e00-\u9fff]{2}/g) || []),
+    ])].filter((token) => token.length >= 2).slice(0, 24);
+    const ranked = segments.map((segment, index) => {
+      const body = segment.text.toLowerCase();
+      let score = 0;
+      for (const token of tokens) if (body.includes(token)) score += token.length > 3 ? 3 : 2;
+      if (body.includes(normalized)) score += 12;
+      return { segment, index, score };
+    }).filter((item) => item.score > 0).sort((a, b) => b.score - a.score || a.index - b.index).slice(0, 5);
+    if (!ranked.length) throw new Error('没有在本课逐字稿中找到相关依据，请换一种问法或核对课程原文。');
+    const selected = new Map();
+    for (const item of ranked) {
+      for (let index = Math.max(0, item.index - 1); index <= Math.min(segments.length - 1, item.index + 1); index += 1) {
+        selected.set(index, segments[index]);
+      }
     }
-    let payload;
-    try {
-      payload = JSON.parse(text);
-    } catch {
-      throw new Error('LLM 服务返回内容不是有效 JSON。');
-    }
-    const message = payload?.choices?.[0]?.message;
-    const content = message?.content;
-    if (typeof content === 'string') return content;
-    if (Array.isArray(content)) {
-      return content.map((part) => (typeof part === 'string' ? part : part?.text || '')).join('').trim();
-    }
-    throw new Error('LLM 返回中没有可用的文本内容。');
+    const context = [...selected.values()];
+    const allowed = new Set(context.map((item) => item.id));
+    const result = await this.gateway.chat(this._providerConfig('text'), {
+      messages: [
+        { role: 'system', content: '你是课程原文问答助手。只依据给定片段回答，不知道就说不知道。输出 JSON：{"answer":"简明中文回答","evidence":["T001"]}。证据只能使用输入片段中实际支持答案的编号。' },
+        { role: 'user', content: `问题：${query}\n\n课程片段：\n${context.map((item) => `${item.id} ${item.text}`).join('\n')}` },
+      ],
+      maxTokens: 1200, temperature: 0.1, json: true, signal, timeoutMs: this.settings.timeoutMs,
+    });
+    const parsed = extractJsonObject(result.text);
+    const evidence = evidenceIdsForAnswer(parsed?.evidence, allowed);
+    if (!parsed?.answer || !evidence.length) throw new Error('模型回答缺少可核验的课程证据，请重试。');
+    return { answer: cleanText(parsed.answer), evidence, sources: context.filter((item) => evidence.includes(item.id)) };
+  }
+
+  async _chat(messages, { maxTokens = 2000, signal = null, temperature = 0.2, role = 'vision', json = false } = {}) {
+    const result = await this.gateway.chat(this._providerConfig(role), {
+      messages,
+      maxTokens,
+      temperature,
+      json,
+      signal,
+      timeoutMs: this.settings.timeoutMs,
+    });
+    return result.text;
   }
 
   _workDirFor(newId) {
@@ -448,16 +633,155 @@ class SummaryService {
     return dir;
   }
 
-  async _extractFrames(inputPath, workDir, duration, signal, onProgress, { force = false } = {}) {
+  async _extractOnlineFrames(inputPath, workDir, duration, signal, onProgress, { force = false } = {}) {
+    const declared = readOnlineTimeline(inputPath);
+    const parts = [];
+    for (const part of declared) {
+      let partDuration = part.declaredDuration;
+      try {
+        const probed = await this.probeDuration(part.url, this.ffprobePath);
+        if (probed > 0) partDuration = probed;
+      } catch {
+        // The playlist duration is the fallback when a probe is unavailable.
+      }
+      parts.push({ ...part, duration: partDuration });
+    }
+    const timelineKey = crypto.createHash('sha256').update(JSON.stringify(parts.map((part) => ({
+      index: part.index, duration: part.duration,
+    })))).digest('hex');
+    const totalMs = parts.reduce((sum, part) => sum + part.duration * 1000, 0);
+    if (!totalMs) throw new Error('在线媒体没有可分析的有效时长。');
+    const maxFrames = Math.max(6, Math.min(240, Number(this.settings.maxFrames) || 36));
+    const configuredInterval = Number(this.settings.frameIntervalSec) || 0;
+    const desired = configuredInterval > 0
+      ? Math.min(maxFrames, Math.max(1, Math.ceil(totalMs / (configuredInterval * 1000))))
+      : Math.min(maxFrames, Math.max(4, Math.ceil(totalMs / 120000)));
+    const interval = totalMs / desired / 1000;
     const framesDir = path.join(workDir, 'frames');
     fs.mkdirSync(framesDir, { recursive: true });
-    const maxFrames = Math.max(6, Math.min(48, Number(this.settings.maxFrames) || 24));
+    const manifestPath = path.join(workDir, 'frames.json');
+    if (!force && fs.existsSync(manifestPath)) {
+      try {
+        const cached = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+        if (cached.strategy === 'segmented-v1' && cached.timelineKey === timelineKey
+          && cached.maxFrames === maxFrames && cached.configuredInterval === configuredInterval
+          && Array.isArray(cached.frames) && cached.frames.length
+          && cached.frames.every((frame) => fs.existsSync(frame.path))) {
+          onProgress?.({ phase: 'frames', progress: 0.12, message: '已复用按分段抽取的课堂画面。' });
+          return { frames: cached.frames, interval: Number(cached.interval) || interval, duration: totalMs / 1000 };
+        }
+      } catch {
+        // Invalid or older cache formats are rebuilt from the media timeline.
+      }
+    }
+    if (force) fs.rmSync(framesDir, { recursive: true, force: true });
+    fs.mkdirSync(framesDir, { recursive: true });
+    for (const name of fs.readdirSync(framesDir)) {
+      if (/^frame-\d+\.jpg$/i.test(name)) fs.rmSync(path.join(framesDir, name), { force: true });
+    }
+    const partialPath = path.join(workDir, 'frames-partial.json');
+    let partial = { timelineKey, frames: [] };
+    if (!force && fs.existsSync(partialPath)) {
+      try {
+        const cached = JSON.parse(fs.readFileSync(partialPath, 'utf8'));
+        if (cached.timelineKey === timelineKey && Array.isArray(cached.frames)) partial = cached;
+      } catch {
+        partial = { timelineKey, frames: [] };
+      }
+    }
+    const samples = [];
+    for (let index = 0; index < desired; index += 1) {
+      const positionMs = Math.min(totalMs - 1, Math.round((index + 0.5) * totalMs / desired));
+      const mapped = resolveMediaTimestamp(parts, positionMs);
+      const outputPath = path.join(framesDir, `sample-${String(index).padStart(3, '0')}.jpg`);
+      samples.push({ positionMs, mapped, outputPath });
+    }
+    const completed = [];
+    for (let index = 0; index < samples.length; index += 1) {
+      if (signal?.aborted) throw new Error('已取消生成摘要。');
+      const { positionMs, mapped, outputPath } = samples[index];
+      const previous = partial.frames[index];
+      let saved = null;
+      if (previous && previous.positionMs === positionMs && previous.path === outputPath && fs.existsSync(outputPath)) {
+        const digest = crypto.createHash('sha256').update(fs.readFileSync(outputPath)).digest('hex');
+        if (digest === previous.sha256) saved = previous;
+      }
+      if (!saved) {
+        const localMs = Math.max(0, mapped.partPositionMs);
+        const inputSeekMs = Math.max(0, localMs - 2000);
+        onProgress?.({
+          phase: 'frames',
+          progress: 0.08 + 0.1 * index / samples.length,
+          message: `正在提取关键画面 ${index + 1}/${samples.length}（第 ${mapped.partIndex + 1} 段）…`,
+        });
+        const extract = this.frameExtractor || runFfmpeg;
+        await extract(this.ffmpegPath, [
+          '-hide_banner', '-loglevel', 'error', '-nostdin', '-y',
+          '-seekable', '1', '-multiple_requests', '1', '-rw_timeout', '30000000',
+          '-ss', (inputSeekMs / 1000).toFixed(3), '-accurate_seek',
+          '-i', mapped.part.url,
+          '-ss', ((localMs - inputSeekMs) / 1000).toFixed(3),
+          '-map', '0:v:0', '-an', '-sn', '-dn',
+          '-vf', 'scale=1280:-2', '-frames:v', '1', '-q:v', '4', outputPath,
+        ], signal, 60000);
+        const data = fs.readFileSync(outputPath);
+        if (!data.length) throw new Error(`第 ${index + 1} 张课堂画面为空。`);
+        saved = {
+          path: outputPath,
+          time: positionMs / 1000,
+          partIndex: mapped.partIndex,
+          partPositionMs: mapped.partPositionMs,
+          positionMs,
+          sha256: crypto.createHash('sha256').update(data).digest('hex'),
+        };
+        partial.frames[index] = saved;
+        fs.writeFileSync(partialPath, JSON.stringify(partial), 'utf8');
+      }
+      completed.push(saved);
+    }
+    const seen = new Set();
+    const frames = [];
+    for (const frame of completed) {
+      if (seen.has(frame.sha256)) continue;
+      seen.add(frame.sha256);
+      frames.push({
+        path: frame.path,
+        time: frame.time,
+        partIndex: frame.partIndex,
+        partPositionMs: frame.partPositionMs,
+        id: `F${String(frames.length + 1).padStart(3, '0')}`,
+      });
+    }
+    for (let index = 0; index < frames.length; index += 1) {
+      frames[index].end = index + 1 < frames.length ? frames[index + 1].time : totalMs / 1000;
+    }
+    fs.writeFileSync(manifestPath, JSON.stringify({
+      strategy: 'segmented-v1', timelineKey, maxFrames, configuredInterval,
+      duration: totalMs / 1000, interval, sampledFrameCount: samples.length, frames,
+    }), 'utf8');
+    fs.rmSync(partialPath, { force: true });
+    onProgress?.({
+      phase: 'frames', progress: 0.12,
+      message: `已取得 ${frames.length} 张不同画面，覆盖 ${parts.length} 个分段。`,
+    });
+    return { frames, interval, duration: totalMs / 1000 };
+  }
+
+  async _extractFrames(inputPath, workDir, duration, signal, onProgress, { force = false } = {}) {
+    if (/\.ffconcat$/i.test(String(inputPath || ''))) {
+      return this._extractOnlineFrames(inputPath, workDir, duration, signal, onProgress, { force });
+    }
+    const framesDir = path.join(workDir, 'frames');
+    fs.mkdirSync(framesDir, { recursive: true });
+    const maxFrames = Math.max(6, Math.min(240, Number(this.settings.maxFrames) || 36));
     const configuredInterval = Number(this.settings.frameIntervalSec) || 0;
+    const sceneDetect = this.settings.sceneDetect !== false;
     const manifestPath = path.join(workDir, 'frames.json');
     if (!force && fs.existsSync(manifestPath)) {
       try {
         const existing = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
         if (existing.maxFrames === maxFrames && existing.configuredInterval === configuredInterval
+          && existing.sceneDetect === sceneDetect
           && Number(existing.duration) === Number(duration)
           && Array.isArray(existing.frames)
           && existing.frames.length
@@ -483,28 +807,52 @@ class SummaryService {
       interval = Math.max(1, effectiveDuration / desired);
     }
     const fps = interval <= 1 ? 1 : `1/${interval.toFixed(4)}`;
-    onProgress?.({ phase: 'frames', progress: 0.12, message: '正在抽取课堂关键画面…' });
+    onProgress?.({ phase: 'frames', progress: 0.12, message: sceneDetect ? '正在按场景变化抽取并去除重复画面…' : '正在抽取课堂关键画面…' });
     fs.rmSync(framesDir, { recursive: true, force: true });
     fs.mkdirSync(framesDir, { recursive: true });
-    await runFfmpeg(this.ffmpegPath, [
-      '-hide_banner', '-loglevel', 'error', '-y',
-      '-i', inputPath,
-      '-vf', `fps=${fps},scale=1280:-2`,
-      '-q:v', '4',
-      '-frames:v', String(maxFrames),
-      path.join(framesDir, 'frame-%03d.jpg'),
-    ], signal);
-    const files = fs.readdirSync(framesDir).filter((name) => /^frame-\d+\.jpg$/i.test(name)).sort();
+    let stderr = '';
+    const extract = async (filter) => {
+      const output = await runFfmpeg(this.ffmpegPath, [
+        '-hide_banner', '-loglevel', 'info', '-nostats', '-y',
+        ...mediaInputArguments(inputPath),
+        '-vf', filter,
+        '-q:v', '4',
+        '-frames:v', String(maxFrames),
+        path.join(framesDir, 'frame-%03d.jpg'),
+      ], signal);
+      stderr = output.stderr || '';
+      return fs.readdirSync(framesDir).filter((name) => /^frame-\d+\.jpg$/i.test(name)).sort();
+    };
+    let files = [];
+    if (sceneDetect) {
+      try {
+        files = await extract("select='gt(scene,0.16)',mpdecimate=hi=64*12:lo=64*5:frac=0.33,scale=1280:-2,showinfo");
+      } catch (error) {
+        if (signal?.aborted) throw error;
+      }
+      if (files.length < 2) {
+        fs.rmSync(framesDir, { recursive: true, force: true });
+        fs.mkdirSync(framesDir, { recursive: true });
+        files = [];
+      }
+    }
+    if (!sceneDetect || files.length < 2) files = await extract(`fps=${fps},scale=1280:-2,showinfo`);
+    const ptsTimes = [...stderr.matchAll(/pts_time:([0-9.]+)/g)].map((match) => Number(match[1])).filter(Number.isFinite);
     const frames = files.map((name, index) => {
-      const frame = { path: path.join(framesDir, name), time: index * interval };
-      frame.id = `F${String(index + 1).padStart(3, '0')}`;
-      frame.end = Math.min(duration || (index + 1) * interval, (index + 1) * interval);
-      return frame;
+      const time = Number.isFinite(ptsTimes[index]) ? ptsTimes[index] : index * interval;
+      const nextTime = Number.isFinite(ptsTimes[index + 1]) ? ptsTimes[index + 1] : Math.min(duration || time + interval, time + interval);
+      return {
+        path: path.join(framesDir, name),
+        id: `F${String(index + 1).padStart(3, '0')}`,
+        time,
+        end: Math.max(time, Math.min(Number(duration) || nextTime, nextTime)),
+      };
     });
     try {
       fs.writeFileSync(manifestPath, JSON.stringify({
         maxFrames,
         configuredInterval,
+        sceneDetect,
         duration,
         interval,
         frames,
@@ -520,7 +868,7 @@ class SummaryService {
     fs.mkdirSync(audioDir, { recursive: true });
     await runFfmpeg(this.ffmpegPath, [
       '-hide_banner', '-loglevel', 'error', '-y',
-      '-i', inputPath,
+      ...mediaInputArguments(inputPath),
       '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'libmp3lame', '-b:a', '48k',
       '-f', 'segment', '-segment_time', '1200', '-reset_timestamps', '1',
       path.join(audioDir, 'chunk-%03d.mp3'),
@@ -556,7 +904,7 @@ class SummaryService {
     try {
       await runFfmpeg(this.ffmpegPath, [
         '-hide_banner', '-loglevel', 'error', '-y',
-        '-i', inputPath,
+        ...mediaInputArguments(inputPath),
         '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le',
         '-f', 'segment', '-segment_time', '1200', '-reset_timestamps', '1',
         path.join(audioDir, 'chunk-%03d.wav'),
@@ -625,173 +973,361 @@ class SummaryService {
     return result;
   }
 
-  async _transcribe(inputPath, workDir, signal, onProgress, { force = false } = {}) {
-    const model = cleanText(this.settings.transcribeModel);
-    const wantsLocal = ['local', 'whisper', 'whisper.cpp', '本地'].includes(model.toLowerCase());
-    const autoLocal = !model && this.localAsrCli && this.localAsrModel;
-    if (wantsLocal || autoLocal) {
-      return this._transcribeLocal(inputPath, workDir, signal, onProgress, { force });
-    }
-    if (!model) return { text: '', used: false, reason: '未配置语音转写模型，已仅使用画面关键帧分析。' };
-    const cachePath = path.join(workDir, 'transcript.json');
-    if (!force && fs.existsSync(cachePath)) {
-      try {
-        const cached = JSON.parse(fs.readFileSync(cachePath, 'utf8'));
-        if (cached && cached.model === model && cached.used) {
-          onProgress?.({ phase: 'audio', progress: 0.4, message: '已复用上次的语音转写。' });
-          return cached;
-        }
-      } catch {
-        // Corrupt stage cache is regenerated.
-      }
-    }
-    onProgress?.({ phase: 'audio', progress: 0.16, message: '正在提取课堂音频…' });
-    let chunks;
+  async _transcribe(inputPath, workDir, signal, onProgress, { force = false, duration = 0 } = {}) {
     try {
-      chunks = await this._extractAudioChunks(inputPath, workDir, signal);
+      return await this.transcription.transcribe({
+        inputPath,
+        workDir,
+        config: this._providerConfig('asr'),
+        duration,
+        signal,
+        onProgress,
+        force,
+      });
     } catch (error) {
-      return { text: '', used: false, reason: `音频提取失败：${error.message}` };
+      if (signal?.aborted || error.code === 'AI_CANCELLED') throw error;
+      return {
+        text: '', used: false, complete: false, reason: error.message,
+        model: this.settings.asrModel, segments: [], chunks: [], timePrecision: 'chunk',
+      };
     }
-    if (!chunks.length) return { text: '', used: false, reason: '没有从视频中提取到音频。' };
-    const parts = [];
-    const transcriptChunks = [];
-    let failedReason = '';
-    try {
-      for (let i = 0; i < chunks.length; i += 1) {
-        if (signal?.aborted) throw new Error('已取消生成摘要。');
-        const chunk = chunks[i];
-        onProgress?.({
-          phase: 'audio',
-          progress: 0.16 + 0.24 * (i / Math.max(1, chunks.length)),
-          message: `正在转写音频 ${i + 1}/${chunks.length}…`,
-        });
-        const form = new FormData();
-        form.append('file', new Blob([fs.readFileSync(chunk.path)], { type: 'audio/mpeg' }), path.basename(chunk.path));
-        form.append('model', model);
-        form.append('response_format', 'json');
-        const response = await this._fetch('audio/transcriptions', {
-          method: 'POST',
-          signal,
-          body: form,
-        });
-        const text = await response.text();
-        if (!response.ok) {
-          failedReason = `语音转写不可用（HTTP ${response.status}）：${truncate(text, 220)}`;
-          break;
-        }
-        let payload;
-        try { payload = JSON.parse(text); } catch { payload = { text }; }
-        const content = cleanText(payload.text || payload.transcript || '');
-        if (content) {
-          parts.push(`[${formatTimestamp(chunk.offset)} 起]\n${content}`);
-          transcriptChunks.push({
-            id: `T${String(transcriptChunks.length + 1).padStart(3, '0')}`,
-            start: chunk.offset,
-            end: chunk.offset + 1200,
-            text: content,
-          });
-        }
-      }
-    } catch (error) {
-      if (signal?.aborted) throw error;
-      failedReason = `语音转写中断：${error.message}`;
-    }
-    if (failedReason && !parts.length) {
-      return { text: '', used: false, reason: failedReason };
-    }
-    const result = {
-      text: parts.join('\n\n'),
-      used: parts.length > 0,
-      reason: failedReason || (parts.length ? '' : '语音转写返回为空。'),
-      model,
-      chunks: transcriptChunks,
-    };
-    if (!failedReason && result.used) {
-      try {
-        fs.writeFileSync(cachePath, JSON.stringify(result), 'utf8');
-        fs.rmSync(path.join(workDir, 'audio'), { recursive: true, force: true });
-      } catch {
-        // Cache cleanup is best-effort.
-      }
-    }
-    return result;
   }
 
   async _describeFrames(frames, context, signal, onProgress, workDir, { force = false } = {}) {
     if (!frames.length) return [];
-    const batchSize = 6;
     const batches = [];
-    for (let i = 0; i < frames.length; i += batchSize) batches.push(frames.slice(i, i + batchSize));
+    for (let index = 0; index < frames.length; index += 4) batches.push(frames.slice(index, index + 4));
     const cachePath = path.join(workDir, 'vision-notes.json');
-    const cacheKey = `${this.settings.chatModel}|${frames.map((frame) => `${frame.id}:${frame.time}:${frame.path}`).join('|')}`;
+    const vision = this._providerConfig('vision');
+    const cacheKey = `vision-v2|${vision.provider}|${vision.baseUrl}|${vision.model}|${frames.map((frame) => `${frame.id}:${frame.time}:${frame.path}`).join('|')}`;
     let cachedNotes = [];
+    let partialNotes = {};
     if (!force && fs.existsSync(cachePath)) {
       try {
         const cached = JSON.parse(fs.readFileSync(cachePath, 'utf8'));
-        if (cached?.cacheKey === cacheKey && Array.isArray(cached.notes)) cachedNotes = cached.notes;
+        if (cached?.cacheKey === cacheKey && Array.isArray(cached.notes)) {
+          cachedNotes = cached.notes;
+          partialNotes = cached.partialNotes && typeof cached.partialNotes === 'object' ? cached.partialNotes : {};
+        }
       } catch {
         cachedNotes = [];
+        partialNotes = {};
       }
     }
-    const notes = batches.map((_batch, index) => cachedNotes[index]).filter(Boolean);
-    if (notes.length === batches.length) {
-      onProgress?.({ phase: 'vision', progress: 0.82, message: '已复用上次的课堂画面笔记。' });
-      return notes;
-    }
-    for (let index = 0; index < batches.length; index += 1) {
-      if (cachedNotes[index]) continue;
+    const persist = () => {
+      try {
+        fs.writeFileSync(cachePath, JSON.stringify({ cacheKey, notes: cachedNotes, partialNotes }), 'utf8');
+      } catch {
+        // Stage cache is best-effort.
+      }
+    };
+    const describe = async (batch, retry = false) => {
       if (signal?.aborted) throw new Error('已取消生成摘要。');
-      const batch = batches[index];
-      onProgress?.({
-        phase: 'vision',
-        progress: 0.4 + 0.42 * (index / Math.max(1, batches.length)),
-        message: `正在理解课堂画面 ${index + 1}/${batches.length}…`,
-      });
+      const completed = batch.map((frame) => partialNotes[frame.id]).filter(Boolean);
+      if (completed.length === batch.length) return completed;
+      const remaining = batch.filter((frame) => !partialNotes[frame.id]);
+      if (remaining.length !== batch.length) {
+        for (const frame of remaining) await describe([frame]);
+        return batch.map((frame) => partialNotes[frame.id]);
+      }
       const imageParts = batch.map((frame) => ({
         type: 'image_url',
         image_url: { url: `data:image/jpeg;base64,${fs.readFileSync(frame.path).toString('base64')}` },
       }));
       const timeList = batch.map((frame) => `${frame.id} @ ${formatTimestamp(frame.time)}`).join('、');
-      const response = await this._chat([
-        {
-          role: 'system',
-          content: '你是一名严谨的课堂视频分析助手。只依据截图内容，不得编造画面之外的讲解。优先抄录 PPT、黑板、代码或公式中的可见文字，再总结该时段的主题。使用简体中文，按时间点分条输出。',
-        },
-        {
-          role: 'user',
-          content: [
-            {
-              type: 'text',
-              text: [
-                `课程：${context.title || '未命名课程'}`,
-                `本批截图证据编号与时间点（按顺序）：${timeList}`,
-                '请逐帧说明可见内容，并提炼本批截图出现的核心概念、公式、术语、例题或作业要求。若截图几乎无信息，请直说。',
-              ].join('\n'),
-            },
-            ...imageParts,
-          ],
-        },
-      ], { maxTokens: 1300, signal, temperature: 0.1 });
-      const text = `【画面 ${formatTimestamp(batch[0].time)} - ${formatTimestamp(batch[batch.length - 1].time)}｜证据 ${batch[0].id}-${batch[batch.length - 1].id}】\n${cleanText(response)}`;
-      cachedNotes[index] = text;
       try {
-        fs.writeFileSync(cachePath, JSON.stringify({ cacheKey, notes: cachedNotes }), 'utf8');
-      } catch {
-        // Stage cache is best-effort.
+        const response = await this._chat([
+          {
+            role: 'system',
+            content: '你是一名严谨的课堂视频分析助手。只依据截图内容，不得编造画面之外的讲解。优先抄录课件标题、定义、公式、例题和作业要求，再概括画面主题。使用简体中文。',
+          },
+          {
+            role: 'user',
+            content: [
+              {
+                type: 'text',
+                text: [
+                  `课程：${context.title || '未命名课程'}`,
+                  `截图证据编号与时间点：${timeList}`,
+                  '每帧用证据编号开头，不超过160个汉字；保留有助于复习的可见文字，不描述无关装饰，不输出分析过程。信息不足就如实说明。',
+                ].join('\n'),
+              },
+              ...imageParts,
+            ],
+          },
+        ], { maxTokens: retry ? 3200 : Math.max(1400, batch.length * 640), signal, temperature: 0.1 });
+        if (batch.length === 1) {
+          const frame = batch[0];
+          partialNotes[frame.id] = `【画面 ${formatTimestamp(frame.time)}｜证据 ${frame.id}】\n${cleanText(response)}`;
+          persist();
+          return [partialNotes[frame.id]];
+        }
+        return [`【画面 ${formatTimestamp(batch[0].time)} - ${formatTimestamp(batch[batch.length - 1].time)}｜证据 ${batch[0].id}-${batch[batch.length - 1].id}】\n${cleanText(response)}`];
+      } catch (error) {
+        if (error.code !== 'AI_OUTPUT_TRUNCATED') throw error;
+        if (batch.length === 1 && !retry) return describe(batch, true);
+        if (batch.length === 1) throw error;
+        const middle = Math.ceil(batch.length / 2);
+        const left = await describe(batch.slice(0, middle));
+        const right = await describe(batch.slice(middle));
+        return [...left, ...right];
       }
+    };
+    for (let index = 0; index < batches.length; index += 1) {
+      if (cachedNotes[index]) continue;
+      if (signal?.aborted) throw new Error('已取消生成摘要。');
+      onProgress?.({
+        phase: 'vision',
+        progress: 0.4 + 0.42 * (index / Math.max(1, batches.length)),
+        message: `正在理解课堂画面 ${index + 1}/${batches.length}…`,
+      });
+      const parts = await describe(batches[index]);
+      const batch = batches[index];
+      cachedNotes[index] = `【画面 ${formatTimestamp(batch[0].time)} - ${formatTimestamp(batch[batch.length - 1].time)}｜证据 ${batch[0].id}-${batch[batch.length - 1].id}】\n${parts.join('\n\n')}`;
+      persist();
+    }
+    if (batches.every((_batch, index) => cachedNotes[index])) {
+      onProgress?.({ phase: 'vision', progress: 0.82, message: '课堂画面笔记已保存，可断点复用。' });
     }
     return cachedNotes.slice(0, batches.length);
   }
 
-  async _synthesize({ notes, transcript, context, duration, signal, onProgress, evidence = [] }) {
+  async _chatJson(messages, options = {}) {
+    const request = async (input) => this._chat(input, { ...options, role: 'text', json: true });
+    const raw = await request(messages);
+    const parsed = extractJsonObject(raw);
+    if (parsed) return { parsed, raw };
+    const repaired = await request([
+      { role: 'system', content: '你是 JSON 修复器。只返回一个合法 JSON 对象，不要输出解释。保留原文事实和证据编号。' },
+      { role: 'user', content: `请把以下内容修复为符合原任务字段的 JSON 对象：\n${truncate(raw, 16000)}` },
+    ]);
+    const repairedParsed = extractJsonObject(repaired);
+    if (!repairedParsed) throw new Error('模型连续两次未返回有效的结构化学习文档。');
+    return { parsed: repairedParsed, raw: repaired };
+  }
+
+  _studyPrompt(final = false) {
+    return [
+      '你是严谨的课程复习助手，只能依据提供的转写和画面笔记，不得补充外部知识。',
+      '转写中的 T 编号和画面中的 F 编号是证据；所有知识点、章节、术语和自测题必须引用至少一个真实编号。',
+      '输出单个 JSON 对象，字段为 overview、keyPointItems、sections、terms、questionItems、limitations。',
+      '结构示例：{"overview":"","keyPointItems":[{"text":"要点","evidence":["T001"]}],"sections":[{"title":"章节","summary":"讲解内容","evidence":["T001"]}],"terms":[{"term":"术语","explanation":"解释","evidence":["T001"]}],"questionItems":[{"question":"问题","answer":"答案","evidence":["T001"]}],"limitations":"信息缺口"}',
+      '不要输出 start/end 时间，程序会依据证据计算。保留定义、公式、推理步骤、典型例题和易错点，去除寒暄与重复。',
+      final ? '请全局归并去重，overview 用 3-5 句概括课程主线，sections 按知识推进组织且不超过8个，keyPointItems不超过10个，terms不超过12个，questionItems不超过6道且必须附答案。' : '只整理本块内容，不要概括未提供的其他片段。',
+    ].join('\n');
+  }
+
+  async _mapStudyChunk(chunk, notes, evidence, context, signal, workDir, index, { force = false } = {}) {
+    const cachePath = path.join(workDir, 'study-map.json');
+    let cached = [];
+    const textConfig = this._providerConfig('text');
+    const notesFingerprint = crypto.createHash('sha256').update(JSON.stringify(notes || [])).digest('hex').slice(0, 16);
+    const cacheKey = `map-reduce-v2|${this.settings.promptVersion}|${textConfig.provider}|${textConfig.baseUrl}|${textConfig.model}|${notesFingerprint}`;
+    if (!force && fs.existsSync(cachePath)) {
+      try {
+        const data = JSON.parse(fs.readFileSync(cachePath, 'utf8'));
+        if (data.cacheKey === cacheKey && Array.isArray(data.maps)) cached = data.maps;
+      } catch { cached = []; }
+    }
+    if (cached[index]) return cached[index];
+    const relevantEvidence = evidence.filter((item) => item.endMs >= chunk.startMs && item.startMs <= chunk.endMs);
+    const evidenceLines = relevantEvidence.map((item) => `${item.id} [${formatTimestamp(item.time)}-${formatTimestamp(item.end)}] ${item.label || item.text || ''}`);
+    let parsed;
+    try {
+      ({ parsed } = await this._chatJson([
+        { role: 'system', content: this._studyPrompt(false) },
+        { role: 'user', content: [
+          `课程：${context.title || '未命名课程'}；所属课程：${context.courseName || ''}`,
+          `本块证据：\n${evidenceLines.join('\n')}`,
+          `本块转写：\n${chunk.text}`,
+          `相关画面笔记：\n${notes.length ? notes.join('\n') : '（本块没有画面笔记）'}`,
+        ].join('\n\n') },
+      ], { maxTokens: 3600, temperature: 0.1, signal }));
+    } catch (error) {
+      if (error.code !== 'AI_OUTPUT_TRUNCATED') throw error;
+      const groups = [];
+      const groupSize = Math.max(1, Math.ceil(chunk.segments.length / 3));
+      for (let index = 0; index < chunk.segments.length; index += groupSize) {
+        groups.push(chunk.segments.slice(index, index + groupSize));
+      }
+      parsed = {
+        overview: chunk.segments[0]?.text.slice(0, 240) || '本块保留原始转写。',
+        keyPointItems: chunk.segments.slice(0, 6).map((segment) => ({ text: truncate(segment.text, 180), evidence: [segment.id] })),
+        sections: groups.map((segments) => ({
+          title: `原始转写 ${formatTimestamp(segments[0].start)}–${formatTimestamp(segments[segments.length - 1].end)}`,
+          summary: segments.map((segment) => segment.text).join('\n'),
+          evidence: segments.map((segment) => segment.id),
+        })),
+        terms: [], questionItems: [],
+        limitations: '本块模型输出截断，已保留原始转写，未完成二次概括。',
+      };
+    }
+    const normalized = normalizeStudySummary(parsed);
+    const validated = validateStudyEvidence(normalized, evidence, 0, { strict: true });
+    delete validated.evidence;
+    cached[index] = validated;
+    fs.writeFileSync(cachePath, JSON.stringify({ cacheKey, maps: cached }), 'utf8');
+    return validated;
+  }
+
+  async _reduceStudyGroup(maps, context, signal, { final = false } = {}) {
+    const merged = mergeStudyMaps(maps);
+    try {
+      const { parsed } = await this._chatJson([
+        { role: 'system', content: this._studyPrompt(final) },
+        { role: 'user', content: `课程：${context.title || '未命名课程'}\n请归并以下已经按块整理的学习笔记，保留真实证据编号并去除重复：\n${JSON.stringify({
+          overview: merged.overview,
+          keyPointItems: merged.keyPointItems,
+          sections: merged.sections,
+          terms: merged.terms,
+          questionItems: merged.questionItems,
+        })}` },
+      ], { maxTokens: final ? 5200 : 4000, temperature: 0.1, signal });
+      return normalizeStudySummary(parsed, final ? '' : merged.overview);
+    } catch (error) {
+      if (error.code !== 'AI_OUTPUT_TRUNCATED') throw error;
+      const partial = mergeStudyMaps(maps);
+      partial.overview = maps.map((item) => item.overview).find((text) => text && !text.startsWith('模型未返回'))
+        || `本课程按 ${maps.length} 组转写与画面笔记整理，详见各时间段章节。`;
+      partial.limitations = [...new Set([
+        ...maps.map((item) => item.limitations).filter(Boolean),
+        '整课归并输出被截断，已保留经证据校验的分块内容。',
+      ])].join('；');
+      return partial;
+    }
+  }
+
+  async _synthesizeStudy({ notes, transcript, context, duration, signal, onProgress, evidence = [], workDir, force = false }) {
+    const chunks = createTranscriptChunks(transcript.segments || transcript.chunks || []);
+    if (!chunks.length) throw new Error('语音转写没有可用于总结的内容。');
+    const maps = [];
+    for (let index = 0; index < chunks.length; index += 1) {
+      if (signal?.aborted) throw new Error('已取消生成摘要。');
+      onProgress?.({ phase: 'synthesize', progress: 0.82 + 0.1 * index / chunks.length, message: `正在提炼知识块 ${index + 1}/${chunks.length}…` });
+      maps.push(await this._mapStudyChunk(chunks[index], notes, evidence, context, signal, workDir, index, { force }));
+    }
+    let level = maps;
+    while (level.length > 2) {
+      const next = [];
+      for (let index = 0; index < level.length; index += 4) {
+        const group = level.slice(index, index + 4);
+        onProgress?.({ phase: 'synthesize', progress: 0.93, message: `正在归并课程笔记 ${next.length + 1}/${Math.ceil(level.length / 4)}…` });
+        next.push(await this._reduceStudyGroup(group, context, signal, { final: false }));
+      }
+      level = next;
+    }
+    onProgress?.({ phase: 'synthesize', progress: 0.96, message: '正在生成完整复习文档与自测题…' });
+    const reduced = await this._reduceStudyGroup(level, context, signal, { final: true });
+    let result = validateStudyEvidence(reduced, evidence, duration, { strict: true });
+    if (!result.sections.length) {
+      const fallbackMaps = validateStudyEvidence(mergeStudyMaps(maps), evidence, duration, { strict: true });
+      result = { ...fallbackMaps, overview: result.overview || fallbackMaps.overview, limitations: result.limitations || fallbackMaps.limitations };
+    }
+    if (!result.sections.length) {
+      result.sections = chunks.map((chunk, index) => {
+        const point = maps[index]?.keyPointItems?.[0]?.text || chunk.segments[0].text.slice(0, 180);
+        const ids = chunk.segments.slice(0, 2).map((segment) => segment.id);
+        return { title: `课堂片段 ${index + 1}`, summary: point, evidence: ids };
+      });
+      result = validateStudyEvidence(result, evidence, duration, { strict: true });
+    }
+    const limitations = [result.limitations, transcript.complete === false ? transcript.reason : '', this.settings.visionEnabled ? '' : '未启用画面理解，本结果主要依据语音转写。']
+      .map((item) => String(item || '').replace(/[。；;]+$/g, '')).filter(Boolean).join('；');
+    result.limitations = limitations;
+    result.mindmap = buildMindmap(result, context.title || '课程复习');
+    return result;
+  }
+
+  async _synthesizeVisualGroups({ notes, context, signal, onProgress, evidence, workDir, force = false }) {
+    const config = this._providerConfig('text');
+    const cacheKey = crypto.createHash('sha256').update(JSON.stringify({
+      version: 'visual-groups-v1', config, promptVersion: this.settings.promptVersion, notes,
+    })).digest('hex');
+    const cachePath = workDir ? path.join(workDir, 'visual-groups.json') : null;
+    let cached = [];
+    if (!force && cachePath && fs.existsSync(cachePath)) {
+      try {
+        const saved = JSON.parse(fs.readFileSync(cachePath, 'utf8'));
+        if (saved.cacheKey === cacheKey && Array.isArray(saved.maps)) cached = saved.maps;
+      } catch {
+        cached = [];
+      }
+    }
+    const groups = [];
+    for (let index = 0; index < notes.length; index += 2) groups.push(notes.slice(index, index + 2));
+    const maps = [];
+    for (let index = 0; index < groups.length; index += 1) {
+      const group = groups[index];
+      const ids = [...new Set(group.join('\n').match(/F\d{3,}/g) || [])];
+      if (cached[index]?.ids?.join('|') === ids.join('|') && cached[index].result) {
+        maps.push(cached[index].result);
+        continue;
+      }
+      const groupEvidence = evidence.filter((item) => ids.includes(item.id));
+      onProgress?.({ phase: 'synthesize', progress: 0.86 + 0.06 * index / groups.length, message: `正在分组整理画面笔记 ${index + 1}/${groups.length}…` });
+      if (!groupEvidence.length) throw new Error('画面分组缺少可验证的时间证据。');
+      let validated;
+      try {
+        const { parsed } = await this._chatJson([
+          { role: 'system', content: this._studyPrompt(false) },
+          { role: 'user', content: [
+            `课程：${context.title || '未命名课程'}`,
+            `本组最多3个章节、5个知识点、2道自测题，只能使用以下证据：${ids.join('、')}`,
+            group.join('\n\n'),
+          ].join('\n\n') },
+        ], { maxTokens: 3000, temperature: 0.1, signal });
+        validated = validateStudyEvidence(normalizeStudySummary(parsed), groupEvidence, 0, { strict: true });
+      } catch (error) {
+        if (error.code !== 'AI_OUTPUT_TRUNCATED') throw error;
+        const first = groupEvidence[0];
+        const last = groupEvidence[groupEvidence.length - 1];
+        validated = validateStudyEvidence({
+          overview: '',
+          keyPointItems: [], terms: [], questionItems: [],
+          sections: [{
+            title: `画面笔记 ${formatTimestamp(first.time)}–${formatTimestamp(last.end)}`,
+            summary: group.join('\n\n'), evidence: ids,
+          }],
+          limitations: '本组保留原始画面笔记，未完成二次概括。',
+        }, groupEvidence, 0, { strict: true });
+      }
+      if (!validated.sections.length) throw new Error('画面分组没有形成有效的课程章节。');
+      delete validated.evidence;
+      maps.push(validated);
+      cached[index] = { ids, result: validated };
+      if (cachePath) {
+        try { fs.writeFileSync(cachePath, JSON.stringify({ cacheKey, maps: cached }), 'utf8'); } catch { /* Cache is best-effort. */ }
+      }
+    }
+    try {
+      let level = maps;
+      while (level.length > 2) {
+        const next = [];
+        for (let index = 0; index < level.length; index += 2) {
+          onProgress?.({ phase: 'synthesize', progress: 0.93, message: '正在归并分组复习笔记…' });
+          next.push(await this._reduceStudyGroup(level.slice(index, index + 2), context, signal, { final: false }));
+        }
+        level = next;
+      }
+      onProgress?.({ phase: 'synthesize', progress: 0.97, message: '正在合并课程复习文档…' });
+      return await this._reduceStudyGroup(level, context, signal, { final: true });
+    } catch (error) {
+      if (error.code !== 'AI_OUTPUT_TRUNCATED') throw error;
+      const partial = mergeStudyMaps(maps);
+      partial.overview = maps.map((item) => item.overview).find((text) => text && !text.startsWith('模型未返回'))
+        || `本课程按 ${maps.length} 组真实画面笔记整理，详细定义、公式与讲解见各时间段章节。`;
+      partial.limitations = [...new Set([
+        ...maps.map((item) => item.limitations).filter(Boolean),
+        '整课归并输出被截断，已保留经证据校验的分组结果。',
+      ])].join('；');
+      return partial;
+    }
+  }
+
+  async _synthesize({ notes, transcript, context, duration, signal, onProgress, evidence = [], workDir = null, force = false }) {
     onProgress?.({ phase: 'synthesize', progress: 0.86, message: '正在生成结构化复习摘要…' });
     const evidenceLines = evidence.map((item) => `${item.id} [${formatTimestamp(item.time)} - ${formatTimestamp(item.end)}] ${item.label || ''}`.trim());
-    const system = [
-      '你是严谨的课程复习助手。请仅根据提供的画面笔记和语音转写生成中文摘要，不要编造未出现的内容。',
-      '输出必须是单个 JSON 对象，不要 Markdown 代码块，不要额外解释。字段如下：',
-      '{"overview":"3-5句课程概览","keyPoints":["关键知识点"],"sections":[{"evidence":["F001"],"title":"片段标题","summary":"该片段讲解内容"}],"terms":[{"term":"术语","explanation":"简明解释"}],"questions":["可用于自测的问题"],"limitations":"信息缺口或不确定之处"}',
-      '每个 sections 条目必须从下面的证据清单中选择 1-3 个 evidence 编号，不得发明编号；章节时间由程序根据证据计算，不要自行填写时间。',
-    ].join('\n');
+    const system = this._studyPrompt(true);
     const user = [
       `课程标题：${context.title || '未命名课程'}`,
       `所属课程：${context.courseName || '未知'}；教师：${context.teacher || '未知'}`,
@@ -806,24 +1342,54 @@ class SummaryService {
       '【语音转写】',
       transcript.used ? transcript.text : `（不可用：${transcript.reason || '未配置转写'}）`,
     ].join('\n');
-    const raw = await this._chat([
-      { role: 'system', content: system },
-      { role: 'user', content: user },
-    ], { maxTokens: 3200, signal, temperature: 0.15 });
-    const parsed = extractJsonObject(raw);
-    const summary = normalizeSummary(parsed || {}, raw);
-    if (!parsed) {
-      summary.limitations = `${summary.limitations ? `${summary.limitations} ` : ''}模型未返回结构化 JSON，已保留原始文本摘要。`;
+    let raw;
+    try {
+      raw = await this._chat([
+        { role: 'system', content: system },
+        { role: 'user', content: user },
+      ], { maxTokens: 5200, signal, temperature: 0.15, role: 'text', json: true });
+    } catch (error) {
+      if (error.code !== 'AI_OUTPUT_TRUNCATED' || notes.length < 2) throw error;
+      onProgress?.({ phase: 'synthesize', progress: 0.86, message: '整课内容较长，正在分组归并复习笔记…' });
+      const reduced = await this._synthesizeVisualGroups({ notes, context, signal, onProgress, evidence, workDir, force });
+      const validated = validateStudyEvidence(reduced, evidence, duration, { strict: true });
+      validated.mindmap = buildMindmap(validated, context.title || '课程复习');
+      return validated;
     }
-    return validateSummaryEvidence(summary, evidence, duration);
+    const parsed = extractJsonObject(raw);
+    const summary = normalizeStudySummary(parsed || {}, raw);
+    if (!parsed) {
+      summary.limitations = `${summary.limitations ? `${summary.limitations} ` : ''}模型未返回结构化 JSON，已保留原始文本概览。`;
+    }
+    const validated = validateStudyEvidence(summary, evidence, duration, { strict: true });
+    validated.mindmap = buildMindmap(validated, context.title || '课程复习');
+    return validated;
+  }
+
+  getExportEntry(newId) {
+    const entry = this.cache[String(newId || '')];
+    return entry ? { ...entry, result: this.getCached(newId) } : null;
   }
 
   getCached(newId) {
     const key = String(newId || '');
     const entry = this.cache[key];
     if (!entry || !entry.result) return null;
+    const result = { ...entry.result };
+    if (!result.mindmap && result.sections?.length) {
+      result.mindmap = buildMindmap(result, result.title || '课程复习');
+      entry.result.mindmap = result.mindmap;
+      this._saveCache();
+      this.repository?.putAiState?.({
+        key: `summary:${key}`,
+        kind: 'study-summary',
+        subjectId: key,
+        fingerprint: `${entry.signature || ''}|${entry.configFingerprint || ''}`,
+        data: entry.result,
+      }).catch(() => null);
+    }
     return {
-      ...entry.result,
+      ...result,
       meta: {
         ...(entry.result.meta || {}),
         cached: true,
@@ -866,6 +1432,8 @@ class SummaryService {
     teacher = '',
     duration = 0,
     inputFingerprint = '',
+    durationReliable = false,
+    trackId = 'default',
     force = false,
     signal = null,
     onProgress = null,
@@ -873,9 +1441,10 @@ class SummaryService {
     const id = String(newId || '');
     if (!id) throw new Error('缺少录播 NewID。');
     const isLocalHttp = /^http:\/\/127\.0\.0\.1(?::\d+)?\//i.test(String(filePath || ''));
+    const isVirtualMedia = isLocalHttp || /\.ffconcat$/i.test(String(filePath || ''));
     if (!filePath || (!isLocalHttp && !fs.existsSync(filePath))) throw new Error('找不到本地视频文件，无法生成摘要。');
     let signature;
-    if (isLocalHttp) {
+    if (isVirtualMedia) {
       if (!inputFingerprint) throw new Error('媒体输入缺少内容指纹，无法建立可靠的摘要缓存。');
       signature = String(inputFingerprint);
     } else {
@@ -883,13 +1452,11 @@ class SummaryService {
       if (!stat.isFile() || stat.size <= 0) throw new Error('本地视频文件为空，无法生成摘要。');
       signature = `${path.resolve(filePath)}|${stat.size}|${Math.round(stat.mtimeMs)}`;
     }
+    const configFingerprint = this._configFingerprint();
     const cached = this.cache[id];
-    if (!force && cached && cached.signature === signature && cached.result) {
+    if (!force && cached && cached.signature === signature && cached.configFingerprint === configFingerprint && cached.result) {
       onProgress?.({ phase: 'cached', progress: 1, message: '已使用本地摘要缓存。' });
-      return {
-        ...cached.result,
-        meta: { ...(cached.result.meta || {}), cached: true, createdAt: cached.createdAt },
-      };
+      return this.getCached(id);
     }
     if (this.jobs.has(id)) throw new Error('这条录播正在生成摘要，请稍候。');
     const job = { controller: new AbortController(), startedAt: Date.now() };
@@ -908,8 +1475,8 @@ class SummaryService {
         stage: 'prepare',
         state: 'running',
         inputFingerprint: signature,
-        configFingerprint: `${this.settings.baseUrl}|${this.settings.chatModel}|${this.settings.transcribeModel}`,
-        payload: { filePath: isLocalHttp ? filePath : path.resolve(filePath), workDir },
+        configFingerprint,
+        payload: { filePath: isVirtualMedia ? filePath : path.resolve(filePath), workDir },
       }).catch(() => null);
     }
     const updateJob = async (patch) => {
@@ -919,29 +1486,43 @@ class SummaryService {
     try {
       progress({ phase: 'prepare', progress: 0.02, message: '正在读取本地视频信息…' });
       let effectiveDuration = Number(duration) || 0;
-      try {
-        const probed = await ffprobeDuration(filePath, this.ffprobePath);
-        if (probed) effectiveDuration = probed;
-      } catch {
-        // 保留前端传入的时长
+      if (!durationReliable) {
+        try {
+          const probed = await ffprobeDuration(filePath, this.ffprobePath);
+          if (probed) effectiveDuration = probed;
+        } catch {
+          // 保留前端传入的时长
+        }
       }
       if (!effectiveDuration) effectiveDuration = 600;
 
       progress({ phase: 'frames', progress: 0.08, message: '正在准备课堂关键帧…' });
-      const { frames, interval } = await this._extractFrames(filePath, workDir, effectiveDuration, job.controller.signal, progress, { force });
+      const { frames, interval, duration: frameDuration } = await this._extractFrames(filePath, workDir, effectiveDuration, job.controller.signal, progress, { force });
+      if (Number(frameDuration) > 0) effectiveDuration = Number(frameDuration);
       if (!frames.length) throw new Error('未能从视频中抽取关键画面，请确认文件可被 FFmpeg 解码。');
       await updateJob({ stage: 'frames', progress: 0.12 });
 
-      const transcript = await this._transcribe(filePath, workDir, job.controller.signal, progress, { force });
+      const transcript = await this._transcribe(filePath, workDir, job.controller.signal, progress, { force, duration: effectiveDuration });
       await updateJob({ stage: 'transcript', progress: transcript.used ? 0.4 : 0.24 });
-      const notes = await this._describeFrames(
-        frames,
-        { title, courseName, teacher },
-        job.controller.signal,
-        progress,
-        workDir,
-        { force },
-      );
+      let notes = [];
+      let visionNote = '';
+      if (this.settings.visionEnabled) {
+        try {
+          notes = await this._describeFrames(
+            frames,
+            { title, courseName, teacher },
+            job.controller.signal,
+            progress,
+            workDir,
+            { force },
+          );
+        } catch (error) {
+          if (!transcript.used || job.controller.signal.aborted) throw error;
+          visionNote = `画面理解不可用，已仅使用语音转写：${error.message}`;
+        }
+      } else {
+        visionNote = '未启用画面理解，本结果主要依据语音转写。';
+      }
       await updateJob({ stage: 'vision', progress: 0.82 });
       const evidence = [
         ...frames.map((frame) => ({
@@ -949,17 +1530,22 @@ class SummaryService {
           kind: 'frame',
           time: Number(frame.time) || 0,
           end: Number(frame.end ?? frame.time) || Number(frame.time) || 0,
+          startMs: Math.max(0, Number(frame.time) * 1000 || 0),
+          endMs: Math.max(0, Number(frame.end ?? frame.time) * 1000 || 0),
           label: '关键画面',
         })),
-        ...(Array.isArray(transcript.chunks) ? transcript.chunks : []).map((chunk) => ({
+        ...(Array.isArray(transcript.segments) ? transcript.segments : (Array.isArray(transcript.chunks) ? transcript.chunks : [])).map((chunk) => ({
           id: chunk.id,
           kind: 'transcript',
           time: Number(chunk.start) || 0,
           end: Math.min(effectiveDuration, Number(chunk.end) || Number(chunk.start) || 0),
+          startMs: Math.max(0, Number(chunk.startMs ?? Number(chunk.start) * 1000) || 0),
+          endMs: Math.max(0, Number(chunk.endMs ?? Number(chunk.end) * 1000) || 0),
           label: truncate(chunk.text, 80),
+          text: chunk.text,
         })),
       ];
-      const summary = await this._synthesize({
+      const summaryInput = {
         notes,
         transcript,
         context: { title, courseName, teacher },
@@ -967,17 +1553,31 @@ class SummaryService {
         signal: job.controller.signal,
         onProgress: progress,
         evidence,
-      });
+        workDir,
+        force,
+      };
+      const summary = transcript.used
+        ? await this._synthesizeStudy({ ...summaryInput, workDir, force })
+        : await this._synthesize(summaryInput);
       const result = {
         ...summary,
+        transcript,
         meta: {
-          model: this.settings.chatModel,
-          baseUrl: this.settings.baseUrl,
+          model: this.settings.textModel,
+          visionModel: this.settings.visionEnabled ? this.settings.visionModel : '',
+          asrModel: transcript.model || this.settings.asrModel,
+          baseUrl: this.settings.textBaseUrl,
           duration: effectiveDuration,
           frameCount: frames.length,
           frameIntervalSec: Math.round(interval * 100) / 100,
           transcriptUsed: transcript.used,
-          transcriptNote: transcript.reason || '',
+          transcriptNote: [transcript.reason || '', visionNote].filter(Boolean).join('；'),
+          transcriptTimePrecision: transcript.timePrecision || 'chunk',
+          studyPipeline: transcript.used ? 'map-reduce-v2' : 'visual-v2',
+          frameStrategy: /\.ffconcat$/i.test(filePath) ? 'segmented-v1' : 'scene-v1',
+          trackId: String(trackId || 'default'),
+          mediaInput: isLocalHttp || /\.ffconcat$/i.test(filePath) ? 'online' : 'local',
+          promptVersion: this.settings.promptVersion,
           evidenceCount: evidence.length,
           generatedAt: new Date().toISOString(),
           cached: false,
@@ -986,13 +1586,21 @@ class SummaryService {
       const previousEntry = this.cache[id];
       this.cache[id] = {
         signature,
-        filePath: isLocalHttp ? filePath : path.resolve(filePath),
+        configFingerprint,
+        filePath: isVirtualMedia ? filePath : path.resolve(filePath),
         workDir,
         evidenceFiles: Object.fromEntries(frames.map((frame) => [frame.id, frame.path])),
         createdAt: new Date().toISOString(),
         result,
       };
       this._saveCache();
+      await this.repository?.putAiState?.({
+        key: `summary:${id}`,
+        kind: 'study-summary',
+        subjectId: id,
+        fingerprint: `${signature}|${configFingerprint}`,
+        data: result,
+      }).catch(() => null);
       if (previousEntry?.workDir && previousEntry.workDir !== workDir) {
         const relative = path.relative(this.workRoot, previousEntry.workDir);
         if (relative && !relative.startsWith('..') && !path.isAbsolute(relative)) {

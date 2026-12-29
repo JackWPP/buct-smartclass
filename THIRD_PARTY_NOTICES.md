@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-本项目源代码以 **MIT + NO CLAUDE License (MITNC-1.0)** 发布（全文见 `LICENSE`，SPDX：`LicenseRef-MITNC-1.0`）。该许可证不改变以下第三方组件各自的许可证；Windows 安装包/绿色 ZIP 与 macOS arm64 发行包同时包含这些组件及其许可证文本。
+本项目源代码以 **MIT + NO CLAUDE License (MITNC-1.0)** 发布（全文见 `LICENSE`，SPDX：`LicenseRef-MITNC-1.0`）。该许可证不改变以下第三方组件各自的许可证；Windows 绿色 EXE/ZIP 与 macOS arm64 发行包同时包含这些组件及其许可证文本。
 
 | 组件 | 用途 | 许可证 | 说明 |
 |---|---|---|---|
@@ -10,7 +10,25 @@
 | FFmpeg 9.1 / FFprobe 9.1（macOS arm64，Martin Riedl build `1795207104_9.1`） | 无重编码分段合并、faststart 封装、成片时长探测 | GPL-3.0-or-later | 未修改的独立可执行文件，随 DMG/ZIP 放在 `Contents/Resources/media-tools/`；许可证全文见 `third_party/licenses/ffmpeg-GPL-3.0.txt` 及包内 `Contents/Resources/media-tools/LICENSE.txt` |
 | `qrcode` (npm 1.5.4) | Electron 端二维码生成 | MIT | 许可证全文见 `third_party/licenses/qrcode-MIT.txt` |
 | `qrcode` (Python 8.3.1, vendored) | CLI 二维码生成 | BSD 3-Clause | 许可证全文见 `vendor/qrcode/LICENSE` |
+| `sherpa-onnx-node` 2.0.4 及平台运行时 | 本地 SenseVoice Small / Silero VAD 推理 | Apache-2.0 | 上游 <https://github.com/k2-fsa/sherpa-onnx>；原生二进制按平台解包，不随安装包内嵌模型权重 |
+| SenseVoice Small int8 2025-09-09 / Silero VAD | 按需下载的本地语音识别模型与语音活动检测模型 | FunASR Model Open Source License Agreement v1.1 / 对应上游许可 | 模型协议全文见 `third_party/licenses/sensevoice-FunASR-Model-License-1.1.txt`；来源与校验值见下节 |
+| Markmap (`markmap-view` 0.18.13) | 本地思维导图渲染与导出 | MIT | 上游 <https://github.com/markmap/markmap>，浏览器资产完全本地加载；不引入 HTML 解析链 |
+| JSZip 3.10.2 | 完整学习包与图片归档 | MIT | 上游 <https://github.com/Stuk/jszip> |
+| `tar-stream` 3.3.0 / `unbzip2-stream` 1.4.3 | 官方模型归档的安全流式解压 | MIT | 只提取白名单模型文件，不执行归档内容 |
 | Electron Builder 26.18.0 | 构建/打包（devDependency，不随源码分发） | MIT | 仅构建时使用 |
+
+## 本地 AI 模型来源与完整性
+
+模型不内嵌在安装包中，用户在“AI 复习设置”中主动下载后保存到本机 `userData/data/models/`。下载支持 Range 断点续传、取消、字节数检查和 SHA-256 校验；损坏文件不会加载。
+
+| 组件 | 固定来源 | 大小 | SHA-256 |
+|---|---|---:|---|
+| SenseVoice Small int8 2025-09-09 | <https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09.tar.bz2> | 165,783,878 字节 | `7305f7905bfcf77fa0b39388a313f3da35c68d971661a65475b56fb2162c8e63` |
+| Silero VAD | <https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx> | 643,854 字节 | `9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6` |
+
+- SenseVoiceSmall 名称和作者归属必须保留；模型许可以 FunASR Model Open Source License Agreement v1.1 为准，不能仅按 sherpa-onnx 代码的 Apache-2.0 推断模型权重许可。
+- 解压仅接受归档内的 `model.int8.onnx` 与 `tokens.txt`，不执行模型或归档中的代码。官方测试音频不属于运行时必需内容，不随应用安装。
+- DeepSeek、Magpie 或其他云端模型由用户自行配置，其服务条款、内容上传边界与费用不由本项目许可决定；本机 Magpie 网关也可能转发到云端上游。
 
 ## macOS arm64 FFmpeg / FFprobe 来源与合规
 
@@ -26,11 +44,11 @@ macOS v0.5.0 不采用 `ffmpeg-static` 的 darwin 构建，而由 `scripts/fetch
 - 源码请求入口：<https://github.com/JackWPP/buct-smartclass/issues>
 - 脚本校验下载 SHA-256、`-version` 中的 `--enable-gpl` 与 `--enable-version3` 且必须不含 `--enable-nonfree`、`file` 为 arm64、`otool -L` 仅依赖系统路径（`/usr/lib/`、`/System/Library/`）；校验失败会中止打包。
 - 随包保存 `Contents/Resources/media-tools/VERSION.txt`（两个二进制的完整 `-version`）、`LICENSE.txt`（GPLv3 文本）与 `SOURCE-OFFER.txt`（固定 URL/SHA、配置、源码与构建脚本、Issue 入口）。macOS 本地发行时另附 `BUCT-SmartClass-0.5.0-FFmpeg-SOURCE-OFFER.txt`；Windows-only GitHub Release 不包含该 macOS 专用文件。
-- macOS 包内 FFmpeg/FFprobe 的实际版本为 **9.1**（GPLv3）；Windows 安装包/绿色版的 6.1.1 版本号不适用于 macOS 包。
+- macOS 包内 FFmpeg/FFprobe 的实际版本为 **9.1**（GPLv3）；Windows 绿色版的 6.1.1 版本号不适用于 macOS 包。
 
 ## 发行包合规说明
 
-- 通过 GitHub Releases 分发的 Windows 安装包与绿色 ZIP（如 `BUCT-SmartClass-0.5.0-win-x64-setup.exe`、`BUCT-SmartClass-0.5.0-win-x64.zip`）内含未修改的 FFmpeg 6.1.1 / FFprobe 可执行文件（`ffmpeg-static` / `ffprobe-static`）；本仓库、Release 附件及 `SOURCE-OFFER` 说明同时提供其 GPLv3 许可证文本和上游源码入口。
+- 通过 GitHub Releases 分发的 Windows 绿色 EXE/ZIP（如 `BUCT-SmartClass-0.5.0-win-x64.zip`）内含未修改的 FFmpeg 6.1.1 / FFprobe 可执行文件（`ffmpeg-static` / `ffprobe-static`）；本仓库、Release 附件及 `SOURCE-OFFER` 说明同时提供其 GPLv3 许可证文本和上游源码入口。
 - macOS v0.5.0 的 `BUCT-SmartClass-0.5.0-macOS-arm64.dmg` / `.zip` 内含未修改的 FFmpeg 9.1 / FFprobe 9.1（arm64）；GPLv3 文本、随包 `SOURCE-OFFER.txt` 与 Release 附件中的源码说明共同满足对应源码提供义务。
 - FFmpeg 与 FFprobe 作为独立可执行程序被调用（通过 `child_process.spawn`），本项目源代码按 MITNC-1.0 发布（不构成对第三方组件许可证的变更）。
 - 如修改并重新分发 FFmpeg/FFprobe 二进制，请遵循其 GPLv3 条款并提供对应源代码。

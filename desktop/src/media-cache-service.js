@@ -10,6 +10,11 @@ const { resolveMediaPlan } = require('./media-plan');
 const { parseRangeHeader, baseHeaders } = require('./media-server');
 const { FetchScheduler, TaskCancelledError } = require('./fetch-scheduler');
 const { MediaChunkStore, chunkGeometry } = require('./media-chunk-store');
+const {
+  combineViewManifests,
+  locatePart,
+  publicTrack,
+} = require('./multi-view-stream');
 
 const DEFAULT_SESSION_TTL_MS = 6 * 60 * 60 * 1000;
 const CANCELLED_CODES = new Set(['TASK_CANCELLED']);
@@ -119,8 +124,9 @@ class UnifiedMediaCacheService extends EventEmitter {
     createClient,
     resolvePlan = resolveMediaPlan,
     chunkSize = 2 * 1024 * 1024,
-    concurrency = 2,
-    maxConcurrency = 4,
+    concurrency = 4,
+    maxConcurrency = 6,
+    backgroundConcurrency = 3,
     lookaheadChunks = 6,
     sessionTtlMs = DEFAULT_SESSION_TTL_MS,
     maxSessions = 16,
@@ -139,12 +145,15 @@ class UnifiedMediaCacheService extends EventEmitter {
     this.sessionTtlMs = Math.max(60 * 1000, Number(sessionTtlMs) || DEFAULT_SESSION_TTL_MS);
     this.maxSessions = Math.max(1, Number(maxSessions) || 16);
     this.onTransportFailure = typeof onTransportFailure === 'function' ? onTransportFailure : null;
-    this.concurrency = Math.max(1, Number(concurrency) || 2);
-    this.maxConcurrency = Math.max(this.concurrency, Number(maxConcurrency) || 4);
+    this.concurrency = Math.max(1, Number(concurrency) || 4);
+    this.maxConcurrency = Math.max(this.concurrency, Number(maxConcurrency) || 6);
+    this.backgroundConcurrency = Math.max(1, Number(backgroundConcurrency) || 3);
     this.store = null;
     this.scheduler = null;
     this.sources = new Map();
     this.tokens = new Map();
+    this.resolvedPlans = new Map();
+    this.viewSessions = new Map();
     this.refreshing = new Map();
     this.sequential = new Map();
     this.chunkWaiters = new Map();
@@ -169,6 +178,7 @@ class UnifiedMediaCacheService extends EventEmitter {
     this.scheduler = new FetchScheduler({
       concurrency: this.concurrency,
       maxConcurrency: this.maxConcurrency,
+      backgroundConcurrency: this.backgroundConcurrency,
       fetch: (task) => this._fetchTask(task),
     });
     return this;
@@ -237,6 +247,7 @@ class UnifiedMediaCacheService extends EventEmitter {
         remoteUrl: String(resolved.ordered[index].track?.url || ''),
       })),
     };
+    this.resolvedPlans.set(assetKey, resolved);
     return { assetKey, parts, source, resolved };
   }
 
@@ -300,6 +311,8 @@ class UnifiedMediaCacheService extends EventEmitter {
       streamId: token,
       newId: String(asset.lectureId || asset.newId || source?.lectureId || ''),
       mode: asset.mode || source?.mode || 'auto',
+      state: asset.state || 'ready',
+      offlineReady: asset.state === 'complete' || Boolean(asset.exportedPath),
       title: source?.title || asset.title || '录播',
       duration: Number(source?.duration) || Number(asset.duration) || 0,
       expiresAt,
@@ -362,6 +375,129 @@ class UnifiedMediaCacheService extends EventEmitter {
     await this.refresh(token.assetKey);
     const asset = await this._asset(token.assetKey);
     return this._manifest(asset, this.sources.get(token.assetKey) || null);
+  }
+
+  _cleanupViewSessions() {
+    const now = Date.now();
+    for (const [id, session] of this.viewSessions) {
+      if (session.expiresAt <= now) this.viewSessions.delete(id);
+    }
+  }
+
+  _viewSession(viewId) {
+    this._cleanupViewSessions();
+    const session = this.viewSessions.get(String(viewId || ''));
+    if (!session) throw new Error('双视角播放会话已失效，请重新打开。');
+    return session;
+  }
+
+  _storeViewSession(session) {
+    this._cleanupViewSessions();
+    this.viewSessions.set(session.viewSessionId, session);
+    while (this.viewSessions.size > this.maxSessions) {
+      this.viewSessions.delete(this.viewSessions.keys().next().value);
+    }
+  }
+
+  async _viewEntry(id, manifest) {
+    if (!this.resolvedPlans.has(manifest.assetKey)) await this.refresh(manifest.assetKey);
+    return {
+      id,
+      assetKey: manifest.assetKey,
+      resolved: this.resolvedPlans.get(manifest.assetKey) || null,
+    };
+  }
+
+  async openViews({ lectureId } = {}) {
+    this._requireReady();
+    if (!lectureId) throw new Error('缺少录播 NewID。');
+    const autoManifest = await this.open({ lectureId, mode: 'auto' });
+    const vgaManifest = await this.open({ lectureId, mode: 'VGA' });
+    const candidates = [
+      await this._viewEntry('auto', autoManifest),
+      await this._viewEntry('VGA', vgaManifest),
+    ];
+    const viewSessionId = crypto.randomBytes(24).toString('hex');
+    const combined = combineViewManifests({ viewSessionId, autoManifest, vgaManifest });
+    const included = new Set(combined.tracks.map((track) => track.id));
+    const session = {
+      viewSessionId,
+      lectureId: String(lectureId),
+      createdAt: Date.now(),
+      expiresAt: Date.now() + this.sessionTtlMs,
+      entries: candidates.filter((entry) => included.has(entry.id)),
+      manifest: structuredClone(combined),
+    };
+    this._storeViewSession(session);
+    return structuredClone(combined);
+  }
+
+  async refreshViews(viewId) {
+    this._requireReady();
+    const session = this._viewSession(viewId);
+    let autoManifest = null;
+    let vgaManifest = null;
+    for (const entry of session.entries) {
+      await this.refresh(entry.assetKey);
+      entry.resolved = this.resolvedPlans.get(entry.assetKey) || entry.resolved;
+      const manifest = await this.openAsset(entry.assetKey);
+      if (entry.id === 'VGA') vgaManifest = manifest;
+      else autoManifest = manifest;
+    }
+    const combined = combineViewManifests({
+      viewSessionId: session.viewSessionId,
+      autoManifest,
+      vgaManifest,
+    });
+    session.expiresAt = Date.now() + this.sessionTtlMs;
+    session.manifest = structuredClone(combined);
+    return structuredClone(combined);
+  }
+
+  getViewSession(viewId) {
+    return structuredClone(this._viewSession(viewId).manifest);
+  }
+
+  async getAnalysisTrack(viewId, trackId = 'VGA') {
+    const session = this._viewSession(viewId);
+    const requested = String(trackId || 'VGA');
+    let track = session.manifest.tracks.find((item) => item.id === requested) || null;
+    if (!track && requested === 'VGA' && session.manifest.tracks.length === 1) {
+      track = session.manifest.tracks[0];
+    }
+    if (!track) throw new Error('所选分析轨道不可用。');
+    const asset = await this._asset(track.assetKey);
+    return { track: structuredClone(track), asset };
+  }
+
+  async openAnalysis({ lectureId, trackId = 'VGA', positionMs = 0 } = {}) {
+    const views = await this.openViews({ lectureId });
+    const selected = await this.getAnalysisTrack(views.viewSessionId, trackId);
+    const manifest = await this.openAsset(selected.asset.assetKey);
+    const track = publicTrack(selected.track.id, manifest);
+    const located = locatePart(manifest.parts, positionMs);
+    const multiPart = manifest.parts.length > 1;
+    return {
+      manifest,
+      viewSessionId: views.viewSessionId,
+      trackId: track.id,
+      track,
+      asset: selected.asset,
+      source: {
+        filePath: located.part.url,
+        duration: Number(manifest.duration) || located.totalMs / 1000,
+        title: manifest.title,
+        assetKey: selected.asset.assetKey,
+        state: selected.asset.state,
+        trackId: track.id,
+      },
+      inputFingerprint: `engine:${selected.asset.assetKey}:${selected.asset.contentDigest || 'streaming'}`,
+      multiPart,
+      partIndex: located.partIndex,
+      positionMs: located.positionMs,
+      offsetMs: located.offsetMs,
+      ...(multiPart ? { parts: located.parts } : {}),
+    };
   }
 
   async _ensureSource(assetKey) {
@@ -1071,6 +1207,8 @@ class UnifiedMediaCacheService extends EventEmitter {
     this.sequential.clear();
     this.tokens.clear();
     this.sources.clear();
+    this.resolvedPlans.clear();
+    this.viewSessions.clear();
   }
 }
 

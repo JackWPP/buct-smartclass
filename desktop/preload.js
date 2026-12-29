@@ -54,6 +54,7 @@ contextBridge.exposeInMainWorld('smartclass', {
   updateNote: (id, patch) => call('notes:update', { id, patch }),
   deleteNote: (id) => call('notes:delete', { id }),
   listScreenshots: (newId) => call('screenshots:list', { newId }),
+  getPlaybackPreview: (payload) => call('media:preview', payload),
   captureScreenshot: (payload) => call('screenshots:capture', payload),
   readScreenshot: (id) => call('screenshots:read', { id }),
   deleteScreenshot: (id) => call('screenshots:delete', { id }),
@@ -65,12 +66,23 @@ contextBridge.exposeInMainWorld('smartclass', {
   removeCache: (id) => call('media:cacheRemove', id),
   startProgressive: (course, mode) => call('media:progressiveStart', { course, mode }),
   refreshProgressive: (streamId) => call('media:progressiveRefresh', { streamId }),
+  getSenseVoiceModelStatus: () => call('models:sensevoiceStatus'),
+  downloadSenseVoiceModel: () => call('models:sensevoiceDownload'),
+  cancelSenseVoiceModelDownload: () => call('models:sensevoiceCancel'),
   getSummary: (newId) => call('summary:get', { newId }),
   readEvidenceImage: (newId, evidenceId) => call('summary:evidence', { newId, evidenceId }),
   getSummarySettings: () => call('summary:settings'),
   saveSummarySettings: (patch) => call('summary:saveSettings', patch),
-  listSummaryModels: () => call('summary:models'),
-  generateSummary: (newId, force = false, assetKey = null) => call('summary:generate', { newId, force, assetKey }),
+  listSummaryModels: (role = 'text') => call('summary:models', { role }),
+  testSummaryProvider: (role = 'text') => call('summary:testProvider', { role }),
+  exportStudy: (newId, format) => call('study:export', { newId, format }),
+  exportStudyImage: (newId, format, dataUrl) => call('study:exportImage', { newId, format, dataUrl }),
+  askStudyQuestion: (newId, question) => call('study:ask', { newId, question }),
+  getReviewStatus: (newId, index) => call('review:get', { newId, index }),
+  setReviewStatus: (newId, index, status) => call('review:set', { newId, index, status }),
+  generateSummary: (newId, force = false, assetKey = null, options = {}) => call('summary:generate', {
+    newId, force, assetKey, trackId: options.trackId || null, viewSessionId: options.viewSessionId || null,
+  }),
   cancelSummary: (newId) => call('summary:cancel', { newId }),
   clearSummary: (newId = null) => call('summary:clear', { newId }),
   onDownloadsUpdate: (callback) => {
@@ -92,6 +104,11 @@ contextBridge.exposeInMainWorld('smartclass', {
     const listener = (_event, payload) => callback(payload);
     ipcRenderer.on('summary:update', listener);
     return () => ipcRenderer.removeListener('summary:update', listener);
+  },
+  onSenseVoiceModelUpdate: (callback) => {
+    const listener = (_event, payload) => callback(payload || {});
+    ipcRenderer.on('models:sensevoiceUpdate', listener);
+    return () => ipcRenderer.removeListener('models:sensevoiceUpdate', listener);
   },
   onSessionValidated: (callback) => {
     const listener = (_event, payload) => callback(payload || {});

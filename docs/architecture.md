@@ -195,7 +195,7 @@ flowchart LR
 - **`aggregation.js`**：纯函数 `groupCourses()` 以 `CourseName + Teachers` 聚合录播，`CourseName` 为空时从标题推导；同时输出每门课的本地化、缓存、收藏、已看完与平均学习进度。它在 Node 测试与渲染层都可用（UMD 风格，渲染层通过 `../src/aggregation.js` 加载）。
 - **`media-server.js`**：仅监听 `127.0.0.1` 的随机端口，使用随机令牌 URL 提供本地 MP4 的 `GET/HEAD/Range`；不暴露绝对文件路径，CSP `media-src` 只放行本机回环。
 - **`progressive-stream.js`**：为“边下边播”解析轨道并建立分段清单；每个分段通过 `openStream` 按 `Range` 透传远端字节，支持 200→206 的偏移丢弃、401/403/404/410 时刷新签名 URL 一次、客户端断开时销毁上游请求；远端 URL 只保存在主进程会话中。
-- **`summarize.js`**：默认连接本机 Magpie OpenAI-compatible 网关，实现关键帧抽取、可选音频转写、视觉 map-reduce、JSON 校验/归一化、文件指纹缓存、进度事件与取消；非本机 HTTP 地址被拒绝。API Key 经 main 的 `safeStorage` 函数读写，不进入渲染层。详细调研见 [video-summary.md](video-summary.md)。
+- **`summarize.js`**：默认连接本机 Magpie OpenAI-compatible 网关，配合独立 `model-providers.js` 与 `transcription-service.js`，实现场景抽帧、SenseVoice/DeepSeek/whisper.cpp 转写、知识块 Map/分层 Reduce、严格证据校验、配置指纹缓存、进度事件与取消；非本机 HTTP 地址被拒绝。文本/视觉/ASR Key 经 main 的 `safeStorage` 函数分别读写，不进入渲染层。详细调研见 [video-summary.md](video-summary.md)。
 
 ## 6. Python CLI（`smartclass.py`）
 
@@ -253,7 +253,7 @@ flowchart LR
 | AI 摘要缓存/设置 | `userData/data/summaries.json`、`summary-settings.json` | 中（课堂摘要、模型/端点） | 摘要可能含课堂内容；不含 API Key |
 | AI API Key | `userData/data/summary-key.bin` | 高 | `safeStorage` 加密；可选；仅主进程读取 |
 | 桌面设置 | `userData/data/settings.json` | 低 | 保存目录、`webvpnEnabled`、`progressivePlayback`、`autoplayNext` |
-| Release 二进制 | GitHub Releases / macOS 本地发行 | 公开/预发布取决于证书状态 | Windows 当前为安装包 + 绿色 ZIP，可配置 Authenticode；macOS arm64 DMG/ZIP 仅由维护者本地构建，媒体工具附 `SOURCE-OFFER.txt` |
+| Release 二进制 | GitHub Releases / macOS 本地发行 | 公开/预发布取决于证书状态 | Windows 当前为绿色 EXE/ZIP，可配置 Authenticode；macOS arm64 DMG/ZIP 仅由维护者本地构建，媒体工具附 `SOURCE-OFFER.txt` |
 | CLI 用户数据（wheel） | Windows `%LOCALAPPDATA%\BUCTSmartClass`；macOS `~/Library/Application Support/BUCTSmartClass`；Linux `$XDG_DATA_HOME/BUCTSmartClass` 或 `~/.local/share/BUCTSmartClass` | 中 | 不写入安装目录 |
 
 ## 9. 安全边界与已知限制
@@ -282,7 +282,7 @@ flowchart LR
 - Linux 构建与菜单/路径适配（macOS arm64 已完成；当前仅发布 Windows 与 macOS）。
 - 可选的多账号隔离配置文件、代理支持与更细的日志级别。
 - 从站点 `config.json` 自动更新 `csrkKey`，降低站点轮换后的维护成本。
-- 按 [video-summary.md](video-summary.md) 的路线接入本地 whisper.cpp sidecar、分段转写与证据引用校验；当前视觉摘要走 Magpie/OpenAI-compatible，后续可无缝替换/增加 provider。
+- 按 [video-summary.md](video-summary.md) 的路线扩展跨课程语义检索、更多真实长课质量基准和说话人分离；当前已实现本地 SenseVoice、DeepSeek 校订、分层证据化总结与多 provider 适配。
 
 ## 11. 0.5 升级后的运行链路
 
@@ -298,12 +298,64 @@ Renderer（首屏立即读取 bootstrap 本地快照）
 
 - **启动**：`app:bootstrap` 只返回凭据中缓存的用户、SQLite 中缓存的课程/收藏和本地下载任务，不执行 `whoami`、FFmpeg 版本探测或网络请求。渲染进程进入界面后再由独立事件校验会话、探测运行时能力并后台刷新课程。
 - **内容仓库**：`desktop/src/content-repository.js` 把操作发到 `content-repository-worker.js`，worker 使用 `node:sqlite` 的 `DatabaseSync`、WAL 和外键。`media-library.js` 在构造时接收仓库并 `hydrate()`，之后内存读取接口保持同步，但写操作只排入单行 SQL 写队列，不再同步重写整份 JSON。打包时 worker 文件通过 `asarUnpack` 放到 `app.asar.unpacked`。
-- **分块缓存**：`UnifiedMediaCacheService` 用「录播 + 选轨 + 分段内容标识」生成稳定 assetKey，切成 2 MiB 分块写入 `<userData>/media-cache-v2/<assetKey>/p<n>/c<n>.bin`。`FetchScheduler` 合并 demand/prefetch、按播放头预取、失败降并发；`MediaChunkStore` 使用临时文件 + fsync + rename 提交块，并在 SQLite 记录 SHA-256。元数据响应 200（忽略 Range）时转为单条顺序 GET 写入全部块；401/403/404/410/416 合并刷新签名地址后只重试失败块。
+- **分块缓存**：`UnifiedMediaCacheService` 用「录播 + 选轨 + 分段内容标识」生成稳定 assetKey，切成 2 MiB 分块写入 `<userData>/media-cache-v2/<assetKey>/p<n>/c<n>.bin`。`FetchScheduler` 合并 demand/prefetch、按播放头预取、失败降并发；默认总并发 4、上限 6、后台并行 3，播放期间为新后台任务保留两路播放/seek 槽位。`MediaChunkStore` 使用临时文件 + fsync + rename 提交块，并在 SQLite 记录 SHA-256。元数据响应 200（忽略 Range）时转为单条顺序 GET 写入全部块；401/403/404/410/416 合并刷新签名地址后只重试失败块。
 - **下载与缓存任务**：主进程把引擎填充任务投影为现有 `media:cacheUpdate` 任务结构，支持暂停（取消排队并中止顺序填充）、继续与移除；已完成资源出现在媒体库并可离线播放。新入队的 `DownloadManager` 任务（`engineVersion=2`）改由同一引擎分块取流，完成后用 `exportPart` 写出单段或分段文件，再复用原有 FFmpeg concat 与时长校验；下载进行中可通过 `downloads:playbackSource` 边下边播。升级前已存在的旧任务和分块保留旧实现路径，继续使用 `.part` 断点续传。
 - **笔记与截图**：`notes`/`screenshots` 表只记录时间点、正文与索引；截图文件由主进程调用 FFmpeg 在源视频定位时间点生成 PNG，路径校验限定在 `<userData>/data/screenshots/`。渲染进程只拿令牌/索引和 data URL，不接触任意文件路径。
-- **AI 摘要**：`SummaryService` 现在为每次内容签名建立稳定工作目录，抽帧、转写、画面笔记分别落盘复用；最终章节通过证据编号（`F###`/`T###`）计算并校验时间。摘要任务同时写入 `ai_jobs` 表；本地 whisper.cpp 可执行文件与模型路径可由 `BUCT_WHISPER_CLI`/`BUCT_WHISPER_MODEL` 或用户数据目录约定提供。
-- **发布**：CI 在 PR/main 上跑 Python、Windows/Ubuntu 桌面单元与 Windows 构包冒烟；标签发布由统一工作流汇集 Windows 安装包/绿色 ZIP 和 CLI 包，不再运行 macOS CI/CD。macOS 保留本地构建，详细见 [releasing.md](releasing.md) 与 [windows-startup.md](windows-startup.md)。
+- **AI 摘要**：`SummaryService` 为每次内容与配置签名建立稳定工作目录，场景抽帧、统一转写、画面笔记和知识块 Map 分别落盘复用；长课分层 Reduce，正式章节通过证据编号（`F###`/`T###`）计算并校验时间。摘要任务写入 `ai_jobs` 表；本地 SenseVoice 由独立低优先级 sidecar 执行，whisper.cpp 仍可经 `BUCT_WHISPER_CLI`/`BUCT_WHISPER_MODEL` 配置。
+- **发布**：CI 在 PR/main 上跑 Python、Windows/Ubuntu 桌面单元与 Windows 构包冒烟；标签发布由统一工作流汇集 Windows 绿色 EXE/ZIP 和 CLI 包，不再运行 macOS CI/CD。macOS 保留本地构建，详细见 [releasing.md](releasing.md) 与 [windows-startup.md](windows-startup.md)。
 
 - **自动路线恢复**：分块请求在连续网络失败后调用一次轻量 `onTransportFailure` 回调；主进程用 HEAD 探测校园直连，或验证已保存 WebVPN ticket，再切换 `webvpnEnabled`、通知渲染层并刷新媒体签名地址，随后重试原请求。两个方向都受 15 秒冷却保护，避免抖动。
 
-尚待继续处理的边界：多分段引擎缓存生成 AI 摘要要求先导出成片；本地 Whisper 的工具与模型下载器尚未内置到设置页；升级前旧下载任务仍走兼容路径。
+尚待继续处理的边界：个人账号课程与 45–90 分钟长课的 ASR 需要有效登录后补做覆盖评测；macOS 原生 sidecar 与打包仍需在 Mac 实测；升级前旧下载任务仍走兼容路径。90 分钟公开双段课程已完成播放器与视觉摘要验收，多段在线媒体可不经整课导出生成复习资料，SenseVoice 与 Silero VAD 已内置到设置页的模型下载流程。
+
+## 12. 当前开发版的学习中心架构
+
+### 12.1 模块边界
+
+```text
+Renderer 学习中心
+  ├─ 原生 video / AB / 章节 / 缩略图
+  ├─ 逐字稿 / 笔记 / 自测 / Markmap
+  └─ 导出与单课追问
+        ↓ contextBridge IPC
+Main
+  ├─ ModelGateway（Magpie / DeepSeek / OpenAI-compatible）
+  ├─ TranscriptionService
+  │    ├─ SenseVoiceSidecar（独立低优先级进程）
+  │    ├─ DeepSeek / OpenAI-compatible ASR
+  │    └─ whisper.cpp
+  ├─ SummaryService（场景帧 → Map → 分层 Reduce → 证据校验）
+  ├─ StudyExport（Markdown / ZIP / SRT / VTT / Markmap）
+  ├─ SenseVoiceModelManager（续传 / 取消 / SHA-256 / 白名单解压）
+  └─ ContentRepository（AI 任务、阶段状态、复习状态）
+```
+
+- `model-providers.js` 统一 HTTP、模态、JSON 回退、截断、重试和独立 ASR 端点，不携带校园 Cookie/WebVPN ticket。
+- `transcription-service.js` 统一 `{id,startMs,endMs,text}` 和 `timePrecision=segment|chunk`。`deepseek-aligned` 使用本地时间边界，DeepSeek 只校订文字，禁止增删 ID。
+- `study-document.js` 负责知识块、证据校验、Markdown、字幕与思维导图数据；`study-export.js` 只在用户通过系统保存对话框选择路径后写文件。
+- `sensevoice-sidecar.js` 使用 `child_process.fork`，而不是与 UI 共用识别线程；worker 默认单线程并设置低优先级。主进程取消时终止子进程。
+- `sensevoice-model-manager.js` 只下载官方固定归档，按 Range 续传，验证字节数/SHA-256，只提取 `model.int8.onnx` 和 `tokens.txt`。
+
+### 12.2 新增或扩展的 IPC
+
+| 通道 | 作用 |
+|---|---|
+| `models:sensevoiceStatus` / `models:sensevoiceDownload` / `models:sensevoiceCancel` | 本地模型状态、断点下载与取消 |
+| `summary:settings` / `summary:saveSettings` / `summary:models` / `summary:testProvider` | 文本、视觉、ASR 独立配置、模型模态与连接测试 |
+| `summary:get` / `summary:generate` / `summary:cancel` / `summary:clear` | 可恢复的分层复习文档 |
+| `summary:evidence` | 受控读取 F 类证据图；T 类证据直接定位转写，不走文件接口 |
+| `media:preview` | 使用现有受控媒体解析生成临时缩略图，返回 JPEG base64 后立即清理文件 |
+| `study:export` / `study:exportImage` | 系统保存对话框选择路径后导出学习文档或图像 |
+| `study:ask` | 检索转写后生成带 T 证据的单课回答 |
+| `review:get` / `review:set` | 自测掌握/再复习状态，存于 `ai_states` |
+| 主进程 → 渲染进程 | `models:sensevoiceUpdate` 推送模型进度 |
+
+### 12.3 缓存、迁移与资源边界
+
+- 摘要缓存键同时包含媒体签名、文本/视觉/ASR 配置、抽帧配置和 prompt 版本。旧缓存没有配置指纹时会重新生成，旧数据仍可读。
+- 转写缓存按 provider/endpoint/model/alignment model 分目录，每个块独立提交；合法静音空块也可缓存，失败不会把部分结果标为完整。
+- 多分段课程需要摘要时，主进程复用当前视角的按需分块流，通过 `summary-media/<assetKey>/online.ffconcat` 声明各段 URL 与时长。画面分析探测实际分段时长、按段精确取帧并保存逐帧进度；音频处理使用连续时间轴，不预导出整课。单段直接使用回环 URL；正式本地下载仍沿用文件指纹。转写、关键帧与结果按内容签名保存，摘要结果同时写入 SQLite `ai_states`。
+- 双视角由 `UnifiedMediaCacheService.openViews()` 建立，`multi-view-stream.js` 分别保存每路的分段时间轴；播放器最多解码两路，次轨静音。`TimelineFrameService` 按课程整体时间映射到正确的段内时间，单线程抽帧并限制磁盘/内存缓存，避免预览竞争资源。
+- Markmap、D3 等浏览器资产从本地 `node_modules` 加载，CSP 仍不允许 renderer 直接联网；模型输出按文本字段转义。
+- 同时只允许一个复习生成任务。FFmpeg/Whisper 限制线程，本地识别为低优先级独立进程，Node 测试使用 `--test-concurrency=1`。
+- 真实课程、参考听写和评测输出只允许写入 Git 忽略的 `artifacts/`；公开文档只记录脱敏指标。

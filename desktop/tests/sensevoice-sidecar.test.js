@@ -1,0 +1,23 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
+
+test('SenseVoice sidecar assigns priority only to its own child process', async (context) => {
+  const childProcess = require('node:child_process');
+  const originalFork = childProcess.fork;
+  const child = new EventEmitter();
+  child.pid = 4321;
+  child.stderr = new EventEmitter();
+  child.kill = () => {};
+  child.send = () => setImmediate(() => child.emit('message', { type: 'result', result: { segments: [] } }));
+  childProcess.fork = () => child;
+  context.after(() => { childProcess.fork = originalFork; });
+  const { SenseVoiceSidecar } = require('../src/sensevoice-sidecar');
+  let priorityPid = null;
+  const sidecar = new SenseVoiceSidecar({ setPriority: (pid) => { priorityPid = pid; } });
+  const result = await sidecar.transcribe('lesson.wav');
+  assert.deepEqual(result, { segments: [] });
+  assert.equal(priorityPid, 4321);
+});

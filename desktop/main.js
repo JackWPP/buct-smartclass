@@ -39,9 +39,13 @@ const { SummaryService } = require('./src/summarize');
 const { createContentRepository } = require('./src/content-repository');
 const { UnifiedMediaCacheService } = require('./src/media-cache-service');
 const { ScreenshotService } = require('./src/screenshot-service');
+const { FORMATS, safeName, writeStudyExport } = require('./src/study-export');
+const { SenseVoiceModelManager } = require('./src/sensevoice-model-manager');
+const { TimelineFrameService, SerialQueue, resolveMediaTimestamp } = require('./src/timeline-frame-service');
+const { createOnlineStudyInput } = require('./src/online-study-input');
 const { version: APP_VERSION } = require('./package.json');
 
-const APP_NAME = 'BUCT 智慧课堂录播下载器';
+const APP_NAME = 'BUCT 智慧课堂 · 播放与复习助手';
 
 const cliArgs = process.argv.slice(app.isPackaged ? 1 : 2);
 function argValue(name) {
@@ -90,8 +94,11 @@ let mediaServer = null;
 let contentRepository = null;
 let mediaEngine = null;
 let screenshotService = null;
+let timelineFrameService = null;
+let frameQueue = null;
 let favoriteCourses = [];
 let summaryService = null;
+let senseVoiceModelManager = null;
 let loginState = null;
 let startupError = null;
 const summaryJobs = new Set();
@@ -298,8 +305,12 @@ function getSummaryService() {
       dataDir: path.join(app.getPath('userData'), 'data'),
       ffmpegPath: resolveBinary('ffmpeg'),
       ffprobePath: resolveBinary('ffprobe'),
-      getApiKey: () => readEncryptedSetting(path.join(app.getPath('userData'), 'data', 'summary-key.bin')),
-      setApiKey: (value) => writeEncryptedSetting(path.join(app.getPath('userData'), 'data', 'summary-key.bin'), value),
+      getApiKey: (role = 'text') => {
+        const root = path.join(app.getPath('userData'), 'data');
+        const stored = readEncryptedSetting(path.join(root, `summary-key-${role}.bin`)) || readEncryptedSetting(path.join(root, 'summary-key.bin'));
+        return stored || (role === 'asr' ? process.env.DEEPSEEK_API_KEY || '' : '');
+      },
+      setApiKey: (value, role = 'text') => writeEncryptedSetting(path.join(app.getPath('userData'), 'data', `summary-key-${role}.bin`), value),
       repository: contentRepository,
       localAsrCli: process.env.BUCT_WHISPER_CLI || path.join(
         app.getPath('userData'), 'ai-tools', 'whisper', process.platform === 'win32' ? 'whisper-cli.exe' : 'whisper-cli',
@@ -308,6 +319,16 @@ function getSummaryService() {
     });
   }
   return summaryService;
+}
+
+function getSenseVoiceModelManager() {
+  if (!senseVoiceModelManager) {
+    senseVoiceModelManager = new SenseVoiceModelManager({
+      dataDir: path.join(app.getPath('userData'), 'data', 'models'),
+      onUpdate: (status) => send('models:sensevoiceUpdate', status),
+    });
+  }
+  return senseVoiceModelManager;
 }
 
 async function ensureMediaInfrastructure() {
@@ -323,8 +344,8 @@ async function ensureMediaInfrastructure() {
         repository: contentRepository,
         createClient: () => createClient(),
         chunkSize: 2 * 1024 * 1024,
-        concurrency: 2,
-        maxConcurrency: 4,
+        concurrency: 4,
+        maxConcurrency: 6,
         lookaheadChunks: 6,
         onTransportFailure: recoverMediaRoute,
       });
@@ -418,8 +439,10 @@ function mergeEngineAssets(items, assets) {
       byId.set(id, item);
       merged.push(item);
     }
-    item.cached = true;
-    item.cacheSize = Math.max(Number(item.cacheSize) || 0, Number(asset.totalBytes) || 0);
+    const offlineReady = asset.state === 'complete' || Boolean(asset.exportedPath && fs.existsSync(asset.exportedPath));
+    item.cached = Boolean(item.cached || offlineReady);
+    item.streaming = !offlineReady;
+    if (offlineReady) item.cacheSize = Math.max(Number(item.cacheSize) || 0, Number(asset.totalBytes) || 0);
     item.assetKey = asset.assetKey;
     item.cacheTaskId = asset.assetKey;
     item.sources = Array.isArray(item.sources) ? item.sources : [];
@@ -554,54 +577,73 @@ function screenshotDataUrl(row) {
   return image.toDataURL();
 }
 
-async function resolveScreenshotInput({ newId, assetKey = null, positionMs = 0 }) {
+async function resolveScreenshotInput({ newId, assetKey = null, positionMs = 0, trackId = null, viewSessionId = null }) {
   const id = String(newId || '');
   if (!id) throw new Error('缺少录播 NewID。');
-  let asset = assetKey ? await contentRepository.getMediaAsset(String(assetKey)) : null;
-  if (!asset) {
+  let asset = null;
+  let selectedTrackId = String(trackId || 'default');
+  if (viewSessionId) {
+    await ensureMediaInfrastructure();
+    try {
+      const selected = await mediaEngine.getAnalysisTrack(viewSessionId, trackId || 'VGA');
+      asset = selected.asset;
+      selectedTrackId = selected.track.id;
+    } catch (error) {
+      if (!/双视角播放会话/.test(String(error?.message || ''))) throw error;
+    }
+  }
+  if (!asset && assetKey) {
+    asset = await contentRepository.getMediaAsset(String(assetKey));
+    if (asset && String(asset.lectureId) !== id) throw new Error('媒体视角与课程不匹配。');
+  }
+  if (!asset && !viewSessionId) {
     const local = mediaLibrary.getPlayableSource(id, manager.list(), cacheManager.list());
     if (local?.filePath && fs.existsSync(local.filePath)) {
+      const duration = Number(local.duration) || 0;
       return {
         input: local.filePath,
+        parts: [{ filePath: local.filePath, duration }],
         assetKey: local.mode || 'default',
+        trackId: selectedTrackId,
         positionMs: Math.max(0, Math.round(Number(positionMs) || 0)),
         lectureId: id,
       };
     }
-    await ensureMediaInfrastructure();
+  }
+  await ensureMediaInfrastructure();
+  if (!asset) {
     const assets = await contentRepository.listMediaAssets();
     asset = assets
-      .filter((item) => String(item.lectureId) === id && item.state !== 'removed')
+      .filter((item) => String(item.lectureId) === id && item.state !== 'removed'
+        && (!trackId || item.mode === trackId))
       .sort((a, b) => {
         const score = (item) => (item.state === 'complete' ? 2 : 0) + (item.pinned ? 1 : 0);
         return score(b) - score(a);
       })[0];
   }
-  if (!asset) throw new Error('这条录播还没有可截图的媒体，请先播放、下载或缓存。');
-  await ensureMediaInfrastructure();
+  if (!asset) throw new Error('这条录播还没有可截图的媒体，请先打开在线播放或下载。');
+  selectedTrackId = trackId || asset.mode || selectedTrackId;
   if (asset.exportedPath && fs.existsSync(asset.exportedPath)) {
     return {
       input: asset.exportedPath,
+      parts: [{ filePath: asset.exportedPath, duration: Number(asset.duration) || 0 }],
       assetKey: asset.assetKey,
+      trackId: selectedTrackId,
       positionMs: Math.max(0, Math.round(Number(positionMs) || 0)),
       lectureId: id,
     };
   }
   const manifest = await mediaEngine.openAsset(asset.assetKey);
-  let remaining = Math.max(0, Number(positionMs) || 0);
-  let part = manifest.parts[0];
-  for (const candidate of manifest.parts) {
-    part = candidate;
-    const durationMs = (Number(candidate.duration) || 0) * 1000;
-    if (durationMs <= 0 || remaining < durationMs) break;
-    remaining -= durationMs;
-  }
-  if (!part?.url) throw new Error('当前媒体没有可用的画面分段。');
+  const mapped = resolveMediaTimestamp(manifest.parts, positionMs);
+  if (!mapped.part?.url) throw new Error('当前媒体没有可用的画面分段。');
   return {
-    input: part.url,
+    input: mapped.part.url,
+    parts: manifest.parts,
     assetKey: asset.assetKey,
-    positionMs: Math.max(0, Math.round(Number(positionMs) || 0)),
-    partPositionMs: Math.max(0, Math.round(remaining)),
+    trackId: selectedTrackId,
+    positionMs: mapped.positionMs,
+    partPositionMs: mapped.partPositionMs,
+    partIndex: mapped.partIndex,
     lectureId: id,
   };
 }
@@ -1068,6 +1110,8 @@ function registerIpc() {
       mode: 'stream',
       streamId: manifest.streamId,
       assetKey: manifest.assetKey,
+      state: asset.state || 'ready',
+      offlineReady: asset.state === 'complete' || Boolean(asset.exportedPath && fs.existsSync(asset.exportedPath)),
       duration: manifest.duration,
       parts: manifest.parts,
       caching: false,
@@ -1107,14 +1151,20 @@ function registerIpc() {
     return rows.map((row) => screenshotPayload(row));
   });
 
-  handle('screenshots:capture', async ({ newId, assetKey = null, positionMs = 0, noteId = null } = {}) => {
+  handle('screenshots:capture', async ({ newId, assetKey = null, positionMs = 0, noteId = null, trackId = null, viewSessionId = null } = {}) => {
     if (!screenshotService) throw new Error('截图服务尚未就绪。');
-    const resolved = await resolveScreenshotInput({ newId, assetKey, positionMs });
+    const resolved = await resolveScreenshotInput({ newId, assetKey, positionMs, trackId, viewSessionId });
+    const mapped = resolveMediaTimestamp(resolved.parts, resolved.positionMs);
     const captured = await screenshotService.capture({
       lectureId: resolved.lectureId,
       assetKey: resolved.assetKey,
-      positionMs: resolved.partPositionMs != null ? resolved.partPositionMs : resolved.positionMs,
-      input: resolved.input,
+      trackId: resolved.trackId,
+      view: resolved.trackId,
+      positionMs: mapped.partPositionMs,
+      globalPositionMs: mapped.positionMs,
+      partIndex: mapped.partIndex,
+      partPositionMs: mapped.partPositionMs,
+      input: mapped.part.url || mapped.part.filePath,
     });
     const row = await contentRepository.addScreenshot({
       lectureId: resolved.lectureId,
@@ -1123,7 +1173,24 @@ function registerIpc() {
       filePath: captured.filePath,
       noteId,
     });
-    return screenshotPayload(row);
+    return { ...screenshotPayload(row), trackId: resolved.trackId, partIndex: mapped.partIndex, partPositionMs: mapped.partPositionMs };
+  });
+
+  handle('media:preview', async ({ newId, assetKey = null, positionMs = 0, trackId = null, viewSessionId = null, background = false } = {}) => {
+    if (!timelineFrameService) throw new Error('预览服务尚未就绪。');
+    const resolved = await resolveScreenshotInput({ newId, assetKey, positionMs, trackId, viewSessionId });
+    const frame = await timelineFrameService.getPreview({
+      lectureId: resolved.lectureId,
+      assetKey: resolved.assetKey,
+      sourceKey: resolved.assetKey,
+      trackId: resolved.trackId,
+      view: resolved.trackId,
+      parts: resolved.parts,
+      positionMs: resolved.positionMs,
+      background: Boolean(background),
+    });
+    if (frame.stale || !frame.dataUrl) return null;
+    return frame.dataUrl.slice('data:image/jpeg;base64,'.length);
   });
 
   handle('screenshots:read', async ({ id } = {}) => {
@@ -1245,16 +1312,18 @@ function registerIpc() {
     const shouldCache = Boolean(settingsStore.get().progressivePlayback);
     mediaLibrary.recordCourse(course);
     const local = localPlaybackPayload(course.NewID);
-    if (local) return { local: true, playback: local };
+    if (local && !storedCookie()) return { local: true, playback: local };
     try {
-      const stream = await mediaEngine.open({ lectureId: String(course.NewID), mode: normalizedMode });
+      const stream = normalizedMode === 'all'
+        ? await mediaEngine.open({ lectureId: String(course.NewID), mode: normalizedMode })
+        : await mediaEngine.openViews({ lectureId: String(course.NewID) });
       const asset = await contentRepository.getMediaAsset(stream.assetKey);
       const alreadyComplete = asset?.state === 'complete';
       if (shouldCache && !alreadyComplete) {
         startEngineFill(stream.assetKey, {
           lectureId: String(course.NewID),
           title: course.Title,
-          mode: normalizedMode,
+          mode: stream.mode || normalizedMode,
           totalBytes: asset?.totalBytes || stream.parts.reduce((sum, part) => sum + (part.size || 0), 0),
         });
       }
@@ -1268,6 +1337,7 @@ function registerIpc() {
         course: mediaLibrary.getCourse(course.NewID),
       };
     } catch (error) {
+      if (local) return { local: true, playback: local, fallbackReason: error.message || String(error) };
       if (error instanceof SessionExpired) credentials.clear();
       throw error;
     }
@@ -1275,8 +1345,23 @@ function registerIpc() {
 
   handle('media:progressiveRefresh', async ({ streamId } = {}) => {
     await ensureMediaInfrastructure();
-    return mediaEngine.refreshStream(streamId);
+    try {
+      return await mediaEngine.refreshViews(streamId);
+    } catch (error) {
+      if (!/双视角播放会话/.test(String(error?.message || ''))) throw error;
+      return mediaEngine.refreshStream(streamId);
+    }
   });
+
+  handle('models:sensevoiceStatus', async () => getSenseVoiceModelManager().getStatus());
+  handle('models:sensevoiceDownload', async () => {
+    const manager = getSenseVoiceModelManager();
+    if (manager.controller) return { started: false, status: manager.getStatus() };
+    const job = manager.download();
+    job.catch((error) => send('models:sensevoiceUpdate', { ...manager.getStatus(), error: error.message }));
+    return { started: true, status: manager.getStatus() };
+  });
+  handle('models:sensevoiceCancel', async () => getSenseVoiceModelManager().cancel());
 
   handle('summary:get', async ({ newId } = {}) => getSummaryService().getCached(newId));
   handle('summary:evidence', async ({ newId, evidenceId } = {}) => {
@@ -1290,50 +1375,120 @@ function registerIpc() {
   });
   handle('summary:settings', async () => getSummaryService().getSettings());
   handle('summary:saveSettings', async (patch = {}) => getSummaryService().saveSettings(patch));
-  handle('summary:models', async () => getSummaryService().listModels());
+  handle('summary:models', async ({ role = 'text' } = {}) => getSummaryService().listModels(role));
+  handle('summary:testProvider', async ({ role = 'text' } = {}) => getSummaryService().testProvider(role));
   handle('summary:clear', async ({ newId } = {}) => getSummaryService().clearCache(newId || null));
 
-  handle('summary:generate', async ({ newId, force = false, assetKey = null } = {}) => {
+  handle('study:export', async ({ newId, format = 'markdown' } = {}) => {
+    const id = String(newId || '');
+    const entry = getSummaryService().getExportEntry(id);
+    if (!entry?.result) throw new Error('请先生成课程复习文档。');
+    const meta = FORMATS[format];
+    if (!meta || ['png', 'svg'].includes(format)) throw new Error('不支持的导出格式。');
+    const course = mediaLibrary.getCourse(id) || {};
+    const title = course.Title || entry.result.title || '课程复习笔记';
+    const picked = await dialog.showSaveDialog(mainWindow, {
+      title: `导出${meta.label}`,
+      defaultPath: path.join(app.getPath('downloads'), `${safeName(title)}.${meta.extension}`),
+      filters: [{ name: meta.label, extensions: [meta.extension] }],
+    });
+    if (picked.canceled || !picked.filePath) return null;
+    const notes = await contentRepository.listNotes(id);
+    const screenshots = await contentRepository.listScreenshots(id);
+    const attachments = screenshots.filter((item) => item.filePath && isInsideDirectory(screenshotRoot(), item.filePath));
+    return writeStudyExport({
+      result: entry.result,
+      evidenceFiles: entry.evidenceFiles,
+      notes,
+      attachments,
+      format,
+      destination: picked.filePath,
+      context: { title, courseName: course.CourseName || '', teacher: course.Teachers || '' },
+    });
+  });
+
+  handle('study:exportImage', async ({ newId, format, dataUrl } = {}) => {
+    const id = String(newId || '');
+    if (!getSummaryService().getCached(id)) throw new Error('请先生成思维导图。');
+    if (!['png', 'svg'].includes(format) || typeof dataUrl !== 'string' || dataUrl.length > 80000000) throw new Error('思维导图图片数据无效。');
+    const prefix = format === 'png' ? 'data:image/png;base64,' : 'data:image/svg+xml;base64,';
+    if (!dataUrl.startsWith(prefix)) throw new Error('思维导图图片格式不一致。');
+    const course = mediaLibrary.getCourse(id) || {};
+    const title = course.Title || '课程思维导图';
+    const picked = await dialog.showSaveDialog(mainWindow, {
+      title: `导出${FORMATS[format].label}`,
+      defaultPath: path.join(app.getPath('downloads'), `${safeName(title)}.${format}`),
+      filters: [{ name: FORMATS[format].label, extensions: [format] }],
+    });
+    if (picked.canceled || !picked.filePath) return null;
+    const buffer = Buffer.from(dataUrl.slice(prefix.length), 'base64');
+    if (!buffer.length) throw new Error('思维导图图片为空。');
+    fs.writeFileSync(picked.filePath, buffer);
+    return { path: picked.filePath, bytes: buffer.length };
+  });
+
+  handle('study:ask', async ({ newId, question } = {}) => getSummaryService().answerQuestion({ newId, question }));
+
+  handle('review:get', async ({ newId, index } = {}) => {
+    const key = `review:${String(newId || '')}:${Math.max(0, Math.round(Number(index) || 0))}`;
+    return contentRepository.getAiState(key);
+  });
+
+  handle('review:set', async ({ newId, index, status } = {}) => {
+    if (!['mastered', 'again'].includes(status)) throw new Error('无效的复习状态。');
+    const id = String(newId || '');
+    const key = `review:${id}:${Math.max(0, Math.round(Number(index) || 0))}`;
+    return contentRepository.putAiState({ key, kind: 'review', subjectId: id, data: { status, updatedAt: new Date().toISOString() } });
+  });
+
+  handle('summary:generate', async ({ newId, force = false, assetKey = null, trackId = null, viewSessionId = null } = {}) => {
     const id = String(newId || '');
     if (!id) throw new Error('缺少录播 NewID。');
     if (summaryJobs.has(id)) throw new Error('这条录播正在生成摘要，请稍候。');
-    let source = mediaLibrary.getPlayableSource(id, manager.list(), cacheManager.list());
-    let inputFingerprint = '';
-    if (!source) {
-      await ensureMediaInfrastructure();
-      const assets = await contentRepository.listMediaAssets();
-      const requested = assetKey ? assets.find((item) => item.assetKey === String(assetKey)) : null;
-      const asset = (requested && String(requested.lectureId) === id && requested.state === 'complete' ? requested : null)
-        || assets
-          .filter((item) => String(item.lectureId) === id && item.state === 'complete')
-        .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')))[0];
-      if (!asset) throw new Error('请先下载或完成缓存这条录播，再生成 AI 摘要。');
-      if (asset.exportedPath && fs.existsSync(asset.exportedPath)) {
-        const course = mediaLibrary.getCourse(id) || {};
-        source = {
+    if (summaryJobs.size >= 1) throw new Error('已有课程正在生成复习文档，为避免占用过多系统资源，请等待当前任务完成。');
+    await ensureMediaInfrastructure();
+    let source = null;
+    let asset = null;
+    if (viewSessionId) {
+      try {
+        asset = (await mediaEngine.getAnalysisTrack(viewSessionId, trackId || 'VGA')).asset;
+      } catch (error) {
+        if (!/双视角播放会话/.test(String(error?.message || ''))) throw error;
+      }
+    }
+    const assets = await contentRepository.listMediaAssets();
+    if (!asset && assetKey) {
+      asset = assets.find((item) => item.assetKey === String(assetKey) && String(item.lectureId) === id && item.state !== 'removed') || null;
+    }
+    if (!asset && trackId && trackId !== 'local') {
+      asset = assets.find((item) => String(item.lectureId) === id && item.mode === trackId && item.state !== 'removed') || null;
+    }
+    if (!asset && trackId !== 'local') {
+      const analysis = await mediaEngine.openAnalysis({ lectureId: id, trackId: trackId || 'VGA' });
+      asset = analysis.asset;
+    }
+    if (asset) {
+      const manifest = await mediaEngine.openAsset(asset.assetKey);
+      const course = mediaLibrary.getCourse(id) || {};
+      source = asset.exportedPath && fs.existsSync(asset.exportedPath)
+        ? {
           filePath: asset.exportedPath,
           title: course.Title || asset.title || '录播',
           courseName: course.CourseName || '',
           teacher: course.Teachers || '',
-          duration: Number(asset.duration) || 0,
-        };
-      } else {
-        const manifest = await mediaEngine.openAsset(asset.assetKey);
-        if (manifest.parts.length !== 1) {
-          throw new Error('这条录播由多个分段组成；请先下载完整成片，再生成 AI 摘要。');
-        }
-        const course = mediaLibrary.getCourse(id) || {};
-        source = {
-          filePath: manifest.parts[0].url,
-          title: course.Title || asset.title || '录播',
-          courseName: course.CourseName || '',
-          teacher: course.Teachers || '',
           duration: Number(asset.duration) || manifest.duration || 0,
-        };
-        inputFingerprint = `engine:${asset.assetKey}:${asset.contentDigest || asset.updatedAt}`;
-      }
+          trackId: asset.mode || 'auto',
+        }
+        : createOnlineStudyInput({
+          manifest,
+          asset,
+          course,
+          workRoot: path.join(app.getPath('userData'), 'data', 'summary-media'),
+        });
+    } else {
+      source = mediaLibrary.getPlayableSource(id, manager.list(), cacheManager.list());
     }
-    if (summaryJobs.size >= 2) throw new Error('同时最多生成两条摘要，请等待当前任务完成。');
+    if (!source?.filePath) throw new Error('无法建立这条录播的在线学习输入，请先打开课程播放。');
     summaryJobs.add(id);
     const job = getSummaryService().generate({
       newId: id,
@@ -1342,7 +1497,9 @@ function registerIpc() {
       courseName: source.courseName,
       teacher: source.teacher,
       duration: source.duration,
-      inputFingerprint,
+      inputFingerprint: source.inputFingerprint || '',
+      durationReliable: Boolean(source.durationReliable),
+      trackId: source.trackId || trackId || 'default',
       force: Boolean(force),
       onProgress: (event) => send('summary:update', event),
     });
@@ -1416,11 +1573,19 @@ async function setup() {
   });
   await mediaLibrary.hydrate();
   await reloadFavoriteCourses();
+  frameQueue = new SerialQueue();
   screenshotService = new ScreenshotService({
     dataDir: path.join(app.getPath('userData'), 'data'),
     ffmpegPath: resolveBinary('ffmpeg'),
+    queue: frameQueue,
   });
   await screenshotService.init();
+  timelineFrameService = new TimelineFrameService({
+    dataDir: path.join(app.getPath('userData'), 'data'),
+    ffmpegPath: resolveBinary('ffmpeg'),
+    queue: frameQueue,
+  });
+  await timelineFrameService.init();
   manager = new DownloadManager({
     storePath: path.join(dataPath, 'downloads.json'),
     getCookieHeader: storedCookie,
@@ -1532,7 +1697,10 @@ if (gotLock === null) {
     if (active) manager.pause(active.id);
     const activeCache = cacheManager && cacheManager.activeTask();
     if (activeCache) cacheManager.pause(activeCache.id);
+    for (const id of summaryJobs) summaryService?.cancel(id);
+    senseVoiceModelManager?.cancel();
     if (mediaEngine) mediaEngine.dispose();
+    timelineFrameService?.dispose();
     Promise.resolve()
       .then(() => mediaLibrary?.flush())
       .catch(() => {})
