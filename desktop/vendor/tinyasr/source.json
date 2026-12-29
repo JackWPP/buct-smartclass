@@ -1,0 +1,10 @@
+{
+  "project": "https://github.com/dkaraush/tinyasr",
+  "revision": "c2e03f26442ab2e4b9e14c3919a85eede2f86d84",
+  "license": "Apache-2.0",
+  "wasm": {
+    "single": "02f5b68c069a71596817992adfdfeb1657e979b39fdb9463c48ecbef7acf1e1d",
+    "threaded": "a129bb4e1eb5beabd3bdf544fc0491c7d3231d2f01aad5d1273eeb960dc4923f"
+  },
+  "notes": "Unmodified official WebAssembly binaries and worker sources. Node.js process adaptation lives in src/tinyasr-worker.js."
+}

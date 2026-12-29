@@ -24,7 +24,7 @@ class SenseVoiceSidecar {
   }
 
   transcribe(inputPath, { signal = null, onProgress = null } = {}) {
-    const workerPath = path.join(__dirname, 'sensevoice-worker.js')
+    const workerPath = (this.workerPath || path.join(__dirname, 'sensevoice-worker.js'))
       .replace(`${path.sep}app.asar${path.sep}`, `${path.sep}app.asar.unpacked${path.sep}`);
     return new Promise((resolve, reject) => {
       const child = fork(workerPath, [JSON.stringify(this.options)], { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
@@ -59,7 +59,7 @@ class SenseVoiceSidecar {
       });
       child.once('error', (error) => finish(new Error(`无法启动本地语音识别：${error.message}`)));
       child.once('exit', (code) => {
-        if (!settled) finish(new Error(`本地语音识别进程提前退出（${code}）：${stderr.trim().split(/\r?\n/).pop() || '未知错误'}`));
+        if (!settled) finish(new Error(`本地语音识别进程提前退出（${code}）：${stderr.trim().split(/\r?\n/).slice(-6).join(' | ') || '未知错误'}`));
       });
       child.send({ type: 'transcribe', inputPath });
     });

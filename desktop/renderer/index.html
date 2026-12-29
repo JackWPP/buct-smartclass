@@ -605,7 +605,7 @@
           <section class="ai-role-section">
             <h3>语音转写</h3>
             <div class="form-row three">
-              <label><span>引擎</span><select id="summaryAsrProvider"><option value="sensevoice">本地 SenseVoice Small</option><option value="deepseek">DeepSeek ASR</option><option value="deepseek-aligned">DeepSeek 校订 + 本地时间轴</option><option value="magpie">Magpie 转写</option><option value="openai-compatible">OpenAI-compatible 转写</option><option value="whisper.cpp">本地 whisper.cpp</option><option value="none">不转写</option></select></label>
+              <label><span>引擎</span><select id="summaryAsrProvider"><option value="tinyasr">本地 TinyASR（快速中文）</option><option value="sensevoice">本地 SenseVoice Small</option><option value="tinyasr-aligned">TinyASR 时间轴 + DeepSeek 校订</option><option value="deepseek">DeepSeek ASR</option><option value="deepseek-aligned">SenseVoice 时间轴 + DeepSeek 校订</option><option value="magpie">Magpie 转写</option><option value="openai-compatible">OpenAI-compatible 转写</option><option value="whisper.cpp">本地 whisper.cpp</option><option value="none">不转写</option></select></label>
               <label><span>Base URL</span><input id="summaryAsrBaseUrl" type="url"></label>
               <label><span>转写模型</span><input id="summaryAsrModel" type="text"></label>
             </div>
@@ -614,7 +614,7 @@
               <div class="ai-role-actions"><button class="ghost-btn" data-test-provider="asr" type="button">测试转写</button></div>
             </div>
             <div class="local-model-row"><span id="sensevoiceModelStatus">正在检查本地 SenseVoice 模型…</span><button class="ghost-btn" id="sensevoiceDownloadBtn" type="button">下载本地模型</button></div>
-            <small>DeepSeek ASR 单块最长 120 秒且不返回句级时间；本地 SenseVoice 用于精确逐句回跳。</small>
+            <small>本地 TinyASR 最多两个低优先级线程，适合快速初转；SenseVoice 提供另一种本地时间轴。DeepSeek ASR 单块最长 120 秒，可在校订模式中修正本地术语。</small>
           </section>
           <label class="check-inline"><input id="summarySceneDetect" type="checkbox" checked> 优先场景切换并去除相似画面（静态课件自动定时兜底）</label>
           <div class="form-row">

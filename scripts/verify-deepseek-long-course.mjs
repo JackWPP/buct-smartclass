@@ -6,6 +6,9 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const { SmartClassClient, publicInfo } = require('../desktop/src/core.js');
 const courseId = process.env.BUCT_ASR_COURSE_ID || '732ee8b42cb74a3caf221786e283cd1e';
+const provider = process.env.BUCT_ASR_PROVIDER || 'deepseek';
+const question = process.env.BUCT_STUDY_QUESTION || '';
+if (!['deepseek', 'deepseek-aligned', 'tinyasr-aligned', 'sensevoice', 'tinyasr'].includes(provider)) throw new Error('不支持的 ASR 提供方');
 
 const port = Number(process.env.BUCT_CDP_PORT || 9228);
 const outputDir = path.resolve(process.env.BUCT_ASR_OUTPUT_DIR || 'artifacts/asr-long-course');
@@ -56,8 +59,18 @@ const result = await evaluate(`(async()=>{
   for(let i=0;i<100;i++){if(state.player.parts.length&&document.querySelector('#videoPlayer').readyState>=2)break;await new Promise(r=>setTimeout(r,100));}
   const id=state.player.activeId;
   if(!id)throw new Error('目标公开课程未能打开');
+  if(${JSON.stringify(process.env.BUCT_READ_ONLY === '1')}){
+    const result=await window.smartclass.getSummary(id);
+    if(!result)throw new Error('尚未生成完整复习文档');
+    return {
+      elapsedMs:0,overview:result.overview,sections:result.sections,keyPointItems:result.keyPointItems,
+      questionItems:result.questionItems,transcript:result.transcript,meta:result.meta,
+      evidenceCount:result.evidence?.length||0,mindmapBranches:result.mindmap?.children?.length||0,
+      questionAnswer:${JSON.stringify(question)} ? await window.smartclass.askStudyQuestion(id, ${JSON.stringify(question)}) : null,
+    };
+  }
   await window.smartclass.saveSummarySettings({
-    asrProvider:'deepseek',asrBaseUrl:'https://api.deepseek.com',asrModel:'deepseek-asr',visionEnabled:true,
+    asrProvider:${JSON.stringify(provider)},asrBaseUrl:'https://api.deepseek.com',asrModel:${JSON.stringify(provider === 'deepseek' ? 'deepseek-asr' : provider.startsWith('tinyasr') ? 'tinyasr-zh' : 'sensevoice-small-int8')},visionEnabled:true,
   });
   await window.smartclass.testSummaryProvider('asr');
   const startedAt=Date.now();
@@ -85,10 +98,11 @@ const result = await evaluate(`(async()=>{
     evidenceCount:result.evidence?.length||0,
     mindmapBranches:result.mindmap?.children?.length||0,
   };
-})()`, 900000);
-await fs.writeFile(path.join(outputDir, 'deepseek-long-course.json'), JSON.stringify(result, null, 2));
+})()`, 1200000);
+await fs.writeFile(path.join(outputDir, `${provider}-long-course.json`), JSON.stringify(result, null, 2));
 console.log(JSON.stringify({
   ok: result.meta?.transcriptUsed === true && result.transcript?.complete === true,
+  provider,
   elapsedMs: result.elapsedMs,
   transcriptSegments: result.transcript?.segments?.length || 0,
   transcriptComplete: result.transcript?.complete,

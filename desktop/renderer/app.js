@@ -3605,18 +3605,28 @@ function renderSenseVoiceModelStatus(status) {
   const node = $('#sensevoiceModelStatus');
   const button = $('#sensevoiceDownloadBtn');
   if (!node || !button || !status) return;
+  const tiny = status.engine === 'tinyasr';
   const percent = Math.round(Math.max(0, Math.min(1, Number(status.progress) || 0)) * 100);
   node.textContent = status.ready
-    ? `本地模型已就绪（${humanSize(status.bytes || 0)}），可完全离线转写。`
+    ? `${tiny ? 'TinyASR' : 'SenseVoice'} 本地模型已就绪（${humanSize(status.bytes || 0)}），可完全离线转写。`
     : status.status === 'downloading'
       ? `${status.message || '正在下载模型'} ${percent}%${status.total ? ` · ${humanSize(status.downloaded || 0)} / ${humanSize(status.total)}` : ''}`
-      : status.error || status.message || (status.partial ? '检测到未完成下载，可从断点继续。' : '本地模型尚未下载（约 158 MiB + VAD）。');
+      : status.error || status.message || (status.partial ? '检测到未完成下载，可从断点继续。' : tiny ? 'TinyASR 中文模型尚未下载（约 35.5 MiB + VAD）。' : 'SenseVoice 本地模型尚未下载（约 158 MiB + VAD）。');
+  button.disabled = false;
   button.textContent = status.status === 'downloading' ? '取消下载' : status.ready ? '重新检查' : status.partial ? '继续下载' : '下载本地模型';
 }
 
 async function refreshSenseVoiceModelStatus() {
+  const provider = $('#summaryAsrProvider')?.value || 'sensevoice';
+  const tiny = ['tinyasr', 'tinyasr-aligned'].includes(provider);
+  if (!['tinyasr', 'sensevoice', 'tinyasr-aligned', 'deepseek-aligned'].includes(provider)) {
+    $('#sensevoiceModelStatus').textContent = '当前引擎使用云端或外部工具，无需下载本地模型。';
+    $('#sensevoiceDownloadBtn').disabled = true;
+    return;
+  }
   try {
-    renderSenseVoiceModelStatus(await api.getSenseVoiceModelStatus());
+    const status = await (tiny ? api.getTinyAsrModelStatus() : api.getSenseVoiceModelStatus());
+    renderSenseVoiceModelStatus({ ...status, engine: tiny ? 'tinyasr' : 'sensevoice' });
   } catch (error) {
     const node = $('#sensevoiceModelStatus');
     if (node) node.textContent = cleanError(error);
@@ -3624,11 +3634,12 @@ async function refreshSenseVoiceModelStatus() {
 }
 
 async function toggleSenseVoiceModelDownload() {
+  const tiny = ['tinyasr', 'tinyasr-aligned'].includes($('#summaryAsrProvider').value);
   try {
-    const status = await api.getSenseVoiceModelStatus();
-    if (status.status === 'downloading') await api.cancelSenseVoiceModelDownload();
+    const status = await (tiny ? api.getTinyAsrModelStatus() : api.getSenseVoiceModelStatus());
+    if (status.status === 'downloading') await (tiny ? api.cancelTinyAsrModelDownload() : api.cancelSenseVoiceModelDownload());
     else if (status.ready) await refreshSenseVoiceModelStatus();
-    else await api.downloadSenseVoiceModel();
+    else await (tiny ? api.downloadTinyAsrModel() : api.downloadSenseVoiceModel());
     await refreshSenseVoiceModelStatus();
   } catch (error) {
     setSummarySettingsStatus(cleanError(error), 'error');
@@ -3679,11 +3690,11 @@ function setSummarySettingsStatus(text, type = '') {
 
 function updateAsrFormState() {
   const provider = $('#summaryAsrProvider').value;
-  const remote = ['deepseek', 'deepseek-aligned', 'magpie', 'openai-compatible'].includes(provider);
+  const remote = ['deepseek', 'deepseek-aligned', 'tinyasr-aligned', 'magpie', 'openai-compatible'].includes(provider);
   $('#summaryAsrBaseUrl').disabled = !remote;
   $('#summaryAsrBaseUrl').required = remote;
-  $('#summaryAsrModel').disabled = !remote;
-  $('#summaryAsrModel').required = remote && provider !== 'deepseek';
+  $('#summaryAsrModel').disabled = !remote || ['deepseek-aligned', 'tinyasr-aligned'].includes(provider);
+  $('#summaryAsrModel').required = remote && !['deepseek', 'deepseek-aligned', 'tinyasr-aligned'].includes(provider);
   $('#summaryAsrApiKey').disabled = !remote;
 }
 
@@ -4289,9 +4300,12 @@ $$('[data-provider-role]').forEach((select) => select.addEventListener('change',
 $('#summaryAsrProvider').addEventListener('change', () => {
   const provider = $('#summaryAsrProvider').value;
   const current = $('#summaryAsrBaseUrl').value.trim();
-  if (['deepseek', 'deepseek-aligned'].includes(provider) && (!current || current.includes('127.0.0.1') || current.includes('localhost'))) $('#summaryAsrBaseUrl').value = 'https://api.deepseek.com';
+  if (['deepseek', 'deepseek-aligned', 'tinyasr-aligned'].includes(provider) && (!current || current.includes('127.0.0.1') || current.includes('localhost'))) $('#summaryAsrBaseUrl').value = 'https://api.deepseek.com';
   if (provider === 'sensevoice') $('#summaryAsrModel').value = 'sensevoice-small-int8';
+  if (['tinyasr', 'tinyasr-aligned'].includes(provider)) $('#summaryAsrModel').value = 'tinyasr-zh';
+  if (provider === 'deepseek-aligned') $('#summaryAsrModel').value = 'sensevoice-small-int8';
   updateAsrFormState();
+  refreshSenseVoiceModelStatus();
 });
 $('#sensevoiceDownloadBtn').addEventListener('click', toggleSenseVoiceModelDownload);
 $('#summarySettingsForm').addEventListener('submit', saveSummarySettingsFromForm);
@@ -4866,7 +4880,8 @@ window.smartclass.onMediaUpdate(() => {
   if (state.media.loaded) scheduleMediaReload();
 });
 window.smartclass.onSummaryUpdate(handleSummaryUpdate);
-window.smartclass.onSenseVoiceModelUpdate(renderSenseVoiceModelStatus);
+window.smartclass.onSenseVoiceModelUpdate((status) => renderSenseVoiceModelStatus({ ...status, engine: 'sensevoice' }));
+window.smartclass.onTinyAsrModelUpdate((status) => renderSenseVoiceModelStatus({ ...status, engine: 'tinyasr' }));
 window.smartclass.onSessionValidated((payload) => {
   if (payload.user) {
     const recovering = !state.user;

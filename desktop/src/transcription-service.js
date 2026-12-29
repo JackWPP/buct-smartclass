@@ -6,6 +6,7 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { ffprobeDuration } = require('./download-manager');
 const { SenseVoiceSidecar } = require('./sensevoice-sidecar');
+const { TinyAsrSidecar } = require('./tinyasr-sidecar');
 const { providerError } = require('./model-providers');
 const { mediaInputArguments } = require('./online-study-input');
 
@@ -150,6 +151,7 @@ class TranscriptionService {
     ffprobePath = null,
     gateway,
     senseVoice = null,
+    tinyAsr = null,
     whisperCli = '',
     whisperModel = '',
   } = {}) {
@@ -159,6 +161,7 @@ class TranscriptionService {
     this.ffprobePath = ffprobePath;
     this.gateway = gateway;
     this.senseVoice = senseVoice;
+    this.tinyAsr = tinyAsr;
     this.whisperCli = whisperCli;
     this.whisperModel = whisperModel;
   }
@@ -171,6 +174,16 @@ class TranscriptionService {
     const vadPath = config.vadPath || process.env.BUCT_SILERO_VAD_PATH || path.join(this.dataDir, 'models', 'silero-vad', 'silero_vad.onnx');
     if (![modelPath, tokensPath, vadPath].every((target) => fs.existsSync(target))) return null;
     return new SenseVoiceSidecar({ modelPath, tokensPath, vadPath, numThreads: config.numThreads || 1 });
+  }
+
+  _tinyAsrSidecar(config) {
+    if (this.tinyAsr) return this.tinyAsr;
+    const root = config.modelRoot || process.env.BUCT_TINYASR_MODEL_DIR || path.join(this.dataDir, 'models', 'tinyasr-zh');
+    const modelPath = config.modelPath || path.join(root, 'zh.tzf');
+    const vadPath = config.vadPath || process.env.BUCT_TINYASR_VAD_PATH || path.join(root, 'silero_vad.onnx');
+    const runtimeDir = path.join(__dirname, '..', 'vendor', 'tinyasr');
+    if (![modelPath, vadPath, path.join(runtimeDir, 'tinyasr-relaxed.wasm'), path.join(runtimeDir, 'tinyasr-mt-relaxed.wasm')].every((target) => fs.existsSync(target))) return null;
+    return new TinyAsrSidecar({ modelPath, vadPath, numThreads: config.numThreads || 2 });
   }
 
   _cacheDir(workDir, config) {
@@ -254,21 +267,30 @@ class TranscriptionService {
     return chunks;
   }
 
-  async _transcribeSenseVoice(inputPath, cacheDir, config, signal, onProgress) {
-    const sidecar = this._senseVoiceSidecar(config);
-    if (!sidecar) throw providerError('本地 SenseVoice 模型尚未安装，请在 AI 设置中下载模型。', 'ASR_MODEL_MISSING');
-    const wavPath = path.join(cacheDir, 'sensevoice-input.wav');
+  async _transcribeLocal(inputPath, cacheDir, config, signal, onProgress) {
+    const tiny = config.localEngine === 'tinyasr';
+    const sidecar = tiny ? this._tinyAsrSidecar(config) : this._senseVoiceSidecar(config);
+    if (!sidecar) throw providerError(`本地 ${tiny ? 'TinyASR' : 'SenseVoice'} 模型尚未安装，请在 AI 设置中下载模型。`, 'ASR_MODEL_MISSING');
+    const wavPath = path.join(cacheDir, `${tiny ? 'tinyasr' : 'sensevoice'}-input.wav`);
     if (!fs.existsSync(wavPath)) await this._extractWholeWav(inputPath, wavPath, signal);
     const raw = await sidecar.transcribe(wavPath, {
       signal,
-      onProgress: (event) => onProgress?.({ phase: 'audio', progress: 0.16 + 0.24 * (Number(event.progress) || 0), message: `本地 SenseVoice 转写中，已识别 ${event.segmentCount || 0} 句…` }),
+      onProgress: (event) => onProgress?.({ phase: 'audio', progress: 0.16 + 0.24 * (Number(event.progress) || 0), message: `本地 ${tiny ? 'TinyASR' : 'SenseVoice'} 转写中，已处理 ${event.segmentCount || 0} ${tiny ? '字' : '句'}…` }),
     });
     return normalizeTranscript({
       segments: raw.segments,
-      engine: 'sensevoice-small',
-      model: config.model || 'sensevoice-small-int8',
+      engine: tiny ? 'tinyasr-zh' : 'sensevoice-small',
+      model: config.model || (tiny ? 'tinyasr-zh' : 'sensevoice-small-int8'),
       timePrecision: 'segment',
     });
+  }
+
+  async _transcribeSenseVoice(inputPath, cacheDir, config, signal, onProgress) {
+    return this._transcribeLocal(inputPath, cacheDir, { ...config, localEngine: 'sensevoice' }, signal, onProgress);
+  }
+
+  async _transcribeTinyAsr(inputPath, cacheDir, config, signal, onProgress) {
+    return this._transcribeLocal(inputPath, cacheDir, { ...config, localEngine: 'tinyasr' }, signal, onProgress);
   }
 
   async _transcribeWhisper(inputPath, cacheDir, signal, onProgress) {
@@ -335,8 +357,10 @@ class TranscriptionService {
   }
 
   async _transcribeDeepSeekAligned(inputPath, cacheDir, config, durationMs, signal, onProgress, force) {
-    onProgress?.({ phase: 'audio', progress: 0.16, message: '正在用本地 SenseVoice 建立课程时间轴…' });
-    const local = await this._transcribeSenseVoice(inputPath, cacheDir, config, signal, onProgress);
+    onProgress?.({ phase: 'audio', progress: 0.16, message: `正在用本地 ${config.provider === 'tinyasr-aligned' ? 'TinyASR' : 'SenseVoice'} 建立课程时间轴…` });
+    const local = await (config.provider === 'tinyasr-aligned'
+      ? this._transcribeTinyAsr(inputPath, cacheDir, config, signal, onProgress)
+      : this._transcribeSenseVoice(inputPath, cacheDir, config, signal, onProgress));
     const cloudConfig = { ...config, provider: 'deepseek', model: '', capability: 'asr' };
     const cloud = await this._transcribeCloud(inputPath, cacheDir, cloudConfig, durationMs, signal, onProgress, force);
     if (!local.used || !cloud.used) {
@@ -357,51 +381,67 @@ class TranscriptionService {
       complete: local.complete && cloud.complete,
       reason: `云端校订未完成，已保留本地转写：${reason}`,
     });
-    onProgress?.({ phase: 'audio', progress: 0.38, message: '正在按本地时间轴校订课堂文字…' });
-    let parsed;
-    try {
-      const response = await this.gateway.chat({
-        provider: config.alignmentProvider || 'deepseek',
-        baseUrl: config.alignmentBaseUrl || config.baseUrl,
-        model: config.alignmentModel || 'deepseek-flash',
-        capability: 'asr',
-      }, {
-        messages: [
-          { role: 'system', content: '你是课堂转写校订器。输入包含同一课程的两份转写：带真实句段 ID 和时间的本地转写，以及更准确的云端转写。你的唯一任务是按本地 ID 校订文字，不得增删 ID、合并句段、改变顺序或补充未出现的知识。保留教师原意，修正常见术语、数字和中英文混写，去除无意义语气词。只输出 JSON：{"segments":[{"id":"T001","text":"校订后的原句"}]}' },
-          { role: 'user', content: `本地句段：\n${local.segments.map((item) => `${item.id}: ${item.text}`).join('\n')}\n\n云端参考：\n${cloud.segments.map((item) => `${item.id}: ${item.text}`).join('\n')}` },
-        ],
-        maxTokens: 5000,
-        temperature: 0.1,
-        json: true,
-        signal,
-        timeoutMs: 180000,
+    const aligned = new Map();
+    const fallbackIds = new Set();
+    const batchSize = 24;
+    for (let start = 0; start < local.segments.length; start += batchSize) {
+      if (signal?.aborted) throw providerError('已取消语音转写。', 'AI_CANCELLED');
+      const batch = local.segments.slice(start, start + batchSize);
+      onProgress?.({
+        phase: 'audio',
+        progress: 0.38 + 0.04 * start / Math.max(1, local.segments.length),
+        message: `正在校订课堂文字 ${Math.floor(start / batchSize) + 1}/${Math.ceil(local.segments.length / batchSize)}…`,
       });
-      parsed = extractJsonObject(response.text);
-    } catch (error) {
-      if (signal?.aborted || error.code === 'AI_CANCELLED') throw error;
-      return fallback(error.message);
+      try {
+        const response = await this.gateway.chat({
+          provider: config.alignmentProvider || 'deepseek',
+          baseUrl: config.alignmentBaseUrl || config.baseUrl,
+          model: config.alignmentModel || 'deepseek-flash',
+          capability: 'asr',
+        }, {
+          messages: [
+            { role: 'system', content: '你是课堂转写校订器。输入包含同一课程的两份转写：带真实句段 ID 和时间的本地转写，以及更准确的云端转写。你的唯一任务是按本地 ID 校订文字，不得增删 ID、合并句段、改变顺序或补充未出现的知识。保留教师原意，修正常见术语、数字和中英文混写，去除无意义语气词。只输出 JSON：{"segments":[{"id":"T001","text":"校订后的原句"}]}' },
+            { role: 'user', content: `本地句段：\n${batch.map((item) => `${item.id}: ${item.text}`).join('\n')}\n\n云端参考：\n${cloud.segments.map((item) => `${item.id}: ${item.text}`).join('\n')}` },
+          ],
+          maxTokens: 4000,
+          temperature: 0.1,
+          json: true,
+          signal,
+          timeoutMs: 180000,
+        });
+        const parsed = extractJsonObject(response.text);
+        if (!Array.isArray(parsed?.segments)) {
+          for (const item of batch) fallbackIds.add(item.id);
+          continue;
+        }
+        const expected = new Set(batch.map((item) => item.id));
+        if (parsed.segments.some((item) => !expected.has(String(item.id)))) {
+          for (const item of batch) fallbackIds.add(item.id);
+          continue;
+        }
+        for (const item of parsed.segments) aligned.set(String(item.id), cleanText(item.text));
+      } catch (error) {
+        if (signal?.aborted || error.code === 'AI_CANCELLED') throw error;
+        if ([401, 403].includes(error.httpStatus)) return fallback(error.message);
+        for (const item of batch) fallbackIds.add(item.id);
+      }
     }
-    if (!Array.isArray(parsed?.segments)) return fallback('校订结果不是有效句段。');
-    const aligned = new Map(parsed.segments.map((item) => [String(item.id), cleanText(item.text)]));
-    const expected = new Set(local.segments.map((item) => item.id));
-    if ([...aligned.keys()].some((id) => !expected.has(id))) return fallback('校订结果包含不存在的句段编号。');
-    let fallbacks = 0;
     const segments = local.segments.map((segment) => {
       const corrected = aligned.get(segment.id);
       const ratio = corrected ? corrected.length / Math.max(1, segment.text.length) : 0;
       if (!corrected || ratio < 0.35 || ratio > 3) {
-        fallbacks += 1;
+        fallbackIds.add(segment.id);
         return segment;
       }
       return { ...segment, text: corrected };
     });
     return normalizeTranscript({
       segments,
-      engine: 'deepseek+sensevoice-aligned',
+      engine: `deepseek+${config.provider === 'tinyasr-aligned' ? 'tinyasr' : 'sensevoice'}-aligned`,
       model: `${local.model}+${config.alignmentModel || 'deepseek-flash'}`,
       timePrecision: 'segment',
       complete: local.complete && cloud.complete,
-      reason: fallbacks ? `${fallbacks} 个句段校订不可靠，已保留本地原文。` : '',
+      reason: fallbackIds.size ? `${fallbackIds.size} 个句段校订不可靠，已保留本地原文。` : '',
     });
   }
 
@@ -437,7 +477,9 @@ class TranscriptionService {
     let result;
     if (normalized.provider === 'sensevoice') {
       result = await this._transcribeSenseVoice(inputPath, cacheDir, normalized, signal, onProgress);
-    } else if (normalized.provider === 'deepseek-aligned') {
+    } else if (normalized.provider === 'tinyasr') {
+      result = await this._transcribeTinyAsr(inputPath, cacheDir, normalized, signal, onProgress);
+    } else if (['deepseek-aligned', 'tinyasr-aligned'].includes(normalized.provider)) {
       if (!durationMs) throw providerError('无法确定音频时长，不能安全分块转写。', 'ASR_DURATION_UNKNOWN');
       result = await this._transcribeDeepSeekAligned(inputPath, cacheDir, normalized, durationMs, signal, onProgress, force);
     } else if (normalized.provider === 'whisper.cpp') {
@@ -448,7 +490,7 @@ class TranscriptionService {
     }
     if (result.complete && result.used) fs.writeFileSync(path.join(cacheDir, 'transcript.json'), JSON.stringify(result), 'utf8');
     if (result.complete) {
-      for (const name of ['audio', 'sensevoice-input.wav', 'whisper-input.wav']) {
+      for (const name of ['audio', 'sensevoice-input.wav', 'tinyasr-input.wav', 'whisper-input.wav']) {
         fs.rmSync(path.join(cacheDir, name), { recursive: true, force: true });
       }
     }

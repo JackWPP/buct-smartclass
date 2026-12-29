@@ -293,3 +293,22 @@ chunks / text / reason
 - <https://github.com/k2-fsa/sherpa-onnx/blob/master/nodejs-addon-examples/test_vad_with_non_streaming_asr_sense_voice.js>
 - <https://api-docs.deepseek.com/guides/asr>
 - <https://api-docs.deepseek.com/guides/vision>
+
+### 9.7 TinyASR 本地中文引擎
+
+调研并实测了 [Telegram Messenger 的 TinyASR 模型](https://huggingface.co/TelegramMessenger/TinyASR)与[官方 WebAssembly 实现](https://github.com/dkaraush/tinyasr)。运行时固定为 `c2e03f26442ab2e4b9e14c3919a85eede2f86d84`，代码和模型均为 Apache-2.0。它直接返回逐字时间戳，应用按中文句末标点、停顿和最大句长生成句段，保留真实的 `startMs/endMs`，不把整段音频伪造成一句。
+
+同一段 90 秒中文法律课程的实测：
+
+| 路径 | 线程 | 耗时 | 说明 |
+|---|---:|---:|---|
+| 官方 Electron/WASM 验证页 | 1 | 8.10 秒 | 约 11.1 倍实时速度 |
+| 官方 Electron/WASM 验证页 | 2 | 5.78 秒 | 约 15.6 倍实时速度 |
+| 应用 `TranscriptionService` | 2 | 6.36 秒 | 含进程/解码/分句，14 个可回跳句段 |
+| SenseVoice Small | 1 | 11.61 秒 | 26 个 VAD 句段 |
+| DeepSeek ASR | 云端 | 约 3.00 秒 | 2 个块级时间段 |
+
+- `desktop/src/tinyasr-worker.js` 将官方 worker 接入独立 Node 子进程；初始化、模型加载和识别分阶段等待，支持取消和异常传播。最多两个低优先级工作线程，不与其他 ASR 并行。
+- `tinyasr` 可直接本地初转；`tinyasr-aligned` 复用本地时间轴，由 DeepSeek 按原 ID 校订术语。实测本地初转可能把“成立要件”误识别为“存量要件”，术语校订仍有价值。
+- 模型发布文件实际为 `zh.tzf.gz`，配套 `silero_vad.onnx.gz` 与 SenseVoice 的 VAD 不同。下载器校验压缩包字节数及 SHA-256，限制解压后的文件大小，再校验模型本体；镜像使用同一组固定校验值。
+- `scripts/verify-tinyasr.mjs` 保存官方 WASM 对比数据，`verify-tinyasr-ui.mjs` 通过真实公开课程和实际控件点击验收模型设置。界面截图与测试输出仅保存在 Git 忽略的 `artifacts/`。

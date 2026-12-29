@@ -6,3 +6,5 @@
 *.jpg binary
 *.mp4 binary
 *.exe binary
+*.wasm binary
+*.tzf binary

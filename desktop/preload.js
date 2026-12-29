@@ -69,6 +69,9 @@ contextBridge.exposeInMainWorld('smartclass', {
   getSenseVoiceModelStatus: () => call('models:sensevoiceStatus'),
   downloadSenseVoiceModel: () => call('models:sensevoiceDownload'),
   cancelSenseVoiceModelDownload: () => call('models:sensevoiceCancel'),
+  getTinyAsrModelStatus: () => call('models:tinyasrStatus'),
+  downloadTinyAsrModel: () => call('models:tinyasrDownload'),
+  cancelTinyAsrModelDownload: () => call('models:tinyasrCancel'),
   getSummary: (newId) => call('summary:get', { newId }),
   readEvidenceImage: (newId, evidenceId) => call('summary:evidence', { newId, evidenceId }),
   getSummarySettings: () => call('summary:settings'),
@@ -109,6 +112,11 @@ contextBridge.exposeInMainWorld('smartclass', {
     const listener = (_event, payload) => callback(payload || {});
     ipcRenderer.on('models:sensevoiceUpdate', listener);
     return () => ipcRenderer.removeListener('models:sensevoiceUpdate', listener);
+  },
+  onTinyAsrModelUpdate: (callback) => {
+    const listener = (_event, payload) => callback(payload || {});
+    ipcRenderer.on('models:tinyasrUpdate', listener);
+    return () => ipcRenderer.removeListener('models:tinyasrUpdate', listener);
   },
   onSessionValidated: (callback) => {
     const listener = (_event, payload) => callback(payload || {});

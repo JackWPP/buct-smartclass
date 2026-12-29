@@ -41,6 +41,7 @@ const { UnifiedMediaCacheService } = require('./src/media-cache-service');
 const { ScreenshotService } = require('./src/screenshot-service');
 const { FORMATS, safeName, writeStudyExport } = require('./src/study-export');
 const { SenseVoiceModelManager } = require('./src/sensevoice-model-manager');
+const { TinyAsrModelManager } = require('./src/tinyasr-model-manager');
 const { TimelineFrameService, SerialQueue, resolveMediaTimestamp } = require('./src/timeline-frame-service');
 const { createOnlineStudyInput } = require('./src/online-study-input');
 const { version: APP_VERSION } = require('./package.json');
@@ -99,6 +100,7 @@ let frameQueue = null;
 let favoriteCourses = [];
 let summaryService = null;
 let senseVoiceModelManager = null;
+let tinyAsrModelManager = null;
 let loginState = null;
 let startupError = null;
 const summaryJobs = new Set();
@@ -329,6 +331,16 @@ function getSenseVoiceModelManager() {
     });
   }
   return senseVoiceModelManager;
+}
+
+function getTinyAsrModelManager() {
+  if (!tinyAsrModelManager) {
+    tinyAsrModelManager = new TinyAsrModelManager({
+      dataDir: path.join(app.getPath('userData'), 'data', 'models'),
+      onUpdate: (status) => send('models:tinyasrUpdate', status),
+    });
+  }
+  return tinyAsrModelManager;
 }
 
 async function ensureMediaInfrastructure() {
@@ -1353,15 +1365,17 @@ function registerIpc() {
     }
   });
 
-  handle('models:sensevoiceStatus', async () => getSenseVoiceModelManager().getStatus());
-  handle('models:sensevoiceDownload', async () => {
-    const manager = getSenseVoiceModelManager();
-    if (manager.controller) return { started: false, status: manager.getStatus() };
-    const job = manager.download();
-    job.catch((error) => send('models:sensevoiceUpdate', { ...manager.getStatus(), error: error.message }));
-    return { started: true, status: manager.getStatus() };
-  });
-  handle('models:sensevoiceCancel', async () => getSenseVoiceModelManager().cancel());
+  for (const [engine, getManager] of [['sensevoice', getSenseVoiceModelManager], ['tinyasr', getTinyAsrModelManager]]) {
+    handle(`models:${engine}Status`, async () => getManager().getStatus());
+    handle(`models:${engine}Download`, async () => {
+      const manager = getManager();
+      if (manager.controller) return { started: false, status: manager.getStatus() };
+      const job = manager.download();
+      job.catch((error) => send(`models:${engine}Update`, { ...manager.getStatus(), error: error.message }));
+      return { started: true, status: manager.getStatus() };
+    });
+    handle(`models:${engine}Cancel`, async () => getManager().cancel());
+  }
 
   handle('summary:get', async ({ newId } = {}) => getSummaryService().getCached(newId));
   handle('summary:evidence', async ({ newId, evidenceId } = {}) => {

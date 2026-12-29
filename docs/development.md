@@ -109,6 +109,19 @@ node scripts/verify-asr-alignment.mjs
 
 `verify-asr-real-course.mjs` 默认从公开双轨课程提取 90 秒真实音频，依次调用 DeepSeek 和单线程本地 SenseVoice，模型缺失时调用现有下载/校验管理器。`verify-asr-alignment.mjs` 使用同一段音频执行本地时间轴 + DeepSeek 校订，检查句段 ID、起止时间和术语修正。结果写入 `artifacts/asr-validation/`，不包含 API Key。可用 `BUCT_ASR_TEST_START`、`BUCT_ASR_TEST_SECONDS`、`BUCT_ASR_COURSE_ID` 和 `BUCT_CDP_PORT` 调整测试片段。
 
+长课与真实分块测速可分别运行：
+
+```bash
+node scripts/verify-deepseek-long-course.mjs
+node scripts/verify-tinyasr.mjs
+node scripts/verify-tinyasr-ui.mjs
+node scripts/verify-download-speed.mjs
+```
+
+长课脚本打开默认公开课程，执行转写与完整复习生成，复用已完成的音频分块、关键帧和画面笔记。`BUCT_ASR_PROVIDER` 支持 `deepseek`、`deepseek-aligned`、`tinyasr`、`tinyasr-aligned` 和 `sensevoice`，`BUCT_ASR_COURSE_ID` 可替换课程，`BUCT_ASR_OUTPUT_DIR` 可修改报告目录。`BUCT_READ_ONLY=1` 仅读取已有成果，`BUCT_STUDY_QUESTION` 可追加真实原文问答验收。测速脚本验证并行下载、暂停和缺失分块续传，结束时保持暂停，不删除已下载分块；`BUCT_SPEED_COURSE_ID` 可换成另一条未缓存公开课程。
+
+`verify-tinyasr.mjs` 在隔离 Electron 窗口中用官方 WASM 对比单/双线程速度，`verify-tinyasr-ui.mjs` 使用真实公开课程打开播放器设置，检查 TinyASR 模型状态和真实控件点击。模型发布文件为 `.tzf.gz` / `silero_vad.onnx.gz`：先校验压缩包，再限制解压大小并校验模型本体；配套 VAD 与 SenseVoice 的 VAD 分开存放。模型及运行时来源、固定版本与摘要见 `THIRD_PARTY_NOTICES.md`。
+
 ## 3. 运行 CLI 与测试
 
 ```bash

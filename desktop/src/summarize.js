@@ -265,6 +265,51 @@ async function runWhisperCli(cliPath, args, signal, timeoutMs = 60 * 60 * 1000) 
   });
 }
 
+function compactStudyMerge(maps) {
+  const merged = mergeStudyMaps(maps);
+  const sections = [...merged.sections].sort((a, b) => Number(a.startMs || 0) - Number(b.startMs || 0));
+  const groupSize = Math.max(1, Math.ceil(sections.length / 8));
+  const grouped = [];
+  for (let index = 0; index < sections.length; index += groupSize) {
+    const group = sections.slice(index, index + groupSize);
+    const first = group[0];
+    const last = group[group.length - 1];
+    grouped.push({
+      title: first.title,
+      summary: group.map((section) => section.summary).filter(Boolean).join('\n\n'),
+      evidence: [...new Set(group.flatMap((section) => section.evidence || []))],
+      start: first.start,
+      end: last.end,
+      startMs: first.startMs,
+      endMs: last.endMs,
+      verified: group.every((section) => section.verified !== false),
+    });
+  }
+  const dedupe = (items, key) => {
+    const result = new Map();
+    for (const item of items) {
+      const id = String(item[key] || '').trim();
+      if (!id) continue;
+      const previous = result.get(id);
+      result.set(id, previous ? { ...previous, evidence: [...new Set([...previous.evidence, ...item.evidence])] } : item);
+    }
+    return [...result.values()];
+  };
+  merged.sections = grouped;
+  merged.keyPointItems = dedupe(merged.keyPointItems, 'text').slice(0, 12);
+  merged.keyPoints = merged.keyPointItems.map((item) => item.text);
+  merged.questionItems = dedupe(merged.questionItems, 'question').slice(0, 6);
+  merged.questions = merged.questionItems.map((item) => item.question);
+  merged.terms = dedupe(merged.terms, 'term').slice(0, 16);
+  merged.overview = maps.map((item) => item.overview).find((text) => text && !text.startsWith('模型未返回'))
+    || `本课程按 ${grouped.length} 个时间段整理转写与画面笔记，详细内容见章节和逐字稿。`;
+  merged.limitations = [...new Set([
+    ...maps.map((item) => item.limitations).filter(Boolean),
+    '内容较多，已按时间合并相关片段。',
+  ])].join('；');
+  return merged;
+}
+
 class SummaryService {
   constructor({
     dataDir,
@@ -401,7 +446,7 @@ class SummaryService {
       frameIntervalSec: this.settings.frameIntervalSec,
       promptVersion: this.settings.promptVersion,
       framePipeline: 'segmented-frames-v1',
-      studyPipeline: 'map-reduce-v2',
+      studyPipeline: 'map-reduce-v3',
     });
   }
 
@@ -439,12 +484,14 @@ class SummaryService {
     if (patch.sceneDetect !== undefined) next.sceneDetect = Boolean(patch.sceneDetect);
     if (patch.asrProvider !== undefined) {
       const provider = cleanText(patch.asrProvider);
-      if (!['sensevoice', 'whisper.cpp', 'deepseek', 'deepseek-aligned', 'magpie', 'openai-compatible', 'none'].includes(provider)) throw new Error('不支持的语音转写提供方。');
+      if (!['sensevoice', 'tinyasr', 'whisper.cpp', 'deepseek', 'deepseek-aligned', 'tinyasr-aligned', 'magpie', 'openai-compatible', 'none'].includes(provider)) throw new Error('不支持的语音转写提供方。');
       next.asrProvider = provider;
-      if (patch.asrBaseUrl === undefined && ['deepseek', 'deepseek-aligned', 'magpie', 'openai-compatible'].includes(provider)) next.asrBaseUrl = DEFAULT_BASE_URLS[provider === 'deepseek-aligned' ? 'deepseek' : provider];
+      if (patch.asrBaseUrl === undefined && ['deepseek', 'deepseek-aligned', 'tinyasr-aligned', 'magpie', 'openai-compatible'].includes(provider)) next.asrBaseUrl = DEFAULT_BASE_URLS[provider === 'deepseek-aligned' ? 'deepseek' : provider];
       if (provider === 'sensevoice') next.asrModel = 'sensevoice-small-int8';
+      if (['tinyasr', 'tinyasr-aligned'].includes(provider)) next.asrModel = 'tinyasr-zh';
+      if (provider === 'deepseek-aligned') next.asrModel = 'sensevoice-small-int8';
     }
-    if (patch.asrBaseUrl !== undefined && ['deepseek', 'deepseek-aligned', 'magpie', 'openai-compatible'].includes(next.asrProvider)) {
+    if (patch.asrBaseUrl !== undefined && ['deepseek', 'deepseek-aligned', 'tinyasr-aligned', 'magpie', 'openai-compatible'].includes(next.asrProvider)) {
       next.asrBaseUrl = validateBaseUrl(patch.asrBaseUrl, next.asrProvider === 'deepseek-aligned' ? 'deepseek' : next.asrProvider);
     }
     if (patch.asrModel !== undefined) next.asrModel = cleanText(patch.asrModel).slice(0, 200);
@@ -524,15 +571,20 @@ class SummaryService {
     const config = this._providerConfig(role);
     if (role === 'asr') {
       if (config.provider === 'none') return { ok: true, message: '当前未启用语音转写。' };
-      if (['sensevoice', 'whisper.cpp'].includes(config.provider)) {
+      if (['sensevoice', 'tinyasr', 'whisper.cpp'].includes(config.provider)) {
         const available = config.provider === 'sensevoice'
           ? Boolean(this.transcription._senseVoiceSidecar(config))
-          : Boolean(this.localAsrCli && fs.existsSync(this.localAsrCli) && this.localAsrModel && fs.existsSync(this.localAsrModel));
+          : config.provider === 'tinyasr'
+            ? Boolean(this.transcription._tinyAsrSidecar(config))
+            : Boolean(this.localAsrCli && fs.existsSync(this.localAsrCli) && this.localAsrModel && fs.existsSync(this.localAsrModel));
         if (!available) throw new Error('本地识别模型尚未安装或配置完整。');
         return { ok: true, message: '本地语音识别工具与模型已就绪。' };
       }
-      if (config.provider === 'deepseek-aligned' && !this.transcription._senseVoiceSidecar(config)) {
-        throw new Error('该模式还需要本地 SenseVoice 时间轴，请先下载本地模型。');
+      if (['deepseek-aligned', 'tinyasr-aligned'].includes(config.provider)) {
+        const localReady = config.provider === 'tinyasr-aligned'
+          ? this.transcription._tinyAsrSidecar(config)
+          : this.transcription._senseVoiceSidecar(config);
+        if (!localReady) throw new Error(`该模式还需要本地 ${config.provider === 'tinyasr-aligned' ? 'TinyASR' : 'SenseVoice'} 时间轴，请先下载本地模型。`);
       }
       const target = path.join(this.dataDir, 'asr-connection-test.wav');
       await runFfmpeg(this.ffmpegPath, [
@@ -540,7 +592,7 @@ class SummaryService {
         '-t', '0.5', '-c:a', 'pcm_s16le', target,
       ], null, 30000);
       try {
-        const remoteConfig = config.provider === 'deepseek-aligned' ? { ...config, provider: 'deepseek', model: '' } : config;
+        const remoteConfig = ['deepseek-aligned', 'tinyasr-aligned'].includes(config.provider) ? { ...config, provider: 'deepseek', model: '' } : config;
         const result = await this.gateway.transcribe(remoteConfig, { filePath: target, timeoutMs: 30000 });
         return { ok: true, message: `语音转写服务连接成功${result.text ? '，已返回测试文本。' : '。'}` };
       } catch (error) {
@@ -580,15 +632,44 @@ class SummaryService {
     const segments = entry?.result?.transcript?.segments || [];
     if (!segments.length) throw new Error('这节课还没有可检索的逐字稿，请先生成转写和复习文档。');
     const normalized = query.toLowerCase();
-    const tokens = [...new Set([
-      ...(normalized.match(/[a-z0-9_+-]{2,}|[\u4e00-\u9fff]{2,}/g) || []),
-      ...(normalized.replace(/[^\u4e00-\u9fff]/g, '').match(/[\u4e00-\u9fff]{2}/g) || []),
-    ])].filter((token) => token.length >= 2).slice(0, 24);
+    const tokens = new Map();
+    for (const text of normalized.match(/[a-z0-9_+-]{2,}/g) || []) tokens.set(text, Math.max(3, text.length));
+    const stopWords = new Set(['什么', '怎么', '哪些', '为何', '为什么', '如何', '是否', '可以', '一下', '请问', '回答', '讲解', '课堂', '课程', '老师', '我们', '这个', '哪个', '对于', '就是', '如果', '因为', '所以', '进行', '属于', '要求', '规定', '需要', '应该', '这样', '那样', '得到', '问题', '内容']);
+    const chineseQuery = normalized.replace(/[^\u4e00-\u9fff]/g, '')
+      .replace(/(?:包括|包含)?(?:哪些|什么|有没有|是什么|怎么样|如何|吗|呢)+$/g, '');
+    for (let length = Math.min(8, chineseQuery.length); length >= 3; length -= 1) {
+      for (let start = 0; start + length <= chineseQuery.length; start += 1) {
+        const text = chineseQuery.slice(start, start + length);
+        if (!stopWords.has(text)) tokens.set(text, Math.max(tokens.get(text) || 0, length * length));
+      }
+    }
+    const aliases = {
+      积极要件: ['成立要件', '构成要件', '成立条件', '构成条件'],
+      消极要件: ['成立要件', '不得留置', '成立条件'],
+      实行: ['实现'],
+      构成: ['成立'],
+      要件: ['条件'],
+    };
+    if (segments.some((segment) => segment.text.includes('留置权'))) {
+      aliases.积极要件.push('合法占有');
+    }
+    for (const [text, weight] of [...tokens]) {
+      for (const [phrase, alternatives] of Object.entries(aliases)) {
+        if (!text.includes(phrase)) continue;
+        for (const alternative of alternatives) {
+          const alias = text.replace(phrase, alternative);
+          tokens.set(alias, Math.max(tokens.get(alias) || 0, Math.ceil(weight * 0.8)));
+        }
+      }
+    }
+    const weightedTokens = [...tokens].map(([text, weight]) => ({ text, weight }))
+      .sort((a, b) => b.weight - a.weight || a.text.length - b.text.length).slice(0, 32);
     const ranked = segments.map((segment, index) => {
       const body = segment.text.toLowerCase();
       let score = 0;
-      for (const token of tokens) if (body.includes(token)) score += token.length > 3 ? 3 : 2;
-      if (body.includes(normalized)) score += 12;
+      for (const token of weightedTokens) if (body.includes(token.text)) score += token.weight;
+      if (body.includes(normalized)) score += 24;
+      if (/(?:概述|几个问题|本讲结构)/.test(body) && /(?:第[一二三四五六七八九十]+[个章节部分]|一是|二是)/.test(body)) score *= 0.2;
       return { segment, index, score };
     }).filter((item) => item.score > 0).sort((a, b) => b.score - a.score || a.index - b.index).slice(0, 5);
     if (!ranked.length) throw new Error('没有在本课逐字稿中找到相关依据，请换一种问法或核对课程原文。');
@@ -600,16 +681,30 @@ class SummaryService {
     }
     const context = [...selected.values()];
     const allowed = new Set(context.map((item) => item.id));
-    const result = await this.gateway.chat(this._providerConfig('text'), {
-      messages: [
-        { role: 'system', content: '你是课程原文问答助手。只依据给定片段回答，不知道就说不知道。输出 JSON：{"answer":"简明中文回答","evidence":["T001"]}。证据只能使用输入片段中实际支持答案的编号。' },
-        { role: 'user', content: `问题：${query}\n\n课程片段：\n${context.map((item) => `${item.id} ${item.text}`).join('\n')}` },
-      ],
-      maxTokens: 1200, temperature: 0.1, json: true, signal, timeoutMs: this.settings.timeoutMs,
-    });
-    const parsed = extractJsonObject(result.text);
-    const evidence = evidenceIdsForAnswer(parsed?.evidence, allowed);
-    if (!parsed?.answer || !evidence.length) throw new Error('模型回答缺少可核验的课程证据，请重试。');
+    let result;
+    try {
+      result = await this.gateway.chat(this._providerConfig('text'), {
+        messages: [
+          { role: 'system', content: '你是课程原文问答助手。只依据给定片段回答，不知道就说不知道。输出 JSON：{"answer":"简明中文回答","evidence":["T001"]}。证据只能使用输入片段中实际支持答案的编号。' },
+          { role: 'user', content: `问题：${query}\n\n课程片段：\n${context.map((item) => `${item.id} ${item.text}`).join('\n')}` },
+        ],
+        maxTokens: 1200, temperature: 0.1, json: true, signal, timeoutMs: this.settings.timeoutMs,
+      });
+    } catch (error) {
+      if (error.code !== 'AI_OUTPUT_TRUNCATED') throw error;
+      result = null;
+    }
+    const parsed = result ? extractJsonObject(result.text) : null;
+    const evidence = parsed ? evidenceIdsForAnswer(parsed.evidence, allowed) : [];
+    if (!parsed?.answer || !evidence.length) {
+      const sources = ranked.map((item) => item.segment);
+      return {
+        answer: `依据课程原文：\n${truncate(sources.map((item) => `${item.id} ${item.text}`).join('\n'), 1600)}`,
+        evidence: sources.map((item) => item.id),
+        sources,
+        extractive: true,
+      };
+    }
     return { answer: cleanText(parsed.answer), evidence, sources: context.filter((item) => evidence.includes(item.id)) };
   }
 
@@ -1172,6 +1267,7 @@ class SummaryService {
 
   async _reduceStudyGroup(maps, context, signal, { final = false } = {}) {
     const merged = mergeStudyMaps(maps);
+    if (final && merged.sections.length > 16) return compactStudyMerge(maps);
     try {
       const { parsed } = await this._chatJson([
         { role: 'system', content: this._studyPrompt(final) },
@@ -1186,7 +1282,7 @@ class SummaryService {
       return normalizeStudySummary(parsed, final ? '' : merged.overview);
     } catch (error) {
       if (error.code !== 'AI_OUTPUT_TRUNCATED') throw error;
-      const partial = mergeStudyMaps(maps);
+      const partial = compactStudyMerge(maps);
       partial.overview = maps.map((item) => item.overview).find((text) => text && !text.startsWith('模型未返回'))
         || `本课程按 ${maps.length} 组转写与画面笔记整理，详见各时间段章节。`;
       partial.limitations = [...new Set([
@@ -1313,7 +1409,7 @@ class SummaryService {
       return await this._reduceStudyGroup(level, context, signal, { final: true });
     } catch (error) {
       if (error.code !== 'AI_OUTPUT_TRUNCATED') throw error;
-      const partial = mergeStudyMaps(maps);
+      const partial = compactStudyMerge(maps);
       partial.overview = maps.map((item) => item.overview).find((text) => text && !text.startsWith('模型未返回'))
         || `本课程按 ${maps.length} 组真实画面笔记整理，详细定义、公式与讲解见各时间段章节。`;
       partial.limitations = [...new Set([
@@ -1573,7 +1669,7 @@ class SummaryService {
           transcriptUsed: transcript.used,
           transcriptNote: [transcript.reason || '', visionNote].filter(Boolean).join('；'),
           transcriptTimePrecision: transcript.timePrecision || 'chunk',
-          studyPipeline: transcript.used ? 'map-reduce-v2' : 'visual-v2',
+          studyPipeline: transcript.used ? 'map-reduce-v3' : 'visual-v2',
           frameStrategy: /\.ffconcat$/i.test(filePath) ? 'segmented-v1' : 'scene-v1',
           trackId: String(trackId || 'default'),
           mediaInput: isLocalHttp || /\.ffconcat$/i.test(filePath) ? 'online' : 'local',

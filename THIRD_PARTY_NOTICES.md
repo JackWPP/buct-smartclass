@@ -11,6 +11,7 @@
 | `qrcode` (npm 1.5.4) | Electron 端二维码生成 | MIT | 许可证全文见 `third_party/licenses/qrcode-MIT.txt` |
 | `qrcode` (Python 8.3.1, vendored) | CLI 二维码生成 | BSD 3-Clause | 许可证全文见 `vendor/qrcode/LICENSE` |
 | `sherpa-onnx-node` 2.0.4 及平台运行时 | 本地 SenseVoice Small / Silero VAD 推理 | Apache-2.0 | 上游 <https://github.com/k2-fsa/sherpa-onnx>；原生二进制按平台解包，不随安装包内嵌模型权重 |
+| TinyASR WebAssembly（固定 `c2e03f26442ab2e4b9e14c3919a85eede2f86d84`） | 本地中文识别、逐字时间戳 | Apache-2.0 | 上游 <https://github.com/dkaraush/tinyasr>；模型发布方 Telegram Messenger；许可证全文见 `third_party/licenses/tinyasr-Apache-2.0.txt` |
 | SenseVoice Small int8 2025-09-09 / Silero VAD | 按需下载的本地语音识别模型与语音活动检测模型 | FunASR Model Open Source License Agreement v1.1 / 对应上游许可 | 模型协议全文见 `third_party/licenses/sensevoice-FunASR-Model-License-1.1.txt`；来源与校验值见下节 |
 | Markmap (`markmap-view` 0.18.13) | 本地思维导图渲染与导出 | MIT | 上游 <https://github.com/markmap/markmap>，浏览器资产完全本地加载；不引入 HTML 解析链 |
 | JSZip 3.10.2 | 完整学习包与图片归档 | MIT | 上游 <https://github.com/Stuk/jszip> |
@@ -25,9 +26,11 @@
 |---|---|---:|---|
 | SenseVoice Small int8 2025-09-09 | <https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09.tar.bz2> | 165,783,878 字节 | `7305f7905bfcf77fa0b39388a313f3da35c68d971661a65475b56fb2162c8e63` |
 | Silero VAD | <https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx> | 643,854 字节 | `9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6` |
+| TinyASR 中文模型 `zh.tzf.gz`（解压后为 `zh.tzf`） | <https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/zh.tzf.gz> | 37,248,428 字节；解压后 49,852,403 字节 | 压缩包 `533cd1ccf30fc6f4e0308dfa81f80f0323bacc51a927c1850a24e7a8e176bb59`；模型 `77e634e6b16298862169df056b9f279dc9d4fd13f982eccc4f690c86a35e1bdd` |
 
 - SenseVoiceSmall 名称和作者归属必须保留；模型许可以 FunASR Model Open Source License Agreement v1.1 为准，不能仅按 sherpa-onnx 代码的 Apache-2.0 推断模型权重许可。
 - 解压仅接受归档内的 `model.int8.onnx` 与 `tokens.txt`，不执行模型或归档中的代码。官方测试音频不属于运行时必需内容，不随应用安装。
+- TinyASR 中文模型来自 Telegram Messenger 的 Hugging Face 仓库，代码和模型均为 Apache-2.0。官方源不可用时允许使用 `hf-mirror.com` 镜像；两种来源使用完全相同的字节数与 SHA-256，校验失败不会加载。中文模型及配套 VAD 先校验 `.gz` 压缩包，再限制解压大小并校验原始文件。TinyASR VAD（`silero_vad.onnx.gz`）压缩包为 1,936,861 字节，SHA-256 `4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13`；解压后为 2,204,103 字节，SHA-256 `f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31`。WASM 单线程与双线程二进制的固定版本和摘要记录于 `desktop/vendor/tinyasr/source.json`。
 - DeepSeek、Magpie 或其他云端模型由用户自行配置，其服务条款、内容上传边界与费用不由本项目许可决定；本机 Magpie 网关也可能转发到云端上游。
 
 ## macOS arm64 FFmpeg / FFprobe 来源与合规
