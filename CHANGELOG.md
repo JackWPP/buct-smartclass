@@ -20,7 +20,7 @@
 
 ### Fixed
 
-- 修复 Windows 关闭 UAC（`EnableLUA=0`）/管理员令牌下 Electron 沙箱直接以 `0x80000003` 退出、写 `%APPDATA%` 被拒，以及单文件便携版 NSIS 解压到 `%TEMP%` 报 `Error writing temporary file` 的问题：`win.executableName` 改为 `BUCT-SmartClass`；绿色目录改为 `app\` + `Start-BUCT-SmartClass.cmd` 启动器，启动器设置 `ELECTRON_DISABLE_SANDBOX=1` 与 `BUCT_APP_DATA_DIR=%~dp0userdata`（仅关闭 Chromium 沙箱，保留 contextIsolation/no nodeIntegration/CSP），并生成绿色 ZIP 与 SHA-256；`sc-gui.cmd` 同样设置环境变量并优先启动绿色/解包版。ZIP 也随 Release 工作流上传。
+- 修复 Windows 关闭 UAC（`EnableLUA=0`）/管理员令牌下 Electron 沙箱直接以 `0x80000003` 退出、写 `%APPDATA%` 被拒，以及单文件便携版 NSIS 解压到 `%TEMP%` 报 `Error writing temporary file` 的问题：`win.executableName` 改为 `BUCT-SmartClass`；绿色目录改为 `app\` + 根目录原生 **`BUCT-SmartClass.exe` 启动器**（由 `scripts/windows-launcher/Launcher.cs` 编译，双击直接运行；`Start-BUCT-SmartClass.cmd` 作为备用）。启动器仅在 `EnableLUA=0` 时追加 `--no-sandbox` / `ELECTRON_DISABLE_SANDBOX=1`（普通机器保持默认沙箱），并以 `--data-dir` 与 `BUCT_APP_DATA_DIR` 将数据写到同目录 `userdata\`；保留 contextIsolation/no nodeIntegration/CSP。生成绿色 ZIP 与 SHA-256，ZIP 随 Release 工作流上传。
 
 ## [0.4.1] - 2026-12-29
 

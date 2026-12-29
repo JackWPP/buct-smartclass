@@ -160,7 +160,7 @@ npm run dist:mac   # -> ../release/BUCT-SmartClass-0.4.1-macOS-arm64.dmg + .zip
 npm run release:win   # -> ..\release\BUCT-SmartClass-0.4.1-portable.exe、BUCT-SmartClass-0.4.1-win-x64.zip 及校验文件
 ```
 
-> 若单文件便携版提示 `Error writing temporary file. Make sure your temp folder is valid.`，或关闭 UAC 后双击无窗口，请使用绿色版：解压 `release\BUCT-SmartClass-0.4.1-win-x64.zip`，双击其中的 **`Start-BUCT-SmartClass.cmd`**；仓库内可直接双击根目录的 `sc-gui.cmd`。启动器会关闭 Chromium 沙箱（适配 `EnableLUA=0` / 管理员令牌）并把数据放到旁边的 `userdata\`，不写 `%TEMP%` 与 `%APPDATA%`；不要直接双击 `app\BUCT-SmartClass.exe`。
+> 若单文件便携版提示 `Error writing temporary file. Make sure your temp folder is valid.`，或关闭 UAC 后双击无窗口，请使用绿色版：解压 `release\BUCT-SmartClass-0.4.1-win-x64.zip`，直接双击根目录的 **`BUCT-SmartClass.exe`**（这是原生启动器，真实 Electron 程序位于 `app\` 子目录）。启动器会在 `EnableLUA=0` / 管理员令牌环境自动追加 `--no-sandbox`，并把数据放到同目录 `userdata\`，不写 `%TEMP%` 与 `%APPDATA%`；`Start-BUCT-SmartClass.cmd` 保留为备用，不要直接双击 `app\BUCT-SmartClass.exe`。仓库内也可双击 `sc-gui.cmd`。
 
 Windows 一键构建需要 Node.js 24+ 与 PowerShell 7+（`pwsh`）。某些 npm 配置会禁止安装脚本，导致 Electron 二进制缺失；此时执行 `node node_modules\electron\install.js`，并从 IDE/终端启动时先清除继承的 `ELECTRON_RUN_AS_NODE`。推送 `v*` 标签或手动运行 GitHub Actions 的 `Windows Release` 工作流可自动构建与发布 Windows 便携版与绿色 ZIP；环境、CI/CD 与打包细节见 **[开发与发布指南](docs/development.md)**。
 

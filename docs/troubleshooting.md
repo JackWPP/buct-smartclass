@@ -6,16 +6,16 @@
 
 ## 0. 启动时报 `Error writing temporary file. Make sure your temp folder is valid.`
 
-这是 Windows 单文件便携版的 NSIS 解压壳在启动前把运行时解压到 `%TEMP%` 失败时的提示，不一定是系统 TEMP 权限损坏。桌面版在 `EnableLUA=0`（关闭 UAC）或管理员高完整性令牌下还可能出现第二个问题：Electron/Chromium 默认沙箱直接以 `0x80000003` 退场，双击绿色版 `app\BUCT-SmartClass.exe` 也无窗口；部分安全软件还会阻止未签名 Electron 写入 `%APPDATA%` 的缓存/锁文件。
+这是 Windows 单文件便携版的 NSIS 解压壳在启动前把运行时解压到 `%TEMP%` 失败时的提示，不一定是系统 TEMP 权限损坏。桌面版在 `EnableLUA=0`（关闭 UAC）或管理员高完整性令牌下还可能出现第二个问题：Electron/Chromium 默认沙箱直接以 `0x80000003` 退场，直接运行 `app\BUCT-SmartClass.exe` 无窗口；部分安全软件还会阻止未签名 Electron 写入 `%APPDATA%` 的缓存/锁文件。
 
 **推荐启动方式（绕过以上全部问题）**：
 
-1. 使用绿色 ZIP：解压 `release\BUCT-SmartClass-0.4.1-win-x64.zip`，双击根目录的 **`Start-BUCT-SmartClass.cmd`**。文件布局为 `app\`（真实 Electron 程序）+ `Start-BUCT-SmartClass.cmd`；启动器脚本会：
+1. 使用绿色 ZIP：解压 `release\BUCT-SmartClass-0.4.1-win-x64.zip`，**直接双击根目录的 `BUCT-SmartClass.exe`**。根目录 exe 是原生启动器（`scripts/windows-launcher/Launcher.cs` 编译），不是 Electron 本体；真实程序位于 `app\BUCT-SmartClass.exe`。启动器会：
    - 清除 `ELECTRON_RUN_AS_NODE`；
-   - 设置 `ELECTRON_DISABLE_SANDBOX=1`，适配关闭 UAC / 管理员令牌环境（渲染层仍启用 `contextIsolation`、禁用 `nodeIntegration`、严格 CSP，仅关闭 Chromium 沙箱）；
-   - 设置 `BUCT_APP_DATA_DIR=%~dp0userdata`，把应用数据写到同目录的 `userdata\`，不依赖 `%TEMP%` 或 `%APPDATA%` 的写入。
-2. 仓库内直接双击根目录的 **`sc-gui.cmd`**，它同样设置上述环境变量并优先启动解包版。
-3. **不要直接双击** `app\BUCT-SmartClass.exe` 或单文件 `BUCT-SmartClass-0.4.1-portable.exe`；直接运行会绕过启动器设置，在关闭 UAC/受限环境下仍会失败。
+   - 检测 `EnableLUA=0` 时自动追加 `--no-sandbox` 并设置 `ELECTRON_DISABLE_SANDBOX=1`（普通 UAC 开启的机器保持默认沙箱；渲染层始终启用 `contextIsolation`、禁用 `nodeIntegration`、严格 CSP）；
+   - 传入 `--data-dir <根目录>\userdata` 并设置 `BUCT_APP_DATA_DIR`，把数据写到同目录 `userdata\`，不依赖 `%TEMP%` 或 `%APPDATA%`。
+2. `Start-BUCT-SmartClass.cmd` 仍保留为备用启动器；仓库内也可双击根目录 **`sc-gui.cmd`**。
+3. **不要直接双击** `app\BUCT-SmartClass.exe`（内部程序）或单文件 `BUCT-SmartClass-0.4.1-portable.exe`；它们绕过启动器设置，在关闭 UAC/受限环境下会失败。
 4. 用 ZIP 升级版本时，请先保留并迁移旧绿色目录中的 `userdata\`（首次登录态、收藏、媒体库、设置都在这里）。
 
 如果仍无法启动，请检查 `%TEMP%` / `%TMP%` 是否指向真实、当前用户可写的目录，并检查安全软件拦截日志；不要在未确认来源时关闭系统安全防护。

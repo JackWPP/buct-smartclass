@@ -23,6 +23,8 @@ $unpackedExePath = Join-Path $unpackedDir 'BUCT-SmartClass.exe'
 $greenDir = Join-Path $releaseDir "BUCT-SmartClass-$version-win-x64"
 $greenAppDir = Join-Path $greenDir 'app'
 $greenExePath = Join-Path $greenAppDir 'BUCT-SmartClass.exe'
+$greenLauncherPath = Join-Path $greenDir 'BUCT-SmartClass.exe'
+$launcherSource = Join-Path $PSScriptRoot 'windows-launcher\Launcher.cs'
 $launcherCmdPath = Join-Path $greenDir 'Start-BUCT-SmartClass.cmd'
 $zipPath = Join-Path $releaseDir "BUCT-SmartClass-$version-win-x64.zip"
 $zipChecksumPath = "$zipPath.sha256"
@@ -113,6 +115,20 @@ if (-not (Test-Path -LiteralPath $greenExePath -PathType Leaf)) {
   throw "绿色版主程序生成失败：$greenExePath"
 }
 
+# 根目录的 BUCT-SmartClass.exe 是原生启动器：双击即可打开 app\ 下的真实 Electron 程序。
+# 它只在关闭 UAC 时追加 --no-sandbox，并把数据写到同目录 userdata\，避免 %APPDATA% 被拦截。
+$cscPath = @(
+  (Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'),
+  (Join-Path $env:SystemRoot 'Microsoft.NET\Framework\v4.0.30319\csc.exe')
+) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+if (-not $cscPath) {
+  throw '找不到 .NET Framework C# 编译器（csc.exe），无法生成绿色版 exe 启动器。'
+}
+& $cscPath /nologo /target:winexe /platform:x64 /optimize+ "/win32icon:$(Join-Path $desktopDir 'assets\icon.ico')" "/out:$greenLauncherPath" $launcherSource | Out-Host
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $greenLauncherPath -PathType Leaf)) {
+  throw "绿色版 exe 启动器生成失败：$greenLauncherPath"
+}
+
 # 关闭 UAC（EnableLUA=0）或管理员令牌下，Chromium 默认沙箱会以 0x80000003 直接退出。
 # 渲染层仍启用 contextIsolation / 禁用 nodeIntegration / 严格 CSP，入口仅关闭 Chromium 沙箱。
 $launcherCmd = @"
@@ -158,7 +174,8 @@ Write-Host "大小: $([Math]::Round($artifact.Length / 1MB, 2)) MB"
 Write-Host "SHA256: $hash"
 Write-Host "校验文件: $checksumPath"
 Write-Host "绿色版目录: $greenDir"
-Write-Host "绿色版启动器: $launcherCmdPath（推荐，双击运行）"
+Write-Host "绿色版启动器: $greenLauncherPath（推荐，双击 exe 直接运行）"
+Write-Host "备用 CMD 启动器: $launcherCmdPath"
 Write-Host "绿色版主程序: $greenExePath（无需 TEMP 解压）"
 Write-Host "绿色版 ZIP: $zipPath（$([Math]::Round($zip.Length / 1MB, 2)) MB）"
 Write-Host "ZIP SHA256: $zipHash"

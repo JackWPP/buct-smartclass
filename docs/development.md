@@ -161,7 +161,7 @@ npm run dist    # 单文件便携版：release\BUCT-SmartClass-0.4.1-portable.ex
 ```
 
 - 一键脚本会先清理旧的 `release\win-unpacked\` 与同版本产物，再执行 `npm ci`、`npm test`、`npm run dist`，验证随包 `ffmpeg.exe`/`ffprobe.exe` 可运行，并生成 `release\BUCT-SmartClass-<version>-portable.exe.sha256`。
-- 一键脚本还会把解包版复制到绿色目录 `release\BUCT-SmartClass-<version>-win-x64\app\`，在根目录生成 `Start-BUCT-SmartClass.cmd` 并压缩为 `BUCT-SmartClass-<version>-win-x64.zip`（附 `.sha256`）。启动器设置 `ELECTRON_DISABLE_SANDBOX=1`（适配关闭 UAC / 管理员令牌环境）与 `BUCT_APP_DATA_DIR=%~dp0userdata`（数据写本地 `userdata\`，不写 `%TEMP%`/`%APPDATA%`）；不要直接双击 `app\BUCT-SmartClass.exe`。
+- 一键脚本还会把解包版复制到绿色目录 `release\BUCT-SmartClass-<version>-win-x64\app\`，在根目录用 .NET `csc.exe` 编译 `scripts/windows-launcher/Launcher.cs` 生成原生 **`BUCT-SmartClass.exe` 启动器**（同时保留 `Start-BUCT-SmartClass.cmd` 备用），并压缩为 `BUCT-SmartClass-<version>-win-x64.zip`（附 `.sha256`）。根目录 exe 可直接双击；它只在 `EnableLUA=0` 时追加 `--no-sandbox`（普通机器保持默认沙箱），传入 `--data-dir userdata` 并通过 `BUCT_APP_DATA_DIR` 把数据写到本地 `userdata\`，不写 `%TEMP%`/`%APPDATA%`。不要直接双击 `app\BUCT-SmartClass.exe`。
 - `build.win.files` 会排除 `ffprobe-static` 随 npm 包携带的 macOS、Linux 与 Windows ia32 二进制，Windows x64 包内只保留 `win32\x64\ffprobe.exe`，避免无效体积。
 - 仍使用 `ffmpeg-static@5.3.0` / `ffprobe-static@3.1.0`；便携壳首次启动会把运行文件解压到系统临时目录，因此需要可写的 `%TEMP%`。
 - `win.executableName` 固定为 `BUCT-SmartClass`；`sc-gui.cmd` 同样设置 `ELECTRON_DISABLE_SANDBOX=1`、`BUCT_APP_DATA_DIR=%~dp0userdata`，优先启动 `release\win-unpacked\BUCT-SmartClass.exe` 或版本化绿色目录的 `app\BUCT-SmartClass.exe`，找不到时才回退到单文件便携版。

@@ -41,7 +41,7 @@
 3. 双击运行。程序为未签名构建，Windows 可能提示“未知发布者”，选择“更多信息 → 仍要运行”即可。
 4. 首次启动需要解压内置运行时，通常等待 10–20 秒；之后会看到扫码登录页。
 
-> 如果单文件便携版提示 `Error writing temporary file. Make sure your temp folder is valid.`，或双击后没有窗口，请改用同版本的绿色 ZIP（`BUCT-SmartClass-<version>-win-x64.zip`）：解压后双击其中的 **`Start-BUCT-SmartClass.cmd`**。启动器会适配关闭 UAC（`EnableLUA=0`）/管理员令牌环境下的 Chromium 沙箱问题，并把应用数据保存在同目录 `userdata\`，不依赖 `%TEMP%` 或 `%APPDATA%` 写入；仓库内可直接双击根目录的 `sc-gui.cmd`。不要直接双击 `app\BUCT-SmartClass.exe`。
+> 如果单文件便携版提示 `Error writing temporary file. Make sure your temp folder is valid.`，或双击后没有窗口，请改用同版本的绿色 ZIP（`BUCT-SmartClass-<version>-win-x64.zip`）：解压后直接双击根目录的 **`BUCT-SmartClass.exe`**。它是原生 exe 启动器，会适配关闭 UAC（`EnableLUA=0`）/管理员令牌环境下的 Chromium 沙箱问题，并把应用数据保存在同目录 `userdata\`，不依赖 `%TEMP%` 或 `%APPDATA%` 写入；`Start-BUCT-SmartClass.cmd` 保留为备用。不要直接双击 `app\BUCT-SmartClass.exe`；仓库内也可双击根目录的 `sc-gui.cmd`。
 
 > 本次 0.4.1 只发布 macOS arm64 与 Python 包，不提供 Windows 0.4.1 在线下载；Windows 用户继续使用 v0.4.0。macOS 版仅支持 Apple Silicon，不提供 Intel/Universal 构建。
 
