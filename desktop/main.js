@@ -27,6 +27,11 @@ const {
 const { JsonStore, SecureJsonStore, CredentialStore } = require('./src/store');
 const { DownloadManager, resolveBinary } = require('./src/download-manager');
 const { WebVpnManager } = require('./src/webvpn');
+const { MediaLibrary, sanitizeCourseSnapshot } = require('./src/media-library');
+const { groupCourses } = require('./src/aggregation');
+const { LocalMediaServer } = require('./src/media-server');
+const { ProgressivePlaybackService } = require('./src/progressive-stream');
+const { SummaryService } = require('./src/summarize');
 const { version: APP_VERSION } = require('./package.json');
 
 const APP_NAME = 'BUCT 智慧课堂录播下载器';
@@ -46,11 +51,52 @@ let favoritesStore = null;
 let settingsStore = null;
 let webvpn = null;
 let manager = null;
+let cacheManager = null;
+let mediaLibrary = null;
+let mediaServer = null;
+let progressive = null;
+let summaryService = null;
 let loginState = null;
 let startupError = null;
+const summaryJobs = new Set();
+let mediaUpdateTimer = null;
 
 function send(channel, payload) {
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, payload);
+}
+
+function scheduleMediaUpdate() {
+  if (mediaUpdateTimer) return;
+  mediaUpdateTimer = setTimeout(() => {
+    mediaUpdateTimer = null;
+    send('media:updated');
+  }, 250);
+}
+
+function readEncryptedSetting(filePath) {
+  try {
+    if (!fs.existsSync(filePath) || !safeStorage.isEncryptionAvailable()) return '';
+    const raw = fs.readFileSync(filePath, 'utf8');
+    if (!raw.startsWith('enc:')) return '';
+    return safeStorage.decryptString(Buffer.from(raw.slice(4), 'base64'));
+  } catch {
+    return '';
+  }
+}
+
+function writeEncryptedSetting(filePath, value) {
+  const key = String(value || '').trim();
+  if (!key) {
+    fs.rmSync(filePath, { force: true });
+    return;
+  }
+  if (!safeStorage.isEncryptionAvailable()) {
+    throw new Error('系统安全存储不可用，无法安全保存 LLM API Key。');
+  }
+  const encrypted = safeStorage.encryptString(key).toString('base64');
+  const tmp = `${filePath}.tmp`;
+  fs.writeFileSync(tmp, `enc:${encrypted}`, { encoding: 'utf8', mode: 0o600 });
+  fs.renameSync(tmp, filePath);
 }
 
 function serializeError(error) {
@@ -177,6 +223,71 @@ function createWindow() {
   });
 }
 
+function mediaListPayload() {
+  const tasks = manager.list();
+  const cacheTasks = cacheManager.list();
+  return {
+    items: mediaLibrary.listMedia(tasks, cacheTasks),
+    cacheTasks,
+    tags: mediaLibrary.getTagsMap(),
+    allTags: mediaLibrary.getAllTags(),
+    cache: {
+      dir: mediaLibrary.cacheDir,
+      ...mediaLibrary.cacheStats(cacheTasks),
+    },
+    settings: {
+      progressivePlayback: Boolean(settingsStore.get().progressivePlayback),
+      autoplayNext: settingsStore.get().autoplayNext !== false,
+    },
+  };
+}
+
+function localPlaybackPayload(newId) {
+  if (!mediaServer) return null;
+  const source = mediaLibrary.getPlayableSource(String(newId), manager.list(), cacheManager.list());
+  if (!source) return null;
+  const local = mediaServer.registerLocal(source.newId);
+  const duration = Number(source.duration) || Number(local.duration) || 0;
+  return {
+    mode: 'local',
+    newId: source.newId,
+    title: source.title,
+    duration,
+    media: source,
+    parts: [{
+      index: 0,
+      url: local.url,
+      duration,
+      trackName: source.mode || 'auto',
+      size: local.size,
+    }],
+  };
+}
+
+function ensureCacheTask(course, mode) {
+  const newId = String(course.NewID);
+  const tasks = cacheManager.list().filter((task) => String(task.newId) === newId && task.mode === mode);
+  const completed = tasks.find((task) => task.state === 'completed' && task.primary && fs.existsSync(task.primary));
+  if (completed) return { task: completed, completed: true, created: false };
+  let task = tasks.find((item) => ['queued', 'downloading', 'merging'].includes(item.state))
+    || tasks.find((item) => ['paused', 'failed'].includes(item.state));
+  if (task) {
+    if (['paused', 'failed'].includes(task.state)) cacheManager.resume(task.id);
+    return { task, completed: false, created: false };
+  }
+  const snapshot = mediaLibrary.recordCourse(course);
+  const id = cacheManager.enqueue({
+    newId,
+    title: String(course.Title || '录播'),
+    teacher: String(course.Teachers || ''),
+    mode,
+    outDir: mediaLibrary.cacheDir,
+    course: snapshot,
+  });
+  task = cacheManager.list().find((item) => item.id === id) || null;
+  return { task, completed: false, created: true };
+}
+
 function registerIpc() {
   handle('app:bootstrap', async () => {
     let user = null;
@@ -203,7 +314,13 @@ function registerIpc() {
       user,
       favorites: favoritesStore.get(),
       downloads: manager.list(),
-      settings: { downloadDir: settingsStore.get().downloadDir, webvpnEnabled: webVpnEnabled() },
+      settings: {
+        downloadDir: settingsStore.get().downloadDir,
+        webvpnEnabled: webVpnEnabled(),
+        progressivePlayback: Boolean(settingsStore.get().progressivePlayback),
+        autoplayNext: settingsStore.get().autoplayNext !== false,
+        mediaCacheDir: mediaLibrary ? mediaLibrary.cacheDir : '',
+      },
       webvpn: webVpnInfo(),
       ffmpegAvailable,
       secureStorageAvailable: safeStorage.isEncryptionAvailable(),
@@ -339,6 +456,7 @@ function registerIpc() {
     try {
       const items = await client.getMyVideos({ sort, order: 1 });
       credentials.save(client.getCookieHeader(), credentials.load()?.user || null);
+      mediaLibrary.setCatalog(items);
       return items;
     } catch (error) {
       if (error instanceof SessionExpired) credentials.clear();
@@ -393,7 +511,25 @@ function registerIpc() {
     return { favorites: list, added };
   });
 
-  handle('settings:get', async () => ({ downloadDir: settingsStore.get().downloadDir }));
+  handle('settings:get', async () => ({
+    downloadDir: settingsStore.get().downloadDir,
+    progressivePlayback: Boolean(settingsStore.get().progressivePlayback),
+    autoplayNext: settingsStore.get().autoplayNext !== false,
+    mediaCacheDir: mediaLibrary ? mediaLibrary.cacheDir : '',
+  }));
+
+  handle('settings:update', async (patch = {}) => {
+    const next = { ...settingsStore.get() };
+    if (patch.progressivePlayback !== undefined) next.progressivePlayback = Boolean(patch.progressivePlayback);
+    if (patch.autoplayNext !== undefined) next.autoplayNext = Boolean(patch.autoplayNext);
+    settingsStore.set(next);
+    return {
+      downloadDir: next.downloadDir,
+      progressivePlayback: Boolean(next.progressivePlayback),
+      autoplayNext: next.autoplayNext !== false,
+      mediaCacheDir: mediaLibrary ? mediaLibrary.cacheDir : '',
+    };
+  });
 
   handle('settings:chooseDownloadDir', async () => {
     const picked = await dialog.showOpenDialog(mainWindow, {
@@ -415,12 +551,14 @@ function registerIpc() {
     if (!credentials.load()) throw new SessionExpired();
     if (!course || !course.NewID) throw new Error('缺少课程信息。');
     if (!['auto', 'VGA', 'all'].includes(mode)) throw new Error('无效的下载模式。');
+    const snapshot = mediaLibrary.recordCourse(course);
     const id = manager.enqueue({
       newId: String(course.NewID),
       title: String(course.Title || '录播'),
       teacher: String(course.Teachers || ''),
       mode,
       outDir: ensureDownloadDir(),
+      course: snapshot,
     });
     return { id };
   });
@@ -430,7 +568,7 @@ function registerIpc() {
   handle('downloads:remove', async (id) => manager.remove(id));
 
   handle('downloads:openFile', async (id) => {
-    const task = manager.list().find((item) => item.id === id);
+    const task = [...manager.list(), ...cacheManager.list()].find((item) => item.id === id);
     if (!task) throw new Error('找不到下载任务。');
     const target = task.primary || (task.files && task.files[0]);
     if (!target || !fs.existsSync(target)) throw new Error('文件尚未生成或已被移动。');
@@ -440,7 +578,7 @@ function registerIpc() {
   });
 
   handle('downloads:showInFolder', async (id) => {
-    const task = manager.list().find((item) => item.id === id);
+    const task = [...manager.list(), ...cacheManager.list()].find((item) => item.id === id);
     if (!task) throw new Error('找不到下载任务。');
     const target = task.primary || (task.files && task.files[0]);
     if (target && fs.existsSync(target)) {
@@ -463,6 +601,147 @@ function registerIpc() {
     return true;
   });
 
+  handle('media:list', async () => mediaListPayload());
+
+  handle('media:playbackSource', async ({ newId } = {}) => {
+    const playback = localPlaybackPayload(newId);
+    if (!playback) throw new Error('还没有可播放的本地文件，请先下载或缓存这条录播。');
+    return playback;
+  });
+
+  handle('media:playbackUpdate', async (patch = {}) => mediaLibrary.updatePlayback(patch));
+
+  handle('media:tagAdd', async ({ newId, tag } = {}) => {
+    const tags = mediaLibrary.addTag(newId, tag);
+    scheduleMediaUpdate();
+    return { newId: String(newId), tags, allTags: mediaLibrary.getAllTags() };
+  });
+
+  handle('media:tagRemove', async ({ newId, tag } = {}) => {
+    const tags = mediaLibrary.removeTag(newId, tag);
+    scheduleMediaUpdate();
+    return { newId: String(newId), tags, allTags: mediaLibrary.getAllTags() };
+  });
+
+  handle('courses:grouped', async () => {
+    const tasks = manager.list();
+    const cacheTasks = cacheManager.list();
+    const media = mediaLibrary.listMedia(tasks, cacheTasks);
+    const groups = groupCourses(mediaLibrary.getCatalog(), {
+      media,
+      favorites: favoritesStore.get(),
+      tags: mediaLibrary.getTagsMap(),
+    });
+    return {
+      groups,
+      catalogCount: mediaLibrary.getCatalog().length,
+      mediaCount: media.length,
+      cache: { dir: mediaLibrary.cacheDir, ...mediaLibrary.cacheStats(cacheTasks) },
+    };
+  });
+
+  handle('media:cacheEnqueue', async ({ course, mode = 'auto' } = {}) => {
+    if (!credentials.load()) throw new SessionExpired();
+    if (!course || !course.NewID) throw new Error('缺少课程信息。');
+    if (!['auto', 'VGA', 'all'].includes(mode)) throw new Error('无效的缓存轨道。');
+    const ensured = ensureCacheTask(course, mode);
+    scheduleMediaUpdate();
+    return { id: ensured.task ? ensured.task.id : null, completed: ensured.completed };
+  });
+
+  handle('media:cachePause', async (id) => cacheManager.pause(id));
+  handle('media:cacheResume', async (id) => cacheManager.resume(id));
+
+  handle('media:cacheRemove', async (id) => {
+    const task = cacheManager.list().find((item) => item.id === id);
+    if (!task) return false;
+    if (['downloading', 'merging'].includes(task.state)) throw new Error('缓存任务仍在进行，请先暂停后再移除。');
+    if (task.state === 'queued') cacheManager.pause(id);
+    mediaLibrary.removeCacheTask(task);
+    const removed = cacheManager.remove(id);
+    scheduleMediaUpdate();
+    return removed;
+  });
+
+  handle('media:progressiveStart', async ({ course, mode = 'auto' } = {}) => {
+    if (!progressive) throw new Error('本地流媒体服务尚未就绪，请重启应用后再试。');
+    if (!credentials.load()) throw new SessionExpired();
+    if (!course || !course.NewID) throw new Error('缺少课程信息。');
+    const normalizedMode = ['auto', 'VGA', 'all'].includes(mode) ? mode : 'auto';
+    const shouldCache = Boolean(settingsStore.get().progressivePlayback);
+    mediaLibrary.recordCourse(course);
+    const local = localPlaybackPayload(course.NewID);
+    if (local) return { local: true, playback: local };
+    let ensured = null;
+    if (shouldCache) {
+      ensured = ensureCacheTask(course, normalizedMode);
+      if (ensured.completed) {
+        const cachedLocal = localPlaybackPayload(course.NewID);
+        if (cachedLocal) return { local: true, playback: cachedLocal };
+      }
+    }
+    try {
+      const stream = await progressive.start({ newId: String(course.NewID), mode: normalizedMode });
+      scheduleMediaUpdate();
+      return {
+        local: false,
+        stream,
+        cacheTaskId: ensured && ensured.task ? ensured.task.id : null,
+        caching: shouldCache,
+        course: mediaLibrary.getCourse(course.NewID),
+      };
+    } catch (error) {
+      if (error instanceof SessionExpired) credentials.clear();
+      throw error;
+    }
+  });
+
+  handle('media:progressiveRefresh', async ({ streamId } = {}) => progressive.refresh(streamId));
+
+  handle('summary:get', async ({ newId } = {}) => summaryService.getCached(newId));
+  handle('summary:settings', async () => summaryService.getSettings());
+  handle('summary:saveSettings', async (patch = {}) => summaryService.saveSettings(patch));
+  handle('summary:models', async () => summaryService.listModels());
+  handle('summary:clear', async ({ newId } = {}) => summaryService.clearCache(newId || null));
+
+  handle('summary:generate', async ({ newId, force = false } = {}) => {
+    const id = String(newId || '');
+    if (!id) throw new Error('缺少录播 NewID。');
+    if (summaryJobs.has(id)) throw new Error('这条录播正在生成摘要，请稍候。');
+    const source = mediaLibrary.getPlayableSource(id, manager.list(), cacheManager.list());
+    if (!source) throw new Error('请先下载或缓存这条录播，再生成 AI 摘要。');
+    if (summaryJobs.size >= 2) throw new Error('同时最多生成两条摘要，请等待当前任务完成。');
+    summaryJobs.add(id);
+    const job = summaryService.generate({
+      newId: id,
+      filePath: source.filePath,
+      title: source.title,
+      courseName: source.courseName,
+      teacher: source.teacher,
+      duration: source.duration,
+      force: Boolean(force),
+      onProgress: (event) => send('summary:update', event),
+    });
+    Promise.resolve(job)
+      .then((result) => {
+        send('summary:update', { newId: id, status: 'done', phase: 'complete', progress: 1, message: '摘要生成完成。', result });
+      })
+      .catch((error) => {
+        const cancelled = /取消/.test(String(error.message || ''));
+        send('summary:update', {
+          newId: id,
+          status: cancelled ? 'cancelled' : 'error',
+          phase: 'error',
+          error: error.message || String(error),
+          message: error.message || String(error),
+        });
+      })
+      .finally(() => summaryJobs.delete(id));
+    return { started: true };
+  });
+
+  handle('summary:cancel', async ({ newId } = {}) => summaryService.cancel(newId));
+
   handle('app:openExternal', async (url) => {
     if (!/^https?:\/\//i.test(String(url || ''))) throw new Error('不支持的链接。');
     await shell.openExternal(url);
@@ -478,28 +757,82 @@ async function setup() {
   settingsStore = new JsonStore(path.join(dataPath, 'settings.json'), () => ({
     downloadDir: path.join(app.getPath('downloads'), 'BUCT智慧课堂录播'),
     webvpnEnabled: false,
+    progressivePlayback: false,
+    autoplayNext: true,
   }));
-  if (!settingsStore.get().downloadDir) {
-    settingsStore.set({
-      ...settingsStore.get(),
-      downloadDir: path.join(app.getPath('downloads'), 'BUCT智慧课堂录播'),
-      webvpnEnabled: Boolean(settingsStore.get().webvpnEnabled),
-    });
-  } else if (typeof settingsStore.get().webvpnEnabled !== 'boolean') {
-    settingsStore.set({ ...settingsStore.get(), webvpnEnabled: false });
+  const initialSettings = { ...settingsStore.get() };
+  let settingsChanged = false;
+  if (!initialSettings.downloadDir) {
+    initialSettings.downloadDir = path.join(app.getPath('downloads'), 'BUCT智慧课堂录播');
+    settingsChanged = true;
   }
+  if (typeof initialSettings.webvpnEnabled !== 'boolean') {
+    initialSettings.webvpnEnabled = false;
+    settingsChanged = true;
+  }
+  if (typeof initialSettings.progressivePlayback !== 'boolean') {
+    initialSettings.progressivePlayback = false;
+    settingsChanged = true;
+  }
+  if (typeof initialSettings.autoplayNext !== 'boolean') {
+    initialSettings.autoplayNext = true;
+    settingsChanged = true;
+  }
+  if (settingsChanged) settingsStore.set(initialSettings);
   webvpn = new WebVpnManager({
     store: new SecureJsonStore(path.join(dataPath, 'webvpn.bin'), safeStorage),
     timeout: 30000,
+  });
+  mediaLibrary = new MediaLibrary({
+    dataDir: dataPath,
+    cacheDir: path.join(app.getPath('userData'), 'media-cache'),
+    getFavorites: () => favoritesStore.get(),
   });
   manager = new DownloadManager({
     storePath: path.join(dataPath, 'downloads.json'),
     getCookieHeader: storedCookie,
     getWebVpn: () => (webVpnEnabled() ? webvpn : null),
   });
-  manager.on('update', (tasks) => send('downloads:update', tasks));
+  cacheManager = new DownloadManager({
+    storePath: path.join(dataPath, 'cache-tasks.json'),
+    getCookieHeader: storedCookie,
+    getWebVpn: () => (webVpnEnabled() ? webvpn : null),
+  });
+  manager.on('update', (tasks) => {
+    send('downloads:update', tasks);
+    scheduleMediaUpdate();
+  });
   manager.on('auth-required', (message) => send('auth:required', message));
   manager.on('webvpn-required', (message) => send('webvpn:required', message));
+  cacheManager.on('update', (tasks) => {
+    send('media:cacheUpdate', tasks);
+    scheduleMediaUpdate();
+  });
+  cacheManager.on('auth-required', (message) => send('auth:required', message));
+  cacheManager.on('webvpn-required', (message) => send('webvpn:required', message));
+
+  try {
+    mediaServer = new LocalMediaServer({
+      getSource: (newId) => mediaLibrary.getPlayableSource(newId, manager.list(), cacheManager.list()),
+    });
+    await mediaServer.start();
+    progressive = new ProgressivePlaybackService({
+      server: mediaServer,
+      createClient: () => createClient(),
+    });
+  } catch (error) {
+    mediaServer = null;
+    progressive = null;
+    startupError = `本地媒体服务启动失败：${error.message}`;
+    console.error(`[BUCT] ${startupError}`);
+  }
+  summaryService = new SummaryService({
+    dataDir: dataPath,
+    ffmpegPath: resolveBinary('ffmpeg'),
+    ffprobePath: resolveBinary('ffprobe'),
+    getApiKey: () => readEncryptedSetting(path.join(dataPath, 'summary-key.bin')),
+    setApiKey: (value) => writeEncryptedSetting(path.join(dataPath, 'summary-key.bin'), value),
+  });
 
   const importFile = argValue('--import-session') || process.env.BUCT_IMPORT_SESSION;
   if (importFile && fs.existsSync(importFile)) {
@@ -544,6 +877,10 @@ if (!gotLock) {
   app.on('before-quit', () => {
     const active = manager && manager.activeTask();
     if (active) manager.pause(active.id);
+    const activeCache = cacheManager && cacheManager.activeTask();
+    if (activeCache) cacheManager.pause(activeCache.id);
+    if (progressive) progressive.stop();
+    if (mediaServer) mediaServer.stop().catch(() => {});
   });
 
   app.on('certificate-error', (event, _webContents, url, _error, _certificate, callback) => {

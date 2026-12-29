@@ -2,6 +2,26 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 的基本格式，版本号使用语义化版本。
 
+## [Unreleased]
+
+### Added
+
+- **本地播放器与媒体库**：新增顶栏“本地播放器”，自定义视频控制条（进度/缓冲、±10 秒、音量、0.5×–2×、画中画、全屏）、自动续播、同课程播放列表/自动连播、键盘快捷键与离线播放入口；统一索引普通下载与播放缓存，支持收藏同步、标签增删/筛选与缓存队列管理。
+- **直接在线播放 + 播放缓存 + 可选边播边存**：未缓存课程在课程库详情和课程聚合里都显示“直接播放”，点击即通过本机回环带令牌 Range 服务器在线起播，无需先下载；播放器页“边播边存（后台缓存）”为可选开关（默认关闭），开启后播放的同时在后台完成整节缓存与校验，也可按需“仅缓存”或“缓存本节”。支持签名 URL 过期自动刷新一次；关闭边播边存仍可直接在线播放。
+- **课程聚合顶层能力**：按 `CourseName + Teachers` 自动把全部录播归并为课程，展示录播数、总时长、本地化/缓存/收藏/已看完数量、平均学习进度和标签；课程详情可逐节直接播放、仅缓存或打开完整下载选项。
+- **AI 课堂摘要（Magpie / OpenAI-compatible）**：默认连接本机 Magpie 网关，抽取关键帧进行视觉 map-reduce，可选 `/audio/transcriptions` 语音转写，输出概览/知识点/时间线/术语/自测题/限制说明的结构化中文摘要；支持时间线跳转播放、文件指纹缓存、进度/取消、API Key 系统安全存储、HTTPS 校验与独立主进程网络请求。详见 `docs/video-summary.md`。
+- 新增 `.github/workflows/windows-release.yml`：推送 `v*` 标签时自动测试、构建 Windows x64 便携版并上传 `.exe` 与 `.sha256`；`workflow_dispatch` 可仅构建 Artifact，或勾选 `publish` 发布到已有 Release。
+- 新增 `scripts/build-windows-release.ps1` 与 `npm run release:win`：一键完成 `npm ci`、桌面端单测、Electron 打包、随包媒体工具校验与 SHA-256 生成。
+
+### Changed
+
+- Windows x64 发布包只保留 `win32-x64\ffprobe.exe`，排除 `ffprobe-static` 随包携带的 macOS、Linux 与 ia32 二进制；0.4.1 便携版由约 207 MB 降至约 138 MB。
+- `sc-gui.cmd` 改为优先启动 `release/` 下最新生成的便携版，避免多版本并存时误启动旧包。
+
+### Fixed
+
+- 修复 Windows 关闭 UAC（`EnableLUA=0`）/管理员令牌下 Electron 沙箱直接以 `0x80000003` 退出、写 `%APPDATA%` 被拒，以及单文件便携版 NSIS 解压到 `%TEMP%` 报 `Error writing temporary file` 的问题：`win.executableName` 改为 `BUCT-SmartClass`；绿色目录改为 `app\` + `Start-BUCT-SmartClass.cmd` 启动器，启动器设置 `ELECTRON_DISABLE_SANDBOX=1` 与 `BUCT_APP_DATA_DIR=%~dp0userdata`（仅关闭 Chromium 沙箱，保留 contextIsolation/no nodeIntegration/CSP），并生成绿色 ZIP 与 SHA-256；`sc-gui.cmd` 同样设置环境变量并优先启动绿色/解包版。ZIP 也随 Release 工作流上传。
+
 ## [0.4.1] - 2026-12-29
 
 **macOS Apple Silicon 桌面端、uv 项目环境与可安装 Python 发行包。**

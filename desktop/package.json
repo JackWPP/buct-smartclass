@@ -19,11 +19,12 @@
     "start:dev": "electron . --devtools",
     "pack": "electron-builder --win dir --x64",
     "dist": "electron-builder --win portable --x64",
+    "release:win": "pwsh -NoProfile -File ../scripts/build-windows-release.ps1",
     "prepack:mac": "sh ../scripts/fetch-mac-media-tools.sh",
     "pack:mac": "electron-builder --mac dir --arm64 --publish never",
     "predist:mac": "sh ../scripts/fetch-mac-media-tools.sh",
     "dist:mac": "electron-builder --mac --arm64 --publish never",
-    "test": "node --test tests/core.test.js tests/webvpn.test.js"
+    "test": "node --test tests/core.test.js tests/webvpn.test.js tests/library.test.js tests/summary.test.js"
   },
   "dependencies": {
     "ffmpeg-static": "5.3.0",
@@ -70,6 +71,7 @@
       "node_modules/ffprobe-static/**"
     ],
     "win": {
+      "executableName": "BUCT-SmartClass",
       "target": [
         {
           "target": "portable",
@@ -79,7 +81,12 @@
         }
       ],
       "icon": "assets/icon.ico",
-      "signExecutable": false
+      "signExecutable": false,
+      "files": [
+        "!node_modules/ffprobe-static/bin/darwin/**",
+        "!node_modules/ffprobe-static/bin/linux/**",
+        "!node_modules/ffprobe-static/bin/win32/ia32/**"
+      ]
     },
     "portable": {
       "artifactName": "BUCT-SmartClass-${version}-portable.exe"

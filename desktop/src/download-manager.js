@@ -11,13 +11,13 @@ const {
   SmartClassError,
   SessionExpired,
   PauseRequested,
-  chooseTracks,
   humanSize,
   humanDuration,
   safeFilename,
   USER_AGENT,
   openStream,
 } = require('./core');
+const { resolveMediaPlan } = require('./media-plan');
 
 const ACTIVE_STATES = new Set(['queued', 'downloading', 'merging']);
 
@@ -161,7 +161,7 @@ class DownloadManager extends EventEmitter {
     return Boolean(this.control.pauseRequested);
   }
 
-  enqueue({ newId, title = '录播', teacher = '', mode = 'auto', outDir }) {
+  enqueue({ newId, title = '录播', teacher = '', mode = 'auto', outDir, course = null }) {
     if (!newId) throw new SmartClassError('缺少录播 NewID。');
     if (!outDir) throw new SmartClassError('未设置保存目录。');
     const now = new Date().toISOString();
@@ -170,6 +170,7 @@ class DownloadManager extends EventEmitter {
       newId,
       title,
       teacher,
+      course: course && typeof course === 'object' ? { ...course } : null,
       mode,
       trackLabel: { auto: '主画面', VGA: '课件录屏优先', all: '全部机位' }[mode] || mode,
       outDir,
@@ -518,46 +519,17 @@ class DownloadManager extends EventEmitter {
       const webvpn = typeof this.getWebVpn === 'function' ? this.getWebVpn() : null;
       const client = new SmartClassClient({ cookieHeader: this.getCookieHeader(), webvpn });
       await client.syncClock();
-      const info = await client.getVideoInfo(task.newId);
-      task.title = String(info.Title || task.title);
-      task.duration = Number(info.Duration) || task.duration || null;
-      const segments = await client.discoverSegments(info);
-      if (!segments.length) throw new SmartClassError('这条录播没有可下载的本地视频分段。');
-      const { groups } = chooseTracks(segments, task.mode);
-      for (const group of groups) await Promise.all(group.map((track) => client.probeTrack(track)));
-      const ordered = [];
-      for (let i = 0; i < groups.length; i += 1) {
-        for (const track of groups[i]) ordered.push({ segment: segments[i], track });
-      }
-      const workDir = path.join(task.outDir, safeFilename(`${task.title}__${task.newId.slice(0, 8)}`));
+      const resolved = await resolveMediaPlan(client, task.newId, task.mode);
+      const { segments, ordered, totalExpected } = resolved;
+      task.title = String(resolved.title || task.title);
+      task.duration = resolved.duration || task.duration || null;
+      const workDir = path.join(task.outDir, resolved.workDirName);
       fs.mkdirSync(workDir, { recursive: true });
       task.workDir = workDir;
-      const plan = {
-        newId: task.newId,
-        title: task.title,
-        duration: task.duration,
-        mode: task.mode,
-        resolvedAt: new Date().toISOString(),
-        segments: segments.map((segment) => ({
-          index: segment.index,
-          duration: segment.duration,
-          resourceMode: segment.resourceMode,
-          tracks: segment.tracks.map((track) => ({
-            name: track.name,
-            src: track.src,
-            width: track.width,
-            height: track.height,
-            startTime: track.startTime,
-            size: track.size,
-            url: track.url.split('?')[0],
-          })),
-        })),
-      };
-      fs.writeFileSync(path.join(workDir, 'video.json'), JSON.stringify(plan, null, 2), 'utf8');
+      fs.writeFileSync(path.join(workDir, 'video.json'), JSON.stringify(resolved.plan, null, 2), 'utf8');
 
       const singleOutput = ordered.length === 1;
       const singlePath = path.join(workDir, `${safeFilename(task.title)}.mp4`);
-      const totalExpected = ordered.reduce((sum, item) => sum + (item.track.size || 0), 0);
       let completedBytes = 0;
       const downloaded = [];
       this._setProgress(task, { overall: 0, currentFile: 0, totalFiles: ordered.length, downloaded: 0, total: totalExpected, speed: 0, eta: null, currentName: '' });

@@ -12,6 +12,7 @@
 | 在命令行里登录、搜索、下载和续传 | [CLI 使用手册](cli.md) |
 | 让 AI Agent 自动完成整个流程 | [Agent Skill 说明](agent-skill.md) |
 | 看界面长什么样、有哪些功能 | [产品图库](gallery.md) · [项目主页 README](../README.md) |
+| 用本地播放器、课程聚合、缓存、标签与 AI 摘要 | [播放器、课程聚合与 AI 视频总结](video-summary.md) |
 | 遇到报错或想找某个设置 | [常见问题与故障排查](troubleshooting.md) |
 | 了解代码如何组织、数据存在哪里 | [技术架构](architecture.md) |
 | 从源码运行、测试、打包和发版 | [开发与发布指南](development.md) |
@@ -21,7 +22,7 @@
 
 ### 1. Electron 桌面客户端
 
-适合不想碰命令行的同学：扫码登录、WebVPN 统一认证/短信 2FA/浏览器 ticket 导入、搜索课程、收藏、选择主画面或课件录屏、下载队列、暂停与续传、播放成片。v0.4.1 起提供 macOS 13+ Apple Silicon（arm64）DMG/ZIP（ad-hoc 签名、未公证）与 Windows 便携版（公开下载 v0.4.0）；凭据使用系统安全存储（Windows DPAPI / macOS Keychain）加密，不可用时失败关闭。
+适合不想碰命令行的同学：扫码登录、WebVPN 统一认证/短信 2FA/浏览器 ticket 导入、搜索课程、收藏、选择主画面或课件录屏、下载队列、暂停与续传；新增 **课程聚合**（按课程归档全部录播并汇总学习进度）、**本地播放器**（内置续播/倍速/快捷键/画中画/同课程连播）、**未缓存课程直接在线播放**、**播放缓存与标签**、**可选边播边存（后台缓存）**，以及基于 Magpie / OpenAI-compatible 服务的 **AI 课堂摘要**。凭据使用系统安全存储（Windows DPAPI / macOS Keychain）加密，不可用时失败关闭。
 
 → [桌面客户端用户指南](user-guide.md)
 
@@ -41,6 +42,7 @@
 
 - [开发与发布指南](development.md)：uv/Python 与 Node 环境、测试、Electron Windows/macOS 打包、macOS 媒体工具合规门、Skill 安装器、发布检查清单。
 - [技术架构](architecture.md)：Electron 主进程/渲染进程、Node 下载内核、Python CLI、IPC 与本地存储、安全边界。
+- [播放器、课程聚合与 AI 视频总结](video-summary.md)：新增媒体库/流媒体/摘要架构、Magpie 接入与 LLM/Agent 视频总结调研。
 - [常见问题与故障排查](troubleshooting.md)：登录过期、二维码、下载中断、合并失败、权限与缓存。
 - [贡献指南](../CONTRIBUTING.md) 与 [安全策略](../SECURITY.md)：提交 Issue/PR 前请阅读。
 - [版本记录](../CHANGELOG.md)：v0.4.1 macOS/uv 发布与历史版本记录。
@@ -56,6 +58,7 @@ docs/
 ├── cli.md                    # Python CLI 使用手册
 ├── agent-skill.md            # Agent Skill 安装与使用
 ├── architecture.md           # 架构与安全设计
+├── video-summary.md          # 播放器、课程聚合、AI 摘要与调研
 ├── development.md            # 开发、测试、构建与发布
 ├── troubleshooting.md        # FAQ 与故障排查
 ├── license.md                # MITNC 许可证说明

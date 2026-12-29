@@ -33,6 +33,7 @@ contextBridge.exposeInMainWorld('smartclass', {
   listFavorites: () => call('favorites:list'),
   toggleFavorite: (course) => call('favorites:toggle', course),
   getSettings: () => call('settings:get'),
+  updateSettings: (patch) => call('settings:update', patch),
   chooseDownloadDir: () => call('settings:chooseDownloadDir'),
   openDownloadDir: () => call('settings:openDownloadDir'),
   listDownloads: () => call('downloads:list'),
@@ -42,10 +43,44 @@ contextBridge.exposeInMainWorld('smartclass', {
   removeDownload: (id) => call('downloads:remove', id),
   openDownloadFile: (id) => call('downloads:openFile', id),
   showDownloadInFolder: (id) => call('downloads:showInFolder', id),
+  listMedia: () => call('media:list'),
+  getPlaybackSource: (newId) => call('media:playbackSource', { newId }),
+  updatePlayback: (patch) => call('media:playbackUpdate', patch),
+  addTag: (newId, tag) => call('media:tagAdd', { newId, tag }),
+  removeTag: (newId, tag) => call('media:tagRemove', { newId, tag }),
+  getGroupedCourses: () => call('courses:grouped'),
+  enqueueCache: (course, mode) => call('media:cacheEnqueue', { course, mode }),
+  pauseCache: (id) => call('media:cachePause', id),
+  resumeCache: (id) => call('media:cacheResume', id),
+  removeCache: (id) => call('media:cacheRemove', id),
+  startProgressive: (course, mode) => call('media:progressiveStart', { course, mode }),
+  refreshProgressive: (streamId) => call('media:progressiveRefresh', { streamId }),
+  getSummary: (newId) => call('summary:get', { newId }),
+  getSummarySettings: () => call('summary:settings'),
+  saveSummarySettings: (patch) => call('summary:saveSettings', patch),
+  listSummaryModels: () => call('summary:models'),
+  generateSummary: (newId, force = false) => call('summary:generate', { newId, force }),
+  cancelSummary: (newId) => call('summary:cancel', { newId }),
+  clearSummary: (newId = null) => call('summary:clear', { newId }),
   onDownloadsUpdate: (callback) => {
     const listener = (_event, tasks) => callback(tasks);
     ipcRenderer.on('downloads:update', listener);
     return () => ipcRenderer.removeListener('downloads:update', listener);
+  },
+  onCacheUpdate: (callback) => {
+    const listener = (_event, tasks) => callback(tasks);
+    ipcRenderer.on('media:cacheUpdate', listener);
+    return () => ipcRenderer.removeListener('media:cacheUpdate', listener);
+  },
+  onMediaUpdate: (callback) => {
+    const listener = () => callback();
+    ipcRenderer.on('media:updated', listener);
+    return () => ipcRenderer.removeListener('media:updated', listener);
+  },
+  onSummaryUpdate: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on('summary:update', listener);
+    return () => ipcRenderer.removeListener('summary:update', listener);
   },
   onAuthRequired: (callback) => {
     const listener = (_event, message) => callback(message);

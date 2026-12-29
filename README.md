@@ -77,6 +77,14 @@
 - **现代 UI 细节**：深色侧栏、柔和渐变、响应式网格、空状态/骨架屏/Toast 提示、键盘 `Ctrl+F`（macOS `Cmd+F`）搜索与 `Esc` 关闭详情；macOS 支持 `Cmd+W` 关窗、`Cmd+Q` 退出（自动暂停活动任务）与 `Cmd+H/M` 原生窗口行为。
 - **CLI 全流程与跨平台**：Windows `sc.cmd` / macOS、Linux、WSL `./sc`；登录时终端直接绘制可扫码 QR（UTF-8 半高块/无颜色字符，过期自动重绘）并保存 PNG；`favorites` 本地收藏、`history` 下载历史、`doctor` 诊断、WebVPN 透传一应俱全。
 
+### 🎧 课程聚合 · 本地播放器 · AI 摘要
+
+- **按课程聚合（顶层页面）**：自动按 `课程名 + 教师` 归并全部录播，卡片显示录播数、总时长、已本地化/已缓存/已看完与平均学习进度；未缓存录播也可在课程聚合与**课程库详情**里直接在线播放，另可仅缓存、收藏或打开完整下载选项。
+- **内置播放器**：自定义控制条（进度/缓冲、±10 秒、音量、0.5×–2× 倍速、画中画、全屏）、自动续播、同课程列表与自动连播、键盘快捷键，以及从登录页直接进入的离线播放。
+- **播放缓存与标签**：支持“仅缓存到本地播放缓存”、队列暂停/继续/安全移除；可为每节录播打标签、按标签筛选，并在课程聚合中汇总。普通下载与播放缓存分开管理，互不误删。
+- **直接在线播放 + 可选边播边存**：未缓存课程无需先下载即可通过本机 Range 代理在线起播；播放器页的 **“边播边存（后台缓存）”** 为可选开关（默认关闭），开启后播放的同时在后台完成整节缓存，签名 URL 过期可自动刷新重试。关闭时仍可直接播放，只有点击“仅缓存/缓存本节”才落盘。
+- **AI 课堂摘要（Magpie / OpenAI-compatible）**：默认连接本机 Magpie 网关，抽取课堂关键帧分批理解并生成结构化中文复习摘要（概览、知识点、时间线、术语、自测题、信息缺口），时间线可点击跳转播放；支持可选语音转写模型、结果缓存、取消和独立 HTTPS/本机 LLM 配置。调研与接入细节见 **[播放器、课程聚合与 AI 视频总结](docs/video-summary.md)**。
+
 ### 📥 把下载做扎实
 
 | 能力 | 实现 |
@@ -104,7 +112,7 @@
 
 - **不保存账号密码**；智慧课堂通过手机扫码或显式导入 CLI 会话登录；WebVPN 统一认证的学号/密码仅用于本次加密登录请求，不落盘，短信验证码也不保存。
 - 桌面端会话由 Electron `safeStorage`（Windows DPAPI / macOS Keychain）加密保存到本机 `session.bin`；WebVPN ticket/SSO Cookie 加密保存到独立 `webvpn.bin`；渲染进程拿不到 Cookie 或 ticket 值。系统安全存储不可用时桌面端拒绝写入并提示，不再接受旧版明文凭据。
-- 渲染进程启用 `contextIsolation`、禁用 `nodeIntegration`，并设置严格 CSP；网络请求只发生在主进程/Node 内核。
+- 渲染进程启用 `contextIsolation`、禁用 `nodeIntegration`，并设置严格 CSP（`connect-src 'none'`）；站点与 LLM 网络请求都只发生在主进程；LLM API Key 可选且仅以 `safeStorage` 加密保存在主进程数据目录，AI 输出经转义渲染。
 - CLI 在源码检出中仅在仓库 `.smartclass/` 保存会话；通过 wheel 安装时写入系统用户数据目录（不写安装目录）。`.smartclass/`、`downloads/`、`artifacts/`、`node_modules/`、`release/` 均被 Git 忽略。
 - 公开仓库/Release 不包含真实姓名、学号、账号 ID、Cookie、二维码、课堂截图或任何用户数据。
 
@@ -139,7 +147,7 @@
 git clone https://github.com/JackWPP/buct-smartclass.git
 cd buct-smartclass
 
-# 有 Release 成品时：Windows 用 sc-gui.cmd 优先启动便携版
+# 有 Release 成品时：Windows 用 sc-gui.cmd 优先启动绿色解包版
 # 仅源码开发（Windows / macOS）：
 cd desktop
 npm install
@@ -148,11 +156,13 @@ npm start
 # macOS 发布包（arm64；先自动下载并校验固定版本的 FFmpeg/FFprobe）
 npm run dist:mac   # -> ../release/BUCT-SmartClass-0.4.1-macOS-arm64.dmg + .zip
 
-# Windows 本地构建单文件便携版（仅本地构建，未随 0.4.1 发布）
-npm run dist       # -> ..\release\BUCT-SmartClass-0.4.1-portable.exe
+# Windows 一键构建（安装依赖 + 测试 + 便携版/绿色 ZIP + 包内校验 + SHA-256）
+npm run release:win   # -> ..\release\BUCT-SmartClass-0.4.1-portable.exe、BUCT-SmartClass-0.4.1-win-x64.zip 及校验文件
 ```
 
-Windows 某些 npm 配置会禁止安装脚本，导致 Electron 二进制缺失；此时执行 `node node_modules\electron\install.js`，并从 IDE/终端启动时先清除继承的 `ELECTRON_RUN_AS_NODE`。环境与打包细节见 **[开发与发布指南](docs/development.md)**。
+> 若单文件便携版提示 `Error writing temporary file. Make sure your temp folder is valid.`，或关闭 UAC 后双击无窗口，请使用绿色版：解压 `release\BUCT-SmartClass-0.4.1-win-x64.zip`，双击其中的 **`Start-BUCT-SmartClass.cmd`**；仓库内可直接双击根目录的 `sc-gui.cmd`。启动器会关闭 Chromium 沙箱（适配 `EnableLUA=0` / 管理员令牌）并把数据放到旁边的 `userdata\`，不写 `%TEMP%` 与 `%APPDATA%`；不要直接双击 `app\BUCT-SmartClass.exe`。
+
+Windows 一键构建需要 Node.js 24+ 与 PowerShell 7+（`pwsh`）。某些 npm 配置会禁止安装脚本，导致 Electron 二进制缺失；此时执行 `node node_modules\electron\install.js`，并从 IDE/终端启动时先清除继承的 `ELECTRON_RUN_AS_NODE`。推送 `v*` 标签或手动运行 GitHub Actions 的 `Windows Release` 工作流可自动构建与发布 Windows 便携版与绿色 ZIP；环境、CI/CD 与打包细节见 **[开发与发布指南](docs/development.md)**。
 
 ### 方式 C：Python CLI
 

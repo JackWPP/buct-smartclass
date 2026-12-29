@@ -53,7 +53,27 @@ const PAGE_CHROME = {
     placeholder: '搜索收藏的课程…',
     listTitle: '收藏的课程',
   },
+  aggregation: {
+    eyebrow: 'COLLECTIONS',
+    title: '课程聚合',
+    heroKicker: 'COURSE COLLECTIONS',
+    heroTitle: '按课程聚合，一眼看清整个学期。',
+    heroSubtitle: '自动按课程名与教师归并录播，集中展示学习进度、本地缓存、收藏与标签。',
+    placeholder: '搜索课程、教师或标签…',
+    listTitle: '课程聚合',
+  },
+  player: {
+    eyebrow: 'MEDIA PLAYER',
+    title: '本地播放器',
+    heroKicker: 'MEDIA PLAYER & CACHE',
+    heroTitle: '缓存、收藏、标签，都在一个播放器里。',
+    heroSubtitle: '未缓存课程也能直接在线播放；支持续播、倍速、快捷键、同课程连播与可选边播边存。',
+    placeholder: '搜索本地视频、课程或标签…',
+    listTitle: '本地媒体库',
+  },
 };
+
+const APP_PAGES = ['courses', 'favorites', 'downloads', 'aggregation', 'player'];
 
 const state = {
   user: null,
@@ -77,6 +97,53 @@ const state = {
   webvpnModal: { open: false, tab: 'login', showForm: true, busy: false, error: '', needsSms: false, maskedPhone: '', smsMessage: '', afterAuth: null },
   downloadsSignature: '',
   downloadDirLabel: '',
+  media: {
+    items: [],
+    cacheTasks: [],
+    tags: {},
+    allTags: [],
+    cache: { dir: '', bytes: 0, files: 0 },
+    loaded: false,
+    loading: false,
+    error: null,
+  },
+  aggregation: {
+    groups: [],
+    catalogCount: 0,
+    mediaCount: 0,
+    loaded: false,
+    loading: false,
+    error: null,
+    detailKey: null,
+    query: '',
+    sort: 'recent',
+    modes: {},
+  },
+  player: {
+    activeId: null,
+    item: null,
+    parts: [],
+    partIndex: 0,
+    totalDuration: 0,
+    streamId: null,
+    cacheTaskId: null,
+    caching: false,
+    local: true,
+    stream: false,
+    playlist: [],
+    showLibrary: true,
+    loading: false,
+    error: null,
+    pendingSeek: null,
+    shouldAutoplay: false,
+    scope: 'all',
+    query: '',
+    tag: null,
+    refreshAttempts: 0,
+    lastSavedAt: 0,
+    summary: { newId: null, loading: false, progress: 0, status: '', message: '', error: '', result: null },
+  },
+  summarySettings: { open: false, saving: false, models: [] },
 };
 
 function escapeHtml(value) {
@@ -278,6 +345,10 @@ function updateBadges() {
   if (heroFav) heroFav.textContent = String(state.favorites.length);
   const heroDone = $('#heroDoneCount');
   if (heroDone) heroDone.textContent = String(done);
+  const navGroup = $('#navGroupCount');
+  if (navGroup) navGroup.textContent = state.aggregation.loaded ? String(state.aggregation.groups.length) : (state.coursesLoaded ? '…' : '—');
+  const navMedia = $('#navMediaCount');
+  if (navMedia) navMedia.textContent = state.media.loaded ? String(state.media.items.length) : '0';
 }
 
 function updateNav() {
@@ -295,21 +366,35 @@ function updatePageChrome() {
   $('#listTitle').textContent = chrome.listTitle;
 }
 
+function syncPageVisibility() {
+  $('#coursesView').classList.toggle('hidden', !['courses', 'favorites'].includes(state.page));
+  $('#downloadsView').classList.toggle('hidden', state.page !== 'downloads');
+  $('#aggregationView').classList.toggle('hidden', state.page !== 'aggregation');
+  $('#playerView').classList.toggle('hidden', state.page !== 'player');
+}
+
 function switchPage(page) {
-  if (!['courses', 'favorites', 'downloads'].includes(page)) return;
-  if (!state.user && page !== 'courses') {
+  if (!APP_PAGES.includes(page)) return;
+  if (!state.user && !['courses', 'aggregation', 'player'].includes(page)) {
     showToast('请先扫码登录后再使用该功能。', 'info');
     return;
+  }
+  if (state.page === 'player' && page !== 'player') {
+    pauseVideoForNavigation();
   }
   state.page = page;
   state.visibleCount = 24;
   updateNav();
-  $('#coursesView').classList.toggle('hidden', page === 'downloads');
-  $('#downloadsView').classList.toggle('hidden', page !== 'downloads');
+  updatePageChrome();
+  syncPageVisibility();
   if (page === 'downloads') {
     renderDownloads();
+  } else if (page === 'aggregation') {
+    ensureAggregation();
+  } else if (page === 'player') {
+    ensureMediaLoaded();
+    renderPlayerPage();
   } else {
-    updatePageChrome();
     if (page === 'favorites' && !state.coursesLoaded && !state.coursesLoading) loadCourses();
     renderCurrentList();
   }
@@ -322,14 +407,18 @@ function enterApp() {
   updateAccount();
   updateBadges();
   updateDownloadDirLabels();
-  state.page = ['courses', 'favorites', 'downloads'].includes(state.page) ? state.page : 'courses';
+  state.page = APP_PAGES.includes(state.page) ? state.page : 'courses';
   updateNav();
-  $('#coursesView').classList.toggle('hidden', state.page === 'downloads');
-  $('#downloadsView').classList.toggle('hidden', state.page !== 'downloads');
+  updatePageChrome();
+  syncPageVisibility();
   if (state.page === 'downloads') {
     renderDownloads();
+  } else if (state.page === 'aggregation') {
+    ensureAggregation();
+  } else if (state.page === 'player') {
+    ensureMediaLoaded();
+    renderPlayerPage();
   } else {
-    updatePageChrome();
     renderCurrentList();
     if (!state.coursesLoaded && !state.coursesLoading) loadCourses();
   }
@@ -351,6 +440,8 @@ function showLogin(reason = '') {
   $('#mainView').classList.add('hidden');
   $('#loginView').classList.remove('hidden');
   $('#refreshBtn').classList.add('hidden');
+  const offlineBtn = $('#loginOfflinePlayerBtn');
+  if (offlineBtn) offlineBtn.classList.toggle('hidden', !(state.media.items || []).length);
   $('#pageEyebrow').textContent = 'SIGN IN';
   $('#pageTitle').textContent = '扫码登录';
   updateAccount();
@@ -450,7 +541,7 @@ async function pollLogin(token, guid, ttl) {
       state.user = result.user;
       state.login.token += 1;
       state.login.reason = '';
-      state.page = ['courses', 'favorites', 'downloads'].includes(state.page) ? state.page : 'courses';
+      state.page = APP_PAGES.includes(state.page) ? state.page : 'courses';
       updateAccount();
       updateBadges();
       enterApp();
@@ -957,7 +1048,7 @@ function renderSkeleton() {
 }
 
 function renderCurrentList() {
-  if (state.page === 'downloads') return;
+  if (!['courses', 'favorites'].includes(state.page)) return;
   updatePageChrome();
   updateNav();
   $('#pageEyebrow').textContent = PAGE_CHROME[state.page].eyebrow;
@@ -1058,6 +1149,7 @@ async function toggleFavorite(course) {
     updateBadges();
     renderCurrentList();
     updateDrawerFavorite();
+    refreshFavoriteDependents();
     showToast(result.added ? '已加入我的收藏' : '已取消收藏', result.added ? 'success' : 'info');
   } catch (error) {
     showToast(cleanError(error), 'error');
@@ -1181,7 +1273,8 @@ function drawerLoaded(course) {
       <div class="resume-note">${ICONS.shield}<span>下载加入队列后可在「下载管理」暂停与续传。合并完成后会自动校验时长并清理分段缓存。</span></div>
     </div>
     <div class="drawer-footer">
-      <button class="primary-btn" data-action="enqueue" type="button">${ICONS.download}加入下载队列 · ${escapeHtml(MODE_META[mode].title)}</button>
+      <button class="primary-btn" data-action="play-now" type="button">${ICONS.play}直接播放 · ${escapeHtml(MODE_META[mode].title)}</button>
+      <button class="ghost-btn drawer-download-btn" data-action="enqueue" type="button">${ICONS.download}加入下载队列 · ${escapeHtml(MODE_META[mode].title)}</button>
       <button class="drawer-fav-secondary" data-action="toggle-favorite" type="button">${fav ? '★ 已收藏，点击取消' : '☆ 收藏这节课'}</button>
     </div>`;
 }
@@ -1276,8 +1369,28 @@ function selectMode(mode) {
   if (!state.detail.modes || !state.detail.modes[mode]) return;
   state.detail.mode = mode;
   $$('.mode-card', $('#detailDrawer')).forEach((card) => card.classList.toggle('selected', card.dataset.mode === mode));
-  const button = $('[data-action="enqueue"]', $('#detailDrawer'));
-  if (button) button.innerHTML = `${ICONS.download}加入下载队列 · ${MODE_META[mode].title}`;
+  const playButton = $('[data-action="play-now"]', $('#detailDrawer'));
+  if (playButton) playButton.innerHTML = `${ICONS.play}直接播放 · ${MODE_META[mode].title}`;
+  const enqueueButton = $('[data-action="enqueue"]', $('#detailDrawer'));
+  if (enqueueButton) enqueueButton.innerHTML = `${ICONS.download}加入下载队列 · ${MODE_META[mode].title}`;
+}
+
+async function playCurrentFromDrawer() {
+  const detail = state.detail;
+  if (!detail.open || !detail.course || !detail.info || detail.loading) return;
+  const info = detail.info;
+  const course = {
+    ...detail.course,
+    Title: info.Title || detail.course.Title,
+    Teachers: (info.Teachers || []).join('、') || detail.course.Teachers,
+    CourseName: detail.course.CourseName || info.CourseName || '',
+    StartTime: detail.course.StartTime || info.StartTime || '',
+    Duration: detail.course.Duration || info.Duration || 0,
+    Cover: detail.course.Cover || info.Cover || '',
+  };
+  const mode = detail.mode || 'auto';
+  closeDrawer();
+  await playProgressive(course, mode);
 }
 
 async function enqueueCurrent() {
@@ -1294,13 +1407,7 @@ async function enqueueCurrent() {
     };
     await api.enqueueDownload(course, detail.mode || 'auto');
     closeDrawer();
-    state.page = 'downloads';
-    updateNav();
-    $('#coursesView').classList.add('hidden');
-    $('#downloadsView').classList.remove('hidden');
-    $('#pageEyebrow').textContent = 'DOWNLOAD CENTER';
-    $('#pageTitle').textContent = '下载管理';
-    renderDownloads();
+    switchPage('downloads');
     showToast('已加入下载队列，可在下载管理中暂停或续传', 'success');
   } catch (error) {
     if (button) button.disabled = false;
@@ -1465,6 +1572,7 @@ function handleDownloadsUpdate(tasks) {
     if (signature !== state.downloadsSignature) renderDownloads();
     else patchDownloads();
   }
+  scheduleMediaReload();
 }
 
 // ------------------------------------------------------------------ directory / settings
@@ -1488,6 +1596,1189 @@ async function openDownloadDir() {
   } catch (error) {
     showToast(cleanError(error), 'error');
   }
+}
+
+// ------------------------------------------------------------------ media library helpers
+function currentMediaItem(id) {
+  return state.media.items.find((item) => String(item.newId) === String(id)) || null;
+}
+
+function mediaProgressPercent(item) {
+  if (!item) return 0;
+  if (item.completed) return 100;
+  const duration = Number(item.duration) || 0;
+  if (duration <= 0) return 0;
+  return Math.max(0, Math.min(100, Math.round(((Number(item.position) || 0) / duration) * 100)));
+}
+
+function tagChipsHtml(tags, { removable = false, filterable = false, activeTag = null } = {}) {
+  return (Array.isArray(tags) ? tags : []).filter(Boolean).map((tag) => {
+    const safe = escapeHtml(tag);
+    if (removable) {
+      return `<span class="tag-chip removable">${safe}<button class="tag-remove" data-action="remove-tag" data-tag="${safe}" type="button" aria-label="移除标签 ${safe}">×</button></span>`;
+    }
+    if (filterable) {
+      return `<button class="tag-chip ${state.player.tag === tag ? 'active' : ''}" data-action="filter-tag" data-tag="${safe}" type="button">#${safe}</button>`;
+    }
+    return `<span class="tag-chip">#${safe}</span>`;
+  }).join('');
+}
+
+function mediaSourceBadges(item) {
+  const badges = [];
+  if (item.local) badges.push('<span class="source-badge local">已下载</span>');
+  if (item.cached) badges.push('<span class="source-badge cache">已缓存</span>');
+  if (item.favorite) badges.push('<span class="source-badge fav">已收藏</span>');
+  return badges.join('');
+}
+
+function mediaCardMarkup(item) {
+  const id = escapeHtml(item.newId);
+  const pct = mediaProgressPercent(item);
+  const cover = item.cover && /^https?:\/\//i.test(item.cover)
+    ? `<img alt="" loading="lazy" src="${escapeHtml(item.cover)}">` : '';
+  const tags = tagChipsHtml(item.tags || []);
+  const course = [item.courseName, item.teacher].filter(Boolean).join(' · ');
+  return `<article class="media-card" data-action="play-media" data-id="${id}" tabindex="0" role="button" aria-label="播放 ${escapeHtml(shortTitle(item.title))}">
+    <div class="media-thumb">
+      ${cover}
+      <div class="media-source-badges">${mediaSourceBadges(item)}</div>
+      <span class="media-play-mark">▶</span>
+      <span class="media-duration">${escapeHtml(humanDuration(item.duration))}</span>
+    </div>
+    <div class="media-body">
+      <h3 class="media-title">${escapeHtml(shortTitle(item.title))}</h3>
+      <div class="media-meta"><span>${escapeHtml(course || '课程信息暂缺')}</span><span>${escapeHtml(formatDateTime(item.startTime))}</span></div>
+      <div class="media-progress">
+        <div class="mini-progress"><span style="width:${pct}%"></span></div>
+        <small>${item.completed ? '已看完' : pct > 0 ? `已看 ${pct}%` : humanSize(item.size || item.cacheSize)}</small>
+      </div>
+      ${tags ? `<div class="media-tags">${tags}</div>` : ''}
+    </div>
+  </article>`;
+}
+
+function cacheTaskPercent(task) {
+  if (!task) return 0;
+  return Math.max(0, Math.min(100, Math.round((Number(task.progress?.overall) || 0) * 100)));
+}
+
+const CACHE_STATE_LABELS = {
+  queued: '排队中',
+  downloading: '缓存中',
+  merging: '合并中',
+  paused: '已暂停',
+  failed: '缓存失败',
+  completed: '已缓存',
+};
+
+function cacheTaskMarkup(task) {
+  const percent = cacheTaskPercent(task);
+  const id = escapeHtml(task.id);
+  let actions = '';
+  if (['queued', 'downloading', 'merging'].includes(task.state)) {
+    actions = `<button data-cache-action="pause" data-id="${id}" type="button">暂停</button>`;
+  } else if (['paused', 'failed'].includes(task.state)) {
+    actions = `<button data-cache-action="resume" data-id="${id}" type="button">继续</button><button data-cache-action="remove" data-id="${id}" type="button">移除</button>`;
+  } else if (task.state === 'completed') {
+    actions = `<button data-cache-action="remove" data-id="${id}" type="button">移除缓存</button>`;
+  }
+  const info = task.error || task.progress?.currentName
+    ? `${task.error || `正在处理 ${task.progress.currentName}`}`
+    : `${CACHE_STATE_LABELS[task.state] || task.state} · ${percent}%`;
+  return `<div class="cache-task" data-cache-id="${id}">
+    <div class="cache-task-main">
+      <span class="cache-task-title">${escapeHtml(shortTitle(task.title))}</span>
+      <span class="cache-task-meta">${escapeHtml(info)}${task.state === 'downloading' ? ` · ${humanSize(task.progress?.downloaded || 0)} / ${humanSize(task.progress?.total || 0)}` : ''}</span>
+      <div class="mini-progress" style="margin-top:6px"><span style="width:${percent}%"></span></div>
+    </div>
+    <div class="cache-task-actions">${actions}</div>
+  </div>`;
+}
+
+function renderCacheQueue() {
+  const host = $('#cacheQueueSection');
+  if (!host) return;
+  const tasks = (state.media.cacheTasks || []).filter((task) => task.state !== 'completed');
+  if (!tasks.length) {
+    host.innerHTML = '';
+    return;
+  }
+  host.innerHTML = `<div class="cache-queue-section"><h3>播放缓存队列</h3><p>缓存完成后会自动出现在本地媒体库中；暂停后可继续。</p>${tasks.map(cacheTaskMarkup).join('')}</div>`;
+}
+
+function filteredMediaItems() {
+  const keyword = state.player.query.trim().toLowerCase();
+  return (state.media.items || []).filter((item) => {
+    if (state.player.scope === 'local' && !item.local) return false;
+    if (state.player.scope === 'cache' && !item.cached) return false;
+    if (state.player.scope === 'favorites' && !isFavorite(item.newId)) return false;
+    if (state.player.tag && !(item.tags || []).includes(state.player.tag)) return false;
+    if (!keyword) return true;
+    const haystack = [item.title, item.courseName, item.teacher, ...(item.tags || [])].join(' ').toLowerCase();
+    return haystack.includes(keyword);
+  }).sort((a, b) => {
+    const aTime = a.lastPlayedAt || a.startTime || '';
+    const bTime = b.lastPlayedAt || b.startTime || '';
+    return String(bTime).localeCompare(String(aTime));
+  });
+}
+
+function renderPlayerLibrary() {
+  if (state.page !== 'player' || !state.player.showLibrary) return;
+  const items = state.media.items || [];
+  const localCount = items.filter((item) => item.local).length;
+  const cacheCount = items.filter((item) => item.cached).length;
+  const favoriteCount = items.filter((item) => isFavorite(item.newId)).length;
+  $('#playerCount').textContent = String(items.length);
+  $('#playerCachedCount').textContent = String(cacheCount);
+  $('#playerFavCount').textContent = String(favoriteCount);
+  $('#playerCacheSize').textContent = humanSize(state.media.cache?.bytes || 0);
+  const progressive = $('#progressiveToggle');
+  const autoplay = $('#autoplayNextToggle');
+  if (progressive) progressive.checked = Boolean(state.settings.progressivePlayback);
+  if (autoplay) autoplay.checked = state.settings.autoplayNext !== false;
+  $$('#playerScopeChips .filter-chip').forEach((chip) => chip.classList.toggle('active', chip.dataset.scope === state.player.scope));
+  $('#playerTagFilters').innerHTML = (state.media.allTags || []).map((tag) => (
+    `<button class="tag-chip ${state.player.tag === tag ? 'active' : ''}" data-action="filter-tag" data-tag="${escapeHtml(tag)}" type="button">#${escapeHtml(tag)}</button>`
+  )).join('');
+  const list = filteredMediaItems();
+  const grid = $('#playerLibraryGrid');
+  if (state.media.error) {
+    grid.innerHTML = emptyStateMarkup('error', '本地媒体库读取失败', state.media.error, '重试', 'reload-media');
+    $('#playerListMeta').textContent = '读取失败';
+  } else if (!items.length) {
+    grid.innerHTML = emptyStateMarkup('favorite', '播放器还没有本地内容', '去课程库或课程聚合里下载、缓存一节课，完成后就会出现在这里。', '去课程聚合', 'goto-aggregation');
+    $('#playerListMeta').textContent = '还没有本地视频';
+  } else if (!list.length) {
+    grid.innerHTML = emptyStateMarkup('search', '没有匹配的本地视频', '尝试更换筛选条件，或清空搜索关键词与标签。', '清空筛选', 'reset-player-filter');
+    $('#playerListMeta').textContent = `筛选后 0 / ${items.length} 条`;
+  } else {
+    grid.innerHTML = list.map(mediaCardMarkup).join('');
+    $('#playerListMeta').textContent = `${list.length} 条可播放${list.length !== items.length ? ` · 共 ${items.length} 条` : ''}${localCount ? ` · 本地下载 ${localCount}` : ''}`;
+  }
+  renderCacheQueue();
+}
+
+function scheduleMediaReload() {
+  clearTimeout(scheduleMediaReload.timer);
+  scheduleMediaReload.timer = setTimeout(() => {
+    if (state.media.loaded) loadMedia({ silent: true });
+  }, 450);
+}
+
+async function loadMedia({ silent = false } = {}) {
+  if (state.media.loading) return;
+  state.media.loading = true;
+  if (!silent) state.media.error = null;
+  try {
+    const payload = await api.listMedia();
+    state.media = {
+      ...state.media,
+      ...payload,
+      cache: payload.cache || state.media.cache,
+      tags: payload.tags || {},
+      allTags: payload.allTags || [],
+      items: Array.isArray(payload.items) ? payload.items : [],
+      cacheTasks: Array.isArray(payload.cacheTasks) ? payload.cacheTasks : [],
+      loaded: true,
+      loading: false,
+      error: null,
+    };
+    if (state.player.activeId) {
+      const updated = currentMediaItem(state.player.activeId);
+      if (updated) state.player.item = updated;
+      if (state.player.showLibrary === false) {
+        renderTheaterMeta();
+        renderSummary();
+      }
+    }
+  } catch (error) {
+    state.media.loading = false;
+    state.media.error = cleanError(error);
+  }
+  updateBadges();
+  const offlineBtn = $('#loginOfflinePlayerBtn');
+  if (offlineBtn) offlineBtn.classList.toggle('hidden', !(state.media.items || []).length);
+  if (state.page === 'player') {
+    if (state.player.showLibrary) renderPlayerLibrary();
+  }
+  if (state.aggregation.loaded) refreshAggregationData();
+}
+
+function ensureMediaLoaded(force = false) {
+  if (!state.media.loaded || force) loadMedia();
+}
+
+// ------------------------------------------------------------------ course aggregation
+function visibleAggregationGroups() {
+  const keyword = state.aggregation.query.trim().toLowerCase();
+  let groups = [...(state.aggregation.groups || [])];
+  if (keyword) {
+    groups = groups.filter((group) => {
+      const haystack = [
+        group.name,
+        group.teacher,
+        ...(group.teachers || []),
+        ...(group.tags || []),
+        ...(group.lectures || []).map((lecture) => `${lecture.Title} ${lecture.Teachers}`),
+      ].join(' ').toLowerCase();
+      return haystack.includes(keyword);
+    });
+  }
+  const sort = state.aggregation.sort;
+  groups.sort((a, b) => {
+    if (sort === 'name') return a.name.localeCompare(b.name, 'zh-CN');
+    if (sort === 'progress') return (b.progress || 0) - (a.progress || 0) || String(b.latestStartTime || '').localeCompare(String(a.latestStartTime || ''));
+    if (sort === 'count') return b.lectureCount - a.lectureCount || String(b.latestStartTime || '').localeCompare(String(a.latestStartTime || ''));
+    return String(b.latestStartTime || '').localeCompare(String(a.latestStartTime || ''));
+  });
+  return groups;
+}
+
+function aggCardMarkup(group) {
+  const key = escapeHtml(group.key);
+  const cover = group.cover && /^https?:\/\//i.test(group.cover) ? `<img alt="" loading="lazy" src="${escapeHtml(group.cover)}">` : '';
+  const progress = Math.round((Number(group.progress) || 0) * 100);
+  return `<article class="agg-card" data-agg-action="open" data-key="${key}" tabindex="0" role="button" aria-label="查看 ${escapeHtml(group.name)} 聚合详情">
+    <div class="agg-cover">
+      ${cover}
+      <span class="agg-cover-mark">${escapeHtml(group.name.slice(0, 6))}</span>
+      <span class="agg-cover-pill">${group.lectureCount} 节录播</span>
+    </div>
+    <div class="agg-body">
+      <div class="agg-title-row">
+        <h3 class="agg-name">${escapeHtml(group.name)}</h3>
+        <span class="agg-teacher">${escapeHtml(group.teacher)}</span>
+      </div>
+      <div class="agg-meta-row">
+        <span class="agg-meta-chip">${ICONS.clock}${escapeHtml(humanDuration(group.totalDuration))}</span>
+        <span class="agg-meta-chip good">已本地化 ${group.mediaCount}</span>
+        ${group.cacheCount ? `<span class="agg-meta-chip">已缓存 ${group.cacheCount}</span>` : ''}
+        ${group.favoriteCount ? `<span class="agg-meta-chip fav">★ ${group.favoriteCount}</span>` : ''}
+        ${group.watchedCount ? `<span class="agg-meta-chip warm">已看完 ${group.watchedCount}</span>` : ''}
+      </div>
+      <div class="agg-progress-line">
+        <div class="mini-progress"><span style="width:${progress}%"></span></div>
+        <span class="agg-progress-text">${progress ? `学习进度 ${progress}%` : '尚未开始学习'}</span>
+      </div>
+      ${group.tags.length ? `<div class="agg-card-tags">${tagChipsHtml(group.tags.slice(0, 4))}${group.tags.length > 4 ? `<span class="agg-progress-text">+${group.tags.length - 4}</span>` : ''}</div>` : ''}
+    </div>
+  </article>`;
+}
+
+function modeForLecture(newId) {
+  return state.aggregation.modes[String(newId)] || 'auto';
+}
+
+function lectureRowMarkup(lecture) {
+  const id = escapeHtml(lecture.NewID);
+  const media = lecture.media;
+  const playable = Boolean(media && (media.local || media.cached));
+  const mode = modeForLecture(lecture.NewID);
+  const tags = tagChipsHtml(lecture.tags || []);
+  const status = [];
+  if (media?.local) status.push('<span class="soft-badge">已下载</span>');
+  if (media?.cached) status.push('<span class="soft-badge">已缓存</span>');
+  if (playable) status.push(`<span class="soft-badge">可播放</span>`);
+  if (lecture.favorite) status.push('<span class="soft-badge">★ 已收藏</span>');
+  const primary = `<button class="action-btn primary" data-agg-action="play" data-id="${id}" type="button">${ICONS.play}${playable ? '播放' : '直接播放'}</button>`;
+  const cacheButton = !playable
+    ? `<button class="action-btn soft" data-agg-action="cache" data-id="${id}" type="button">${ICONS.download}仅缓存</button>` : '';
+  return `<article class="agg-lecture-row">
+    <div class="agg-lecture-main">
+      <div class="agg-lecture-title-row">
+        <h4 class="agg-lecture-title">${escapeHtml(shortTitle(lecture.Title))}</h4>
+        ${status.join('')}
+      </div>
+      <div class="agg-lecture-meta">
+        <span>${escapeHtml(formatDateTime(lecture.StartTime))}</span>
+        <span>${escapeHtml(humanDuration(lecture.Duration))}</span>
+        ${media && media.position > 0 ? `<span>已看 ${mediaProgressPercent(media)}%</span>` : ''}
+        ${lecture.Teachers ? `<span>${escapeHtml(lecture.Teachers)}</span>` : ''}
+      </div>
+      ${tags ? `<div class="agg-lecture-tags">${tags}</div>` : ''}
+    </div>
+    <div class="agg-lecture-actions">
+      <select data-agg-mode data-id="${id}" title="直接播放 / 缓存使用的轨道" aria-label="选择轨道">
+        <option value="auto" ${mode === 'auto' ? 'selected' : ''}>主画面</option>
+        <option value="VGA" ${mode === 'VGA' ? 'selected' : ''}>课件录屏</option>
+      </select>
+      ${primary}
+      ${cacheButton}
+      <button class="action-btn muted" data-agg-action="favorite" data-id="${id}" type="button">${lecture.favorite ? '★ 已收藏' : '☆ 收藏'}</button>
+      <button class="action-btn muted" data-agg-action="detail" data-id="${id}" type="button">下载选项</button>
+    </div>
+  </article>`;
+}
+
+function renderAggregationDetail(group) {
+  const detail = $('#aggDetail');
+  if (!group) {
+    detail.classList.add('hidden');
+    detail.innerHTML = '';
+    return;
+  }
+  const topics = group.lectures.filter((lecture) => lecture.media && (lecture.media.local || lecture.media.cached)).length;
+  detail.classList.remove('hidden');
+  detail.innerHTML = `<div class="agg-detail-head">
+      <button class="ghost-btn" data-agg-action="back" type="button">← 返回课程聚合</button>
+      <span class="eyebrow" style="margin-top:16px">COURSE GROUP</span>
+      <h2>${escapeHtml(group.name)}</h2>
+      <p>${escapeHtml(group.teacher)} · ${group.lectureCount} 节录播 · 最近更新 ${escapeHtml(group.latestStartTime ? formatDateTime(group.latestStartTime) : '—')}</p>
+      <div class="agg-detail-stats">
+        <div class="agg-detail-stat"><strong>${group.lectureCount}</strong><small>课程录播</small></div>
+        <div class="agg-detail-stat"><strong>${topics}</strong><small>可直接播放</small></div>
+        <div class="agg-detail-stat"><strong>${group.cacheCount}</strong><small>已缓存</small></div>
+        <div class="agg-detail-stat"><strong>${group.favoriteCount}</strong><small>已收藏</small></div>
+        <div class="agg-detail-stat"><strong>${escapeHtml(humanDuration(group.totalDuration))}</strong><small>总时长</small></div>
+      </div>
+      ${group.tags.length ? `<div class="agg-detail-actions">${tagChipsHtml(group.tags)}</div>` : ''}
+    </div>
+    <div class="agg-lecture-toolbar">
+      <h3>课程录播</h3>
+      <span>${topics} / ${group.lectureCount} 节已有本地副本；未缓存课程可直接在线播放，也可选择轨道后仅缓存；开启“边播边存”时播放会同时缓存</span>
+    </div>
+    <div class="agg-lecture-list">${group.lectures.map(lectureRowMarkup).join('')}</div>`;
+}
+
+function renderAggregation() {
+  if (state.page !== 'aggregation') return;
+  const groups = state.aggregation.groups || [];
+  const lectureCount = groups.reduce((sum, group) => sum + (Number(group.lectureCount) || 0), 0);
+  $('#aggCourseCount').textContent = state.aggregation.loaded ? String(groups.length) : '—';
+  $('#aggLectureCount').textContent = state.aggregation.loaded ? String(lectureCount) : '—';
+  $('#aggMediaCount').textContent = String((state.media.items || []).length);
+  $('#aggCacheSize').textContent = humanSize(state.media.cache?.bytes || 0);
+  const browser = $('#aggBrowser');
+  const detailHost = $('#aggDetail');
+  if (state.aggregation.detailKey) {
+    const group = groups.find((item) => item.key === state.aggregation.detailKey);
+    if (group) {
+      browser.classList.add('hidden');
+      renderAggregationDetail(group);
+      return;
+    }
+    state.aggregation.detailKey = null;
+  }
+  browser.classList.remove('hidden');
+  detailHost.classList.add('hidden');
+  detailHost.innerHTML = '';
+  const grid = $('#aggGrid');
+  if (state.aggregation.error) {
+    grid.innerHTML = emptyStateMarkup('error', '课程聚合读取失败', state.aggregation.error, '重试', 'retry-aggregation');
+    $('#aggListMeta').textContent = '读取失败';
+    $('#aggListHint').textContent = '';
+    return;
+  }
+  if (state.aggregation.loading && !state.aggregation.loaded) {
+    grid.innerHTML = Array.from({ length: 6 }, () => '<div class="skeleton-card"></div>').join('');
+    $('#aggListMeta').textContent = '正在聚合课程与本地媒体…';
+    $('#aggListHint').textContent = '';
+    return;
+  }
+  if (!groups.length) {
+    grid.innerHTML = emptyStateMarkup('download', '还没有可聚合的课程', '先刷新课程库，或确认当前账号的录播列表不为空。', '刷新课程库', 'retry-aggregation');
+    $('#aggListMeta').textContent = '0 门课程';
+    $('#aggListHint').textContent = '';
+    return;
+  }
+  const list = visibleAggregationGroups();
+  grid.innerHTML = list.map(aggCardMarkup).join('');
+  $('#aggListMeta').textContent = state.aggregation.query.trim()
+    ? `找到 ${list.length} 门课程 · 共 ${groups.length} 门`
+    : `共 ${groups.length} 门课程 · ${lectureCount} 节录播`;
+  $('#aggListHint').textContent = `${state.aggregation.mediaCount || (state.media.items || []).length} 节可本地播放`;
+}
+
+async function refreshAggregationData() {
+  if (!state.aggregation.loaded) return;
+  try {
+    const result = await api.getGroupedCourses();
+    state.aggregation.groups = Array.isArray(result.groups) ? result.groups : [];
+    state.aggregation.catalogCount = result.catalogCount || 0;
+    state.aggregation.mediaCount = result.mediaCount || 0;
+    state.aggregation.error = null;
+  } catch {
+    // 保留旧分组，等下一次刷新重试
+  }
+  updateBadges();
+  if (state.page === 'aggregation') renderAggregation();
+}
+
+async function loadAggregation(force = false) {
+  if (state.aggregation.loading) return;
+  state.aggregation.loading = true;
+  state.aggregation.error = null;
+  if (state.page === 'aggregation') renderAggregation();
+  try {
+    if (state.user && (force || !state.coursesLoaded)) await loadCourses();
+    const result = await api.getGroupedCourses();
+    state.aggregation.groups = Array.isArray(result.groups) ? result.groups : [];
+    state.aggregation.catalogCount = result.catalogCount || 0;
+    state.aggregation.mediaCount = result.mediaCount || 0;
+    state.aggregation.loaded = true;
+  } catch (error) {
+    state.aggregation.error = cleanError(error);
+    if (isAuthError(error)) handleAuthExpired(state.aggregation.error);
+  } finally {
+    state.aggregation.loading = false;
+  }
+  updateBadges();
+  if (state.page === 'aggregation') renderAggregation();
+}
+
+function ensureAggregation() {
+  if (!state.aggregation.loaded && !state.aggregation.loading) loadAggregation();
+  else renderAggregation();
+}
+
+function openAggregationDetail(key) {
+  state.aggregation.detailKey = key;
+  renderAggregation();
+}
+
+function closeAggregationDetail() {
+  state.aggregation.detailKey = null;
+  renderAggregation();
+}
+
+async function cacheLecture(course, mode = 'auto') {
+  try {
+    const result = await api.enqueueCache(course, mode);
+    showToast(result.completed ? '这条录播已在播放缓存中' : '已加入播放缓存队列', 'success');
+    scheduleMediaReload();
+  } catch (error) {
+    if (isAuthError(error)) handleAuthExpired(cleanError(error));
+    else if (isWebVpnAuthError(error)) openWebVpnModal({ afterAuth: 'aggregation', error: cleanError(error), check: false });
+    else showToast(cleanError(error), 'error');
+  }
+}
+
+async function playLecture(course, mode = 'auto') {
+  if (currentMediaItem(course.NewID)) {
+    await playMedia(course.NewID);
+    return;
+  }
+  await playProgressive(course, mode);
+}
+
+// ------------------------------------------------------------------ player & theater
+function playerTotalDuration() {
+  const fromParts = (state.player.parts || []).reduce((sum, part) => sum + (Number(part.duration) || 0), 0);
+  return Math.max(Number(state.player.totalDuration) || 0, fromParts);
+}
+
+function partOffset(index) {
+  return (state.player.parts || []).slice(0, index).reduce((sum, part) => sum + (Number(part.duration) || 0), 0);
+}
+
+function playerOverallPosition() {
+  const video = $('#videoPlayer');
+  return partOffset(state.player.partIndex) + (Number(video?.currentTime) || 0);
+}
+
+function mapOverallToPart(seconds) {
+  const total = playerTotalDuration();
+  const target = Math.max(0, Math.min(Math.max(0, total - 0.2), Number(seconds) || 0));
+  const parts = state.player.parts || [];
+  if (!parts.length) return { partIndex: 0, time: 0 };
+  let offset = 0;
+  for (let i = 0; i < parts.length; i += 1) {
+    const duration = Number(parts[i].duration) || 0;
+    if (duration <= 0 || target < offset + duration || i === parts.length - 1) {
+      return { partIndex: i, time: Math.max(0, target - offset) };
+    }
+    offset += duration;
+  }
+  return { partIndex: parts.length - 1, time: 0 };
+}
+
+function playerItemForCourse(course) {
+  const existing = currentMediaItem(course.NewID);
+  if (existing) return existing;
+  return {
+    newId: String(course.NewID),
+    title: course.Title || '未命名录播',
+    courseName: course.CourseName || (window.LibraryAggregation ? window.LibraryAggregation.deriveCourseName(course) : ''),
+    teacher: course.Teachers || '',
+    startTime: course.StartTime || '',
+    duration: Number(course.Duration) || 0,
+    cover: course.Cover || '',
+    course,
+    tags: state.media.tags[String(course.NewID)] || [],
+    favorite: isFavorite(course.NewID),
+    position: 0,
+    completed: false,
+    local: false,
+    cached: false,
+    size: 0,
+  };
+}
+
+function buildMediaPlaylist(targetItem) {
+  if (!targetItem) return [];
+  const all = [...(state.media.items || [])];
+  if (!all.some((item) => item.newId === targetItem.newId)) all.push(targetItem);
+  const key = window.LibraryAggregation
+    ? window.LibraryAggregation.courseKey(targetItem.course || targetItem)
+    : `${targetItem.courseName}::${targetItem.teacher}`;
+  return all
+    .filter((item) => {
+      const itemKey = window.LibraryAggregation
+        ? window.LibraryAggregation.courseKey(item.course || item)
+        : `${item.courseName}::${item.teacher}`;
+      return itemKey === key;
+    })
+    .sort((a, b) => String(a.startTime || '').localeCompare(String(b.startTime || '')));
+}
+
+function enterPlayerTheater() {
+  state.page = 'player';
+  state.player.showLibrary = false;
+  updateNav();
+  updatePageChrome();
+  syncPageVisibility();
+  $('#playerLibraryView').classList.add('hidden');
+  $('#theaterView').classList.remove('hidden');
+}
+
+function setVideoLoading(loading, text = '正在缓冲…') {
+  const overlay = $('#videoLoading');
+  if (!overlay) return;
+  overlay.classList.toggle('hidden', !loading);
+  const label = $('#videoLoadingText');
+  if (label) label.textContent = text;
+}
+
+function updatePlayerControls() {
+  const video = $('#videoPlayer');
+  const playBtn = $('#playPauseBtn');
+  const center = $('#videoCenterPlay');
+  const shell = $('#videoShell');
+  if (!video || !playBtn || !center || !shell) return;
+  const playing = !video.paused && !video.ended;
+  playBtn.textContent = playing ? '⏸' : '▶';
+  center.classList.toggle('hidden', playing || state.player.loading);
+  shell.classList.toggle('is-playing', playing);
+  const muteBtn = $('#muteBtn');
+  if (muteBtn) muteBtn.textContent = video.muted || video.volume === 0 ? '🔇' : '🔊';
+  const setDisabled = (selector, disabled) => {
+    const node = $(selector);
+    if (node) node.disabled = disabled;
+  };
+  const index = state.player.playlist.findIndex((item) => item.newId === state.player.activeId);
+  setDisabled('#prevMediaBtn', index <= 0);
+  setDisabled('#nextMediaBtn', index < 0 || index >= state.player.playlist.length - 1);
+}
+
+function updateVideoTimeUI() {
+  const video = $('#videoPlayer');
+  if (!video) return;
+  const total = playerTotalDuration();
+  const overall = Math.min(total || Infinity, playerOverallPosition());
+  const playedRatio = total > 0 ? Math.max(0, Math.min(1, overall / total)) : 0;
+  const played = $('#seekPlayed');
+  const buffered = $('#seekBuffered');
+  const input = $('#seekInput');
+  if (played) played.style.width = `${playedRatio * 100}%`;
+  const offset = partOffset(state.player.partIndex);
+  let bufferEnd = offset + (Number(video.duration) || 0);
+  try {
+    if (video.buffered && video.buffered.length) bufferEnd = offset + video.buffered.end(video.buffered.length - 1);
+  } catch {
+    // ignore
+  }
+  if (buffered) buffered.style.width = `${total > 0 ? Math.max(playedRatio * 100, Math.min(100, (bufferEnd / total) * 100)) : 0}%`;
+  if (input && document.activeElement !== input) input.value = String(Math.round(playedRatio * 1000));
+  const timeLabel = $('#timeLabel');
+  if (timeLabel) timeLabel.textContent = `${humanDuration(overall)} / ${humanDuration(total)}`;
+  const partLabel = $('#partLabel');
+  if (partLabel) {
+    partLabel.classList.toggle('hidden', state.player.parts.length <= 1);
+    partLabel.textContent = state.player.parts.length > 1 ? `分段 ${state.player.partIndex + 1}/${state.player.parts.length}` : '';
+  }
+  updatePlayerControls();
+}
+
+function resetPlayerForNewItem() {
+  state.player.error = null;
+  state.player.refreshAttempts = 0;
+  state.player.pendingSeek = null;
+  $('#videoError').classList.add('hidden');
+  $('#videoShell').classList.remove('is-playing');
+}
+
+async function loadVideoPart(index, seekTime = 0, autoplay = true) {
+  const part = state.player.parts[index];
+  if (!part) return;
+  const video = $('#videoPlayer');
+  state.player.partIndex = index;
+  state.player.pendingSeek = seekTime > 0.15 ? seekTime : null;
+  state.player.shouldAutoplay = autoplay;
+  state.player.loading = true;
+  $('#videoError').classList.add('hidden');
+  setVideoLoading(true, seekTime > 0.15 ? '正在定位到上次观看位置…' : '正在缓冲课堂视频…');
+  video.src = part.url;
+  video.load();
+  updateVideoTimeUI();
+}
+
+async function startPlayback(item, source, { autoplay = true } = {}) {
+  const video = $('#videoPlayer');
+  if (!video || !source || !Array.isArray(source.parts) || !source.parts.length) {
+    throw new Error('这条录播没有可播放的视频分段。');
+  }
+  try { video.pause(); } catch { /* ignore */ }
+  resetPlayerForNewItem();
+  state.player.activeId = String(item.newId);
+  state.player.item = item;
+  state.player.parts = source.parts;
+  state.player.partIndex = 0;
+  state.player.totalDuration = Number(source.duration) || source.parts.reduce((sum, part) => sum + (Number(part.duration) || 0), 0);
+  state.player.streamId = source.streamId || null;
+  state.player.cacheTaskId = source.cacheTaskId || null;
+  state.player.caching = Boolean(source.caching);
+  state.player.local = source.mode === 'local';
+  state.player.stream = source.mode === 'stream';
+  state.player.playlist = buildMediaPlaylist(item);
+  state.player.loading = true;
+  enterPlayerTheater();
+  $('#theaterView').classList.remove('hidden');
+  $('#playerLibraryView').classList.add('hidden');
+  const saved = Number(item.position) || 0;
+  let targetPart = 0;
+  let seekTime = 0;
+  if (saved > 0 && saved < state.player.totalDuration - 3) {
+    const mapped = mapOverallToPart(saved);
+    targetPart = mapped.partIndex;
+    seekTime = mapped.time;
+  }
+  const rate = Math.max(0.25, Math.min(4, Number(item.playbackRate) || 1));
+  const rateSelect = $('#playbackRateSelect');
+  if (rateSelect) rateSelect.value = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].includes(rate) ? String(rate) : '1';
+  video.playbackRate = rate;
+  renderTheaterMeta();
+  loadSummaryForActive();
+  await loadVideoPart(targetPart, seekTime, autoplay);
+}
+
+async function playMedia(newId, { autoplay = true } = {}) {
+  const item = currentMediaItem(newId);
+  if (!item) {
+    showToast('这条录播还没有本地文件，可返回课程库或课程聚合详情点击“直接播放”。', 'info');
+    return;
+  }
+  try {
+    const source = await api.getPlaybackSource(item.newId);
+    await startPlayback(item, source, { autoplay });
+  } catch (error) {
+    showToast(cleanError(error), 'error');
+  }
+}
+
+async function playProgressive(course, mode = 'auto') {
+  const item = playerItemForCourse(course);
+  try {
+    setVideoLoading(true, '正在建立直接播放会话…');
+    const result = await api.startProgressive(course, mode);
+    if (result.local && result.playback) {
+      await startPlayback(currentMediaItem(course.NewID) || item, result.playback, { autoplay: true });
+      return;
+    }
+    if (!result.stream) throw new Error('直接播放服务没有返回可播放分段。');
+    const source = {
+      mode: 'stream',
+      streamId: result.stream.streamId,
+      cacheTaskId: result.cacheTaskId || null,
+      caching: Boolean(result.caching),
+      duration: result.stream.duration || item.duration || 0,
+      parts: result.stream.parts,
+    };
+    item.duration = item.duration || source.duration;
+    await startPlayback(item, source, { autoplay: true });
+    showToast(result.caching ? '直接播放已开始，后台同时缓存整节录播' : '直接播放已开始（可在 AI 设置旁开启“边播边存”）', 'success');
+    if (result.caching) scheduleMediaReload();
+  } catch (error) {
+    setVideoLoading(false);
+    if (isAuthError(error)) handleAuthExpired(cleanError(error));
+    else if (isWebVpnAuthError(error)) openWebVpnModal({ afterAuth: 'player', error: cleanError(error), check: false });
+    else showToast(cleanError(error), 'error');
+  }
+}
+
+function pauseVideoForNavigation() {
+  const video = $('#videoPlayer');
+  if (video && !video.paused) {
+    try { video.pause(); } catch { /* ignore */ }
+  }
+  savePlayerProgress(true);
+}
+
+async function showPlayerLibrary() {
+  pauseVideoForNavigation();
+  state.player.showLibrary = true;
+  renderPlayerPage();
+  loadMedia({ silent: true });
+}
+
+function renderPlayerPage() {
+  if (state.page !== 'player') return;
+  const inTheater = !state.player.showLibrary && Boolean(state.player.activeId);
+  $('#playerLibraryView').classList.toggle('hidden', inTheater);
+  $('#theaterView').classList.toggle('hidden', !inTheater);
+  if (!inTheater) {
+    renderPlayerLibrary();
+    return;
+  }
+  renderTheaterMeta();
+  renderSummary();
+  updateVideoTimeUI();
+}
+
+function renderTheaterMeta() {
+  const item = state.player.item || currentMediaItem(state.player.activeId);
+  if (!item) return;
+  state.player.item = item;
+  const id = state.player.activeId;
+  $('#theaterTitle').textContent = shortTitle(item.title);
+  $('#theaterMeta').textContent = [item.courseName, item.teacher, item.startTime ? formatDateTime(item.startTime) : ''].filter(Boolean).join(' · ') || '本地媒体';
+  $('#theaterHeaderTitle').textContent = shortTitle(item.title);
+  $('#theaterCourseLabel').textContent = item.courseName || 'NOW PLAYING';
+  const favBtn = $('#theaterFavBtn');
+  const fav = isFavorite(id);
+  favBtn.classList.toggle('active', fav);
+  favBtn.textContent = fav ? '★' : '☆';
+  favBtn.title = fav ? '取消收藏' : '收藏';
+  const modeBadge = $('#playerModeBadge');
+  modeBadge.textContent = state.player.stream
+    ? (state.player.caching ? '边下边播' : '在线播放')
+    : (item.cached && !item.local ? '播放缓存' : '本地播放');
+  const resumeInfo = $('#playerResumeInfo');
+  if (item.completed) {
+    resumeInfo.innerHTML = `已看完 · 可重新播放<button data-player-action="restart" type="button">从头播放</button>`;
+  } else if (Number(item.position) > 0) {
+    resumeInfo.innerHTML = `上次看到 ${humanDuration(item.position)}<button data-player-action="restart" type="button">从头播放</button>`;
+  } else {
+    resumeInfo.innerHTML = '';
+  }
+  const tags = state.media.tags[id] || item.tags || [];
+  $('#theaterTags').innerHTML = tags.length ? tagChipsHtml(tags, { removable: true }) : '<span class="agg-progress-text">还没有标签，添加一个方便以后检索。</span>';
+  const cacheParts = [];
+  const media = currentMediaItem(id) || item;
+  if (media.local) cacheParts.push(`<span class="cache-pill good">已下载 · ${humanSize(media.localSize || media.size || 0)}</span>`);
+  if (media.cached) cacheParts.push(`<span class="cache-pill blue">播放缓存 · ${humanSize(media.cacheSize || 0)}</span>`);
+  const cacheTask = (state.media.cacheTasks || []).find((task) => task.id === state.player.cacheTaskId)
+    || (state.media.cacheTasks || []).find((task) => String(task.newId) === String(id));
+  if (cacheTask && cacheTask.state !== 'completed') {
+    cacheParts.push(`<span class="cache-pill">${escapeHtml(CACHE_STATE_LABELS[cacheTask.state] || cacheTask.state)} · ${cacheTaskPercent(cacheTask)}%</span>`);
+  }
+  if (state.player.stream && state.player.caching && !cacheTask) {
+    cacheParts.push('<span class="cache-pill blue">后台缓存准备中…</span>');
+  }
+  if (!media.cached && !media.local && !cacheTask && !state.player.caching) {
+    cacheParts.push('<button class="tiny-btn" data-player-action="cache" type="button">缓存本节</button>');
+  } else if (!media.cached && media.local) {
+    cacheParts.push('<span class="cache-pill">已从本地下载文件播放</span>');
+  } else if (media.cached && !media.local) {
+    cacheParts.push('<span class="cache-pill">可离线播放</span>');
+  }
+  if (media.cached && media.cacheTaskId) {
+    cacheParts.push('<button class="tiny-btn" data-player-action="remove-cache" type="button">移除缓存</button>');
+  }
+  $('#playerCacheRow').innerHTML = cacheParts.join('');
+  $('#playlistMeta').textContent = state.player.playlist.length
+    ? `${shortTitle(item.courseName || item.title)} · ${state.player.playlist.length} 节本地可播`
+    : '同课程没有其他本地视频';
+  $('#playlistItems').innerHTML = state.player.playlist.map((entry, index) => {
+    const active = entry.newId === id;
+    const pct = mediaProgressPercent(entry);
+    return `<button class="playlist-item ${active ? 'active' : ''}" data-action="playlist-play" data-id="${escapeHtml(entry.newId)}" type="button">
+      <span class="playlist-index">${active ? '▶' : index + 1}</span>
+      <span class="playlist-copy"><strong>${escapeHtml(shortTitle(entry.title))}</strong><small>${escapeHtml(formatDateTime(entry.startTime))} · ${pct ? `已看 ${pct}%` : humanDuration(entry.duration)}</small></span>
+      <small>${escapeHtml(humanDuration(entry.duration))}</small>
+    </button>`;
+  }).join('');
+  updatePlayerControls();
+}
+
+function savePlayerProgress(force = false) {
+  if (!state.player.activeId || !state.player.parts.length) return;
+  const now = Date.now();
+  if (!force && now - state.player.lastSavedAt < 4000) return;
+  state.player.lastSavedAt = now;
+  const video = $('#videoPlayer');
+  const duration = playerTotalDuration();
+  const position = playerOverallPosition();
+  if (!Number.isFinite(position) || duration <= 0) return;
+  const completed = Boolean(video && video.ended && state.player.partIndex === state.player.parts.length - 1)
+    || position >= duration * 0.985;
+  const newId = state.player.activeId;
+  api.updatePlayback({
+    newId,
+    position,
+    duration,
+    playbackRate: Number(video?.playbackRate) || 1,
+    completed,
+  }).then((playback) => {
+    const item = currentMediaItem(newId);
+    if (item) Object.assign(item, playback);
+    if (state.player.item && state.player.activeId === newId) Object.assign(state.player.item, playback);
+  }).catch(() => {});
+}
+
+async function seekToOverall(seconds, autoplay = null) {
+  const video = $('#videoPlayer');
+  if (!video || !state.player.parts.length) return;
+  const total = playerTotalDuration();
+  const target = Math.max(0, Math.min(Math.max(0, total - 0.15), Number(seconds) || 0));
+  const mapped = mapOverallToPart(target);
+  const shouldPlay = autoplay === null ? !video.paused : Boolean(autoplay);
+  if (mapped.partIndex !== state.player.partIndex) {
+    await loadVideoPart(mapped.partIndex, mapped.time, shouldPlay);
+  } else {
+    try { video.currentTime = mapped.time; } catch { /* ignore */ }
+    if (shouldPlay && video.paused) video.play().catch(() => {});
+    updateVideoTimeUI();
+  }
+}
+
+function togglePlayback() {
+  const video = $('#videoPlayer');
+  if (!video || !video.src) return;
+  if (video.paused || video.ended) video.play().catch(() => {});
+  else video.pause();
+}
+
+async function retryPlayerVideo() {
+  const video = $('#videoPlayer');
+  if (!state.player.parts.length) return;
+  const localTime = Number(video?.currentTime) || 0;
+  if (state.player.stream && state.player.streamId && state.player.refreshAttempts < 1) {
+    state.player.refreshAttempts += 1;
+    try {
+      const manifest = await api.refreshProgressive(state.player.streamId);
+      state.player.parts = manifest.parts;
+      state.player.totalDuration = manifest.duration || state.player.totalDuration;
+      setVideoLoading(true, '正在刷新播放链接…');
+      await loadVideoPart(state.player.partIndex, localTime, true);
+      return;
+    } catch {
+      // 落到统一错误提示
+    }
+  }
+  $('#videoError').classList.add('hidden');
+  await loadVideoPart(state.player.partIndex, localTime, true);
+}
+
+// ------------------------------------------------------------------ AI summary
+function parseSummaryTimestamp(value) {
+  const parts = String(value || '').split(':').map((part) => Number(part));
+  if (!parts.length || parts.some((part) => !Number.isFinite(part))) return null;
+  if (parts.length === 2) return parts[0] * 60 + parts[1];
+  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  return null;
+}
+
+function resetActiveSummary(newId = null) {
+  state.player.summary = { newId, loading: false, progress: 0, status: '', message: '', error: '', result: null };
+}
+
+async function loadSummaryForActive() {
+  const newId = state.player.activeId;
+  resetActiveSummary(newId);
+  renderSummary();
+  if (!newId) return;
+  try {
+    const cached = await api.getSummary(newId);
+    if (!cached || state.player.activeId !== newId) return;
+    state.player.summary = { newId, loading: false, progress: 1, status: 'done', message: '', error: '', result: cached };
+  } catch {
+    // 摘要缓存读取失败不阻断播放
+  }
+  renderSummary();
+}
+
+async function startSummaryGeneration(force = false) {
+  const newId = state.player.activeId;
+  if (!newId) return;
+  if (!currentMediaItem(newId)) {
+    showToast('请等待本地缓存完成后再生成 AI 摘要。', 'info');
+    return;
+  }
+  try {
+    const summary = state.player.summary;
+    state.player.summary = { newId, loading: true, progress: summary.progress || 0, status: 'running', message: '正在启动摘要任务…', error: '', result: force ? null : summary.result };
+    renderSummary();
+    await api.generateSummary(newId, force);
+  } catch (error) {
+    state.player.summary = { ...state.player.summary, loading: false, status: 'error', error: cleanError(error), message: cleanError(error) };
+    renderSummary();
+    showToast(cleanError(error), 'error');
+  }
+}
+
+function handleSummaryUpdate(payload) {
+  if (!payload || String(payload.newId) !== String(state.player.activeId)) return;
+  const previous = state.player.summary;
+  if (payload.status === 'done') {
+    state.player.summary = {
+      newId: String(payload.newId),
+      loading: false,
+      progress: 1,
+      status: 'done',
+      message: '',
+      error: '',
+      result: payload.result || previous.result,
+    };
+  } else if (payload.status === 'error') {
+    state.player.summary = {
+      ...previous,
+      loading: false,
+      status: 'error',
+      error: payload.error || payload.message || '摘要生成失败',
+      message: payload.error || payload.message || '摘要生成失败',
+    };
+  } else if (payload.status === 'cancelled') {
+    state.player.summary = { ...previous, loading: false, status: 'cancelled', message: '已取消生成摘要。' };
+  } else {
+    state.player.summary = {
+      ...previous,
+      loading: true,
+      status: 'running',
+      progress: Number(payload.progress) || 0,
+      message: payload.message || '正在生成摘要…',
+      error: '',
+    };
+  }
+  renderSummary();
+}
+
+function summaryResultMarkup(result) {
+  if (!result) return '';
+  const meta = result.meta || {};
+  const metaChips = [
+    meta.model ? `模型 ${meta.model}` : '',
+    meta.frameCount ? `${meta.frameCount} 张关键帧` : '',
+    meta.transcriptUsed ? '包含语音转写' : (meta.transcriptNote ? '仅画面分析' : ''),
+    meta.createdAt ? formatLocalDateTime(meta.createdAt) : '',
+  ].filter(Boolean);
+  const keyPoints = (result.keyPoints || []).map((item) => `<li>${escapeHtml(item)}</li>`).join('');
+  const sections = (result.sections || []).map((section) => {
+    const seconds = parseSummaryTimestamp(section.start);
+    const range = [section.start, section.end].filter(Boolean).join('–');
+    return `<div class="summary-section-item">
+      <div><strong>${escapeHtml(section.title)}</strong>${seconds != null ? `<button class="summary-seek-btn" data-player-action="seek" data-seconds="${seconds}" type="button">${escapeHtml(range || section.start)} ▶</button>` : (range ? `<small>${escapeHtml(range)}</small>` : '')}</div>
+      <p>${escapeHtml(section.summary)}</p>
+    </div>`;
+  }).join('');
+  const terms = (result.terms || []).map((item) => `<div class="summary-term"><strong>${escapeHtml(item.term)}</strong>：${escapeHtml(item.explanation)}</div>`).join('');
+  const questions = (result.questions || []).map((item) => `<li>${escapeHtml(item)}</li>`).join('');
+  return `<div class="summary-result">
+    <p class="summary-overview">${escapeHtml(result.overview || '')}</p>
+    ${metaChips.length ? `<div class="summary-meta-line">${metaChips.map((chip) => `<span class="cache-pill">${escapeHtml(chip)}</span>`).join('')}</div>` : ''}
+    ${meta.transcriptNote ? `<div class="summary-limitation">语音转写：${escapeHtml(meta.transcriptNote)}</div>` : ''}
+    <div class="summary-grid">
+      ${keyPoints ? `<section class="summary-block"><h4>关键知识点</h4><ul>${keyPoints}</ul></section>` : ''}
+      ${questions ? `<section class="summary-block"><h4>自测问题</h4><ol>${questions}</ol></section>` : ''}
+    </div>
+    ${sections ? `<section class="summary-block" style="margin-top:11px"><h4>课堂时间线</h4><div class="summary-section-list">${sections}</div></section>` : ''}
+    ${terms ? `<section class="summary-block" style="margin-top:11px"><h4>术语与解释</h4><div class="summary-terms">${terms}</div></section>` : ''}
+    ${result.limitations ? `<div class="summary-limitation">说明：${escapeHtml(result.limitations)}</div>` : ''}
+    <div class="summary-limitation">AI 生成内容仅供复习参考，请核对关键公式、数字与课堂原文。</div>
+  </div>`;
+}
+
+function renderSummary() {
+  if (state.page !== 'player' || state.player.showLibrary) return;
+  const summary = state.player.summary;
+  const status = $('#summaryStatus');
+  const resultHost = $('#summaryResult');
+  const button = $('#generateSummaryBtn');
+  if (!status || !resultHost || !button) return;
+  const hasLocal = Boolean(currentMediaItem(state.player.activeId));
+  button.disabled = Boolean(summary.loading) || !hasLocal;
+  button.textContent = summary.loading ? '生成中…' : summary.result ? '重新生成' : '生成摘要';
+  if (!hasLocal) {
+    status.classList.remove('hidden', 'error');
+    status.innerHTML = state.player.caching || state.player.cacheTaskId
+      ? '正在在线播放并后台缓存；缓存完成后即可生成 AI 摘要。'
+      : '当前是在线直接播放，尚未保存到本地；点击上方“缓存本节”完成缓存后即可生成 AI 摘要。';
+    resultHost.innerHTML = '';
+    return;
+  }
+  if (summary.loading) {
+    status.classList.remove('hidden', 'error');
+    status.innerHTML = `${escapeHtml(summary.message || '正在生成摘要…')} <button class="tiny-btn" data-player-action="cancel-summary" type="button">取消</button><div class="summary-progress"><span style="width:${Math.round((summary.progress || 0) * 100)}%"></span></div>`;
+  } else if (summary.status === 'error') {
+    status.classList.remove('hidden');
+    status.classList.add('error');
+    status.textContent = summary.error || '摘要生成失败，请稍后重试。';
+  } else if (summary.status === 'cancelled') {
+    status.classList.remove('hidden', 'error');
+    status.textContent = summary.message || '已取消生成摘要。';
+  } else {
+    status.classList.add('hidden');
+    status.innerHTML = '';
+  }
+  resultHost.innerHTML = summary.result ? summaryResultMarkup(summary.result) : '';
+}
+
+function openSummarySettings() {
+  state.summarySettings.open = true;
+  $('#summaryBackdrop').classList.remove('hidden');
+  $('#summaryBackdrop').setAttribute('aria-hidden', 'false');
+  setSummarySettingsStatus('正在读取设置…');
+  api.getSummarySettings().then((settings) => {
+    if (!state.summarySettings.open) return;
+    $('#summaryBaseUrl').value = settings.baseUrl || '';
+    $('#summaryChatModel').value = settings.chatModel || '';
+    $('#summaryTranscribeModel').value = settings.transcribeModel || '';
+    $('#summaryMaxFrames').value = String(settings.maxFrames || 24);
+    $('#summaryFrameInterval').value = String(settings.frameIntervalSec || 0);
+    $('#summaryApiKey').value = '';
+    $('#summaryClearApiKey').checked = false;
+    setSummarySettingsStatus(settings.hasApiKey ? '已保存 API Key（留空则不修改）。' : '当前未保存 API Key；本机 Magpie 网关通常不需要 Key。');
+  }).catch((error) => setSummarySettingsStatus(cleanError(error), 'error'));
+}
+
+function closeSummarySettings() {
+  state.summarySettings.open = false;
+  $('#summaryBackdrop').classList.add('hidden');
+  $('#summaryBackdrop').setAttribute('aria-hidden', 'true');
+}
+
+function setSummarySettingsStatus(text, type = '') {
+  const node = $('#summarySettingsStatus');
+  if (!node) return;
+  node.textContent = text || '';
+  node.className = `summary-settings-status ${type}`.trim();
+}
+
+async function loadSummaryModels() {
+  const button = $('#loadModelsBtn');
+  button.disabled = true;
+  setSummarySettingsStatus('正在连接 LLM 服务并读取模型列表…');
+  try {
+    const models = await api.listSummaryModels();
+    state.summarySettings.models = models;
+    $('#summaryModelList').innerHTML = models.map((model) => `<option value="${escapeHtml(model.id)}">${escapeHtml(model.displayName || model.id)}</option>`).join('');
+    setSummarySettingsStatus(models.length
+      ? `已加载 ${models.length} 个模型，可在“视觉/摘要模型”输入框中选择或手动填写。`
+      : '服务连接成功，但没有返回模型。', 'success');
+  } catch (error) {
+    setSummarySettingsStatus(cleanError(error), 'error');
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function saveSummarySettingsFromForm(event) {
+  event.preventDefault();
+  if (state.summarySettings.saving) return;
+  state.summarySettings.saving = true;
+  setSummarySettingsStatus('正在保存设置…');
+  try {
+    const patch = {
+      baseUrl: $('#summaryBaseUrl').value.trim(),
+      chatModel: $('#summaryChatModel').value.trim(),
+      transcribeModel: $('#summaryTranscribeModel').value.trim(),
+      maxFrames: Number($('#summaryMaxFrames').value),
+      frameIntervalSec: Number($('#summaryFrameInterval').value),
+    };
+    const apiKey = $('#summaryApiKey').value;
+    if ($('#summaryClearApiKey').checked) patch.apiKey = '';
+    else if (apiKey.trim()) patch.apiKey = apiKey.trim();
+    const saved = await api.saveSummarySettings(patch);
+    $('#summaryApiKey').value = '';
+    $('#summaryClearApiKey').checked = false;
+    setSummarySettingsStatus(saved.hasApiKey ? '设置已保存，API Key 已在系统安全存储中加密保存。' : '设置已保存。', 'success');
+    showToast('AI 摘要设置已保存', 'success');
+    closeSummarySettings();
+  } catch (error) {
+    setSummarySettingsStatus(cleanError(error), 'error');
+  } finally {
+    state.summarySettings.saving = false;
+  }
+}
+
+// ------------------------------------------------------------------ favorite sync helper
+function refreshFavoriteDependents() {
+  const favoriteSet = new Set((state.favorites || []).map((item) => String(item.NewID)));
+  for (const item of state.media.items || []) item.favorite = favoriteSet.has(String(item.newId));
+  if (state.media.loaded) loadMedia({ silent: true });
+  if (state.aggregation.loaded) refreshAggregationData();
+  if (state.page === 'aggregation') renderAggregation();
+  if (state.page === 'player') {
+    if (state.player.showLibrary) renderPlayerLibrary();
+    else renderTheaterMeta();
+  }
+}
+
+function findAggregationLecture(id) {
+  for (const group of state.aggregation.groups || []) {
+    const lecture = (group.lectures || []).find((item) => String(item.NewID) === String(id));
+    if (lecture) return lecture;
+  }
+  return null;
+}
+
+function handleVideoLoadedMetadata() {
+  const video = $('#videoPlayer');
+  if (!video) return;
+  if (state.player.pendingSeek != null) {
+    const target = Math.max(0, Math.min(state.player.pendingSeek, Math.max(0, (Number(video.duration) || 0) - 0.2)));
+    try { video.currentTime = target; } catch { /* ignore */ }
+    state.player.pendingSeek = null;
+  }
+  if (state.player.shouldAutoplay) {
+    state.player.shouldAutoplay = false;
+    video.play().catch(() => {
+      state.player.loading = false;
+      setVideoLoading(false);
+      updatePlayerControls();
+    });
+  }
+  updateVideoTimeUI();
+}
+
+function handleVideoEnded() {
+  savePlayerProgress(true);
+  if (state.player.partIndex < state.player.parts.length - 1) {
+    loadVideoPart(state.player.partIndex + 1, 0, true);
+    return;
+  }
+  state.player.loading = false;
+  updatePlayerControls();
+  if (state.settings.autoplayNext === false) return;
+  const index = state.player.playlist.findIndex((item) => String(item.newId) === String(state.player.activeId));
+  if (index >= 0 && index < state.player.playlist.length - 1) {
+    setTimeout(() => {
+      const next = state.player.playlist[index + 1];
+      if (next && state.page === 'player') playMedia(next.newId);
+    }, 350);
+  }
+}
+
+function showVideoError(message) {
+  state.player.loading = false;
+  setVideoLoading(false);
+  $('#videoErrorTitle').textContent = state.player.stream ? '在线播放暂时中断' : '播放遇到问题';
+  $('#videoErrorText').textContent = message || '请检查本地文件、网络连接或重新尝试。';
+  $('#videoError').classList.remove('hidden');
+  updatePlayerControls();
+}
+
+function handleVideoError() {
+  const video = $('#videoPlayer');
+  if (!state.player.activeId) return;
+  if (state.player.stream && state.player.streamId && state.player.refreshAttempts < 1) {
+    state.player.refreshAttempts += 1;
+    retryPlayerVideo();
+    return;
+  }
+  const detail = video && video.error ? `媒体错误代码 ${video.error.code}` : '';
+  showVideoError(`无法解码或连接这个视频${detail ? `（${detail}）` : ''}。可以点击重试，或返回媒体库选择其他录播。`);
 }
 
 // ------------------------------------------------------------------ event wiring
@@ -1562,6 +2853,7 @@ $('#detailDrawer').addEventListener('click', async (event) => {
     else if (action === 'toggle-favorite') toggleFavorite(state.detail.course);
     else if (action === 'select-mode') selectMode(actionNode.dataset.mode);
     else if (action === 'retry-detail') loadDetail(state.detail.course);
+    else if (action === 'play-now') playCurrentFromDrawer();
     else if (action === 'enqueue') enqueueCurrent();
     else if (action === 'change-dir') chooseDownloadDir();
     return;
@@ -1574,6 +2866,10 @@ $('#drawerBackdrop').addEventListener('click', (event) => {
 });
 
 document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && state.summarySettings.open) {
+    closeSummarySettings();
+    return;
+  }
   if (event.key === 'Escape' && state.webvpnModal.open) {
     closeWebVpnModal();
     return;
@@ -1581,8 +2877,48 @@ document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape' && state.detail.open) closeDrawer();
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f' && !$('#mainView').classList.contains('hidden')) {
     event.preventDefault();
-    $('#searchInput').focus();
-    $('#searchInput').select();
+    const targetSelector = state.page === 'aggregation'
+      ? '#aggSearchInput'
+      : (state.page === 'player' && state.player.showLibrary ? '#playerSearchInput' : '#searchInput');
+    const target = $(targetSelector) || $('#searchInput');
+    target.focus();
+    target.select();
+    return;
+  }
+  if (state.page === 'player' && !state.player.showLibrary && state.player.activeId) {
+    const editable = event.target.closest('input, textarea, select, button, [contenteditable="true"]');
+    if (editable || event.ctrlKey || event.metaKey || event.altKey) return;
+    const video = $('#videoPlayer');
+    const key = event.key.toLowerCase();
+    if (key === ' ' || key === 'k') {
+      event.preventDefault();
+      togglePlayback();
+    } else if (key === 'arrowleft') {
+      event.preventDefault();
+      seekToOverall(playerOverallPosition() - 5, !video.paused);
+    } else if (key === 'arrowright') {
+      event.preventDefault();
+      seekToOverall(playerOverallPosition() + 5, !video.paused);
+    } else if (key === 'j') {
+      event.preventDefault();
+      seekToOverall(playerOverallPosition() - 10, !video.paused);
+    } else if (key === 'l') {
+      event.preventDefault();
+      seekToOverall(playerOverallPosition() + 10, !video.paused);
+    } else if (key === 'arrowup') {
+      event.preventDefault();
+      video.volume = Math.min(1, video.volume + 0.05);
+    } else if (key === 'arrowdown') {
+      event.preventDefault();
+      video.volume = Math.max(0, video.volume - 0.05);
+    } else if (key === 'm') {
+      event.preventDefault();
+      video.muted = !video.muted;
+    } else if (key === 'f') {
+      event.preventDefault();
+      if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+      else $('#videoShell').requestFullscreen().catch(() => {});
+    }
   }
 });
 
@@ -1617,6 +2953,379 @@ $('#downloadsGrid').addEventListener('click', async (event) => {
   }
 });
 
+// ------------------------------------------------------------------ new feature event wiring
+$('#aggSearchInput').addEventListener('input', (event) => {
+  state.aggregation.query = event.target.value || '';
+  renderAggregation();
+});
+
+$('#aggSortSelect').addEventListener('change', (event) => {
+  state.aggregation.sort = event.target.value || 'recent';
+  renderAggregation();
+});
+
+$('#aggregationView').addEventListener('click', async (event) => {
+  const actionNode = event.target.closest('[data-agg-action]');
+  if (!actionNode) return;
+  const action = actionNode.dataset.aggAction;
+  if (action === 'back') {
+    closeAggregationDetail();
+    return;
+  }
+  if (action === 'open') {
+    openAggregationDetail(actionNode.dataset.key);
+    return;
+  }
+  if (action === 'retry-aggregation') {
+    await loadAggregation(true);
+    return;
+  }
+  const id = actionNode.dataset.id;
+  const lecture = findAggregationLecture(id);
+  if (!lecture) return;
+  if (action === 'detail') openDrawer(lecture);
+  else if (action === 'favorite') toggleFavorite(lecture);
+  else if (action === 'cache') cacheLecture(lecture, modeForLecture(id));
+  else if (action === 'play') playLecture(lecture, modeForLecture(id));
+});
+
+$('#aggregationView').addEventListener('keydown', (event) => {
+  if (event.key !== 'Enter' && event.key !== ' ') return;
+  const card = event.target.closest('.agg-card');
+  if (!card) return;
+  event.preventDefault();
+  openAggregationDetail(card.dataset.key);
+});
+
+$('#aggregationView').addEventListener('change', (event) => {
+  const select = event.target.closest('[data-agg-mode]');
+  if (!select) return;
+  state.aggregation.modes[select.dataset.id] = select.value === 'VGA' ? 'VGA' : 'auto';
+});
+
+$('#playerScopeChips').addEventListener('click', (event) => {
+  const chip = event.target.closest('[data-scope]');
+  if (!chip) return;
+  state.player.scope = chip.dataset.scope;
+  renderPlayerLibrary();
+});
+
+let playerSearchTimer = null;
+$('#playerSearchInput').addEventListener('input', (event) => {
+  state.player.query = event.target.value || '';
+  clearTimeout(playerSearchTimer);
+  playerSearchTimer = setTimeout(() => {
+    if (state.page === 'player' && state.player.showLibrary) renderPlayerLibrary();
+  }, 100);
+});
+
+$('#playerTagFilters').addEventListener('click', (event) => {
+  const chip = event.target.closest('[data-action="filter-tag"]');
+  if (!chip) return;
+  const tag = chip.dataset.tag;
+  state.player.tag = state.player.tag === tag ? null : tag;
+  renderPlayerLibrary();
+});
+
+$('#playerLibraryGrid').addEventListener('click', (event) => {
+  const node = event.target.closest('[data-action]');
+  if (!node) return;
+  const action = node.dataset.action;
+  if (action === 'play-media') playMedia(node.dataset.id);
+  else if (action === 'goto-aggregation') switchPage('aggregation');
+  else if (action === 'goto-courses') switchPage('courses');
+  else if (action === 'reload-media') loadMedia();
+  else if (action === 'reset-player-filter') {
+    state.player.scope = 'all';
+    state.player.query = '';
+    state.player.tag = null;
+    $('#playerSearchInput').value = '';
+    renderPlayerLibrary();
+  }
+});
+
+$('#playerLibraryGrid').addEventListener('keydown', (event) => {
+  if (event.key !== 'Enter' && event.key !== ' ') return;
+  const card = event.target.closest('.media-card');
+  if (!card) return;
+  event.preventDefault();
+  playMedia(card.dataset.id);
+});
+
+$('#cacheQueueSection').addEventListener('click', async (event) => {
+  const button = event.target.closest('[data-cache-action]');
+  if (!button) return;
+  button.disabled = true;
+  try {
+    const action = button.dataset.cacheAction;
+    const id = button.dataset.id;
+    if (action === 'pause') await api.pauseCache(id);
+    else if (action === 'resume') await api.resumeCache(id);
+    else if (action === 'remove') await api.removeCache(id);
+    scheduleMediaReload();
+  } catch (error) {
+    if (isAuthError(error)) handleAuthExpired(cleanError(error));
+    else if (isWebVpnAuthError(error)) openWebVpnModal({ afterAuth: 'player', error: cleanError(error), check: false });
+    else showToast(cleanError(error), 'error');
+  }
+});
+
+async function updatePlaybackPreferences(patch) {
+  try {
+    const settings = await api.updateSettings(patch);
+    state.settings = { ...state.settings, ...settings };
+    if (patch.progressivePlayback !== undefined) {
+      showToast(patch.progressivePlayback ? '已开启边播边存：直接播放时会在后台缓存整节录播' : '已关闭边播边存：仍可直接在线播放，只有点击“仅缓存”才保存到本地', 'success');
+    } else if (patch.autoplayNext !== undefined) {
+      showToast(patch.autoplayNext ? '已开启同课程自动连播' : '已关闭自动连播', 'info');
+    }
+    if (state.aggregation.loaded) refreshAggregationData();
+  } catch (error) {
+    showToast(cleanError(error), 'error');
+    renderPlayerLibrary();
+  }
+}
+
+$('#progressiveToggle').addEventListener('change', (event) => updatePlaybackPreferences({ progressivePlayback: event.target.checked }));
+$('#autoplayNextToggle').addEventListener('change', (event) => updatePlaybackPreferences({ autoplayNext: event.target.checked }));
+
+$('#summarySettingsBtn').addEventListener('click', openSummarySettings);
+$('#summarySettingsInline').addEventListener('click', openSummarySettings);
+$('#summaryModalClose').addEventListener('click', closeSummarySettings);
+$('#summarySettingsCancel').addEventListener('click', closeSummarySettings);
+$('#summaryBackdrop').addEventListener('click', (event) => {
+  if (event.target === $('#summaryBackdrop')) closeSummarySettings();
+});
+$('#loadModelsBtn').addEventListener('click', loadSummaryModels);
+$('#summarySettingsForm').addEventListener('submit', saveSummarySettingsFromForm);
+
+const video = $('#videoPlayer');
+const volumeInput = $('#volumeInput');
+const savedVolumeRaw = localStorage.getItem('buct.player.volume');
+const savedVolume = savedVolumeRaw === null ? 1 : Number(savedVolumeRaw);
+video.volume = Number.isFinite(savedVolume) ? Math.max(0, Math.min(1, savedVolume)) : 1;
+video.muted = localStorage.getItem('buct.player.muted') === '1';
+volumeInput.value = String(video.volume);
+
+video.addEventListener('loadedmetadata', handleVideoLoadedMetadata);
+video.addEventListener('canplay', () => {
+  state.player.loading = false;
+  setVideoLoading(false);
+  updateVideoTimeUI();
+});
+video.addEventListener('playing', () => {
+  state.player.loading = false;
+  setVideoLoading(false);
+  $('#videoError').classList.add('hidden');
+  updatePlayerControls();
+});
+video.addEventListener('waiting', () => {
+  if (state.player.stream) setVideoLoading(true, '网络缓冲中…');
+});
+video.addEventListener('play', () => {
+  state.player.loading = false;
+  setVideoLoading(false);
+  updatePlayerControls();
+});
+video.addEventListener('pause', () => {
+  updatePlayerControls();
+  savePlayerProgress(true);
+});
+video.addEventListener('timeupdate', () => {
+  updateVideoTimeUI();
+  savePlayerProgress(false);
+});
+video.addEventListener('progress', updateVideoTimeUI);
+video.addEventListener('ended', handleVideoEnded);
+video.addEventListener('error', handleVideoError);
+video.addEventListener('volumechange', () => {
+  if (volumeInput) volumeInput.value = String(video.muted ? 0 : video.volume);
+  localStorage.setItem('buct.player.volume', String(video.volume));
+  localStorage.setItem('buct.player.muted', video.muted ? '1' : '0');
+  updatePlayerControls();
+});
+video.addEventListener('ratechange', () => {
+  const select = $('#playbackRateSelect');
+  if (select) select.value = String(video.playbackRate);
+});
+
+$('#playPauseBtn').addEventListener('click', togglePlayback);
+$('#videoCenterPlay').addEventListener('click', togglePlayback);
+video.addEventListener('click', togglePlayback);
+video.addEventListener('dblclick', async () => {
+  try {
+    if (document.fullscreenElement) await document.exitFullscreen();
+    else await $('#videoShell').requestFullscreen();
+  } catch { /* ignore */ }
+});
+$('#skipBackBtn').addEventListener('click', () => seekToOverall(playerOverallPosition() - 10, !video.paused));
+$('#skipForwardBtn').addEventListener('click', () => seekToOverall(playerOverallPosition() + 10, !video.paused));
+$('#seekInput').addEventListener('input', (event) => {
+  const total = playerTotalDuration();
+  const ratio = Math.max(0, Math.min(1, Number(event.target.value) / 1000));
+  const played = $('#seekPlayed');
+  if (played) played.style.width = `${ratio * 100}%`;
+  const label = $('#timeLabel');
+  if (label) label.textContent = `${humanDuration(ratio * total)} / ${humanDuration(total)}`;
+});
+$('#seekInput').addEventListener('change', (event) => {
+  const total = playerTotalDuration();
+  const ratio = Math.max(0, Math.min(1, Number(event.target.value) / 1000));
+  seekToOverall(ratio * total, !video.paused);
+});
+$('#muteBtn').addEventListener('click', () => { video.muted = !video.muted; });
+volumeInput.addEventListener('input', (event) => {
+  video.volume = Math.max(0, Math.min(1, Number(event.target.value)));
+  if (video.volume > 0) video.muted = false;
+});
+$('#playbackRateSelect').addEventListener('change', (event) => {
+  video.playbackRate = Number(event.target.value) || 1;
+  savePlayerProgress(true);
+});
+$('#pipBtn').addEventListener('click', async () => {
+  try {
+    if (document.pictureInPictureElement) await document.exitPictureInPicture();
+    else await video.requestPictureInPicture();
+  } catch {
+    showToast('当前环境不支持画中画。', 'info');
+  }
+});
+$('#fullscreenBtn').addEventListener('click', async () => {
+  try {
+    if (document.fullscreenElement) await document.exitFullscreen();
+    else await $('#videoShell').requestFullscreen();
+  } catch {
+    showToast('当前环境无法进入全屏。', 'info');
+  }
+});
+$('#videoRetryBtn').addEventListener('click', retryPlayerVideo);
+$('#theaterBackBtn').addEventListener('click', showPlayerLibrary);
+$('#theaterFavBtn').addEventListener('click', () => {
+  const item = state.player.item || currentMediaItem(state.player.activeId);
+  if (item) toggleFavorite(item.course || item);
+});
+$('#playerCacheRow').addEventListener('click', async (event) => {
+  const button = event.target.closest('[data-player-action]');
+  if (!button) return;
+  if (button.dataset.playerAction === 'remove-cache') {
+    const media = currentMediaItem(state.player.activeId);
+    const taskId = media?.cacheTaskId || state.player.cacheTaskId;
+    if (!taskId) return;
+    try {
+      if (!media?.local) {
+        pauseVideoForNavigation();
+        video.removeAttribute('src');
+        video.load();
+      }
+      await api.removeCache(taskId);
+      showToast('已移除播放缓存，本地下载文件不受影响', 'info');
+      if (!media?.local) {
+        state.player.showLibrary = true;
+        renderPlayerPage();
+      }
+      await loadMedia({ silent: true });
+    } catch (error) {
+      showToast(cleanError(error), 'error');
+    }
+    return;
+  }
+  if (button.dataset.playerAction !== 'cache') return;
+  const item = state.player.item || currentMediaItem(state.player.activeId);
+  if (!item) return;
+  const course = item.course || {
+    NewID: item.newId,
+    Title: item.title,
+    Teachers: item.teacher,
+    CourseName: item.courseName,
+    StartTime: item.startTime,
+    Duration: item.duration,
+    Cover: item.cover,
+  };
+  try {
+    const result = await api.enqueueCache(course, 'auto');
+    state.player.cacheTaskId = result.id;
+    showToast('已加入播放缓存队列', 'success');
+    scheduleMediaReload();
+    renderTheaterMeta();
+    renderSummary();
+  } catch (error) {
+    showToast(cleanError(error), 'error');
+  }
+});
+$('#playerResumeInfo').addEventListener('click', async (event) => {
+  const button = event.target.closest('[data-player-action="restart"]');
+  if (!button) return;
+  const newId = state.player.activeId;
+  const item = state.player.item || currentMediaItem(newId);
+  if (!newId) return;
+  try {
+    if (item) { item.position = 0; item.completed = false; }
+    await api.updatePlayback({ newId, position: 0, duration: playerTotalDuration(), playbackRate: video.playbackRate || 1, completed: false });
+    renderTheaterMeta();
+    await seekToOverall(0, true);
+  } catch (error) {
+    showToast(cleanError(error), 'error');
+  }
+});
+$('#playlistItems').addEventListener('click', (event) => {
+  const button = event.target.closest('[data-action="playlist-play"]');
+  if (button) playMedia(button.dataset.id);
+});
+$('#theaterTags').addEventListener('click', async (event) => {
+  const button = event.target.closest('[data-action="remove-tag"]');
+  if (!button) return;
+  const newId = state.player.activeId;
+  try {
+    const result = await api.removeTag(newId, button.dataset.tag);
+    state.media.tags[newId] = result.tags;
+    state.media.allTags = result.allTags || [];
+    state.media.items.forEach((item) => { if (String(item.newId) === String(newId)) item.tags = result.tags; });
+    if (state.player.item) state.player.item.tags = result.tags;
+    renderTheaterMeta();
+    if (state.aggregation.loaded) refreshAggregationData();
+  } catch (error) {
+    showToast(cleanError(error), 'error');
+  }
+});
+$('#addTagForm').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const input = $('#addTagInput');
+  const tag = input.value.trim();
+  if (!tag) return;
+  const newId = state.player.activeId;
+  if (!newId) return;
+  try {
+    const result = await api.addTag(newId, tag);
+    input.value = '';
+    state.media.tags[newId] = result.tags;
+    state.media.allTags = result.allTags || [];
+    state.media.items.forEach((item) => { if (String(item.newId) === String(newId)) item.tags = result.tags; });
+    if (state.player.item) state.player.item.tags = result.tags;
+    renderTheaterMeta();
+    if (state.aggregation.loaded) refreshAggregationData();
+    showToast('标签已添加', 'success');
+  } catch (error) {
+    showToast(cleanError(error), 'error');
+  }
+});
+$('#generateSummaryBtn').addEventListener('click', () => {
+  startSummaryGeneration(Boolean(state.player.summary?.result));
+});
+$('#summaryStatus').addEventListener('click', async (event) => {
+  const button = event.target.closest('[data-player-action="cancel-summary"]');
+  if (!button || !state.player.activeId) return;
+  try {
+    await api.cancelSummary(state.player.activeId);
+  } catch (error) {
+    showToast(cleanError(error), 'error');
+  }
+});
+$('#summaryResult').addEventListener('click', (event) => {
+  const button = event.target.closest('[data-player-action="seek"]');
+  if (!button) return;
+  seekToOverall(Number(button.dataset.seconds) || 0, true);
+});
+
 $$('.nav-item').forEach((button) => button.addEventListener('click', () => switchPage(button.dataset.nav)));
 
 $('#refreshBtn').addEventListener('click', async () => {
@@ -1628,6 +3337,14 @@ $('#refreshBtn').addEventListener('click', async () => {
     } catch (error) {
       showToast(cleanError(error), 'error');
     }
+  } else if (state.page === 'aggregation') {
+    await loadAggregation(true);
+    showToast('课程聚合已刷新', 'success');
+  } else if (state.page === 'player') {
+    await loadMedia();
+    if (state.player.showLibrary) renderPlayerLibrary();
+    else renderTheaterMeta();
+    showToast('本地媒体库已刷新', 'info');
   } else if (state.user) {
     await loadCourses();
     showToast('课程列表已刷新', 'success');
@@ -1639,6 +3356,11 @@ $('#changeDirBtn').addEventListener('click', chooseDownloadDir);
 $('#importBtn').addEventListener('click', importSessionFromCli);
 $('#loginImportBtn').addEventListener('click', importSessionFromCli);
 $('#loginRefreshBtn').addEventListener('click', startLoginFlow);
+$('#loginOfflinePlayerBtn').addEventListener('click', () => {
+  state.page = 'player';
+  state.player.showLibrary = true;
+  enterApp();
+});
 $('#webvpnBtn').addEventListener('click', () => openWebVpnModal());
 $('#loginWebVpnBtn').addEventListener('click', () => openWebVpnModal({ afterAuth: 'login' }));
 $('#webvpnBackdrop').addEventListener('click', (event) => {
@@ -1698,6 +3420,15 @@ $('#accountAction').addEventListener('click', () => {
 setInterval(updateLoginCountdown, 250);
 
 window.smartclass.onDownloadsUpdate(handleDownloadsUpdate);
+window.smartclass.onCacheUpdate((tasks) => {
+  state.media.cacheTasks = Array.isArray(tasks) ? tasks : [];
+  if (state.page === 'player' && !state.player.showLibrary) renderTheaterMeta();
+  scheduleMediaReload();
+});
+window.smartclass.onMediaUpdate(() => {
+  if (state.media.loaded) scheduleMediaReload();
+});
+window.smartclass.onSummaryUpdate(handleSummaryUpdate);
 window.smartclass.onAuthRequired((message) => {
   if (state.user) handleAuthExpired('登录状态已失效，请重新扫码后在下载管理中点击“继续”。');
   else showToast(message || '请重新登录后继续下载。', 'warn');
@@ -1716,7 +3447,13 @@ window.smartclass.onWebVpnRequired((message) => {
     state.user = info.user || null;
     state.favorites = Array.isArray(info.favorites) ? info.favorites : [];
     state.tasks = Array.isArray(info.downloads) ? info.downloads : [];
-    state.settings = info.settings || { downloadDir: '' };
+    state.settings = {
+      downloadDir: '',
+      progressivePlayback: false,
+      autoplayNext: true,
+      mediaCacheDir: '',
+      ...(info.settings || {}),
+    };
     state.ffmpegAvailable = Boolean(info.ffmpegAvailable);
     $('#appVersion').textContent = `v${info.version}`;
     if (!info.secureStorageAvailable) {
@@ -1735,6 +3472,7 @@ window.smartclass.onWebVpnRequired((message) => {
     updateBadges();
     updateDownloadDirLabels();
     updateWebVpnTrigger();
+    await loadMedia({ silent: true });
     if (state.user) enterApp();
     else showLogin(info.startupError || '');
     if (state.webvpn.hasTicket) refreshWebVpnStatus();

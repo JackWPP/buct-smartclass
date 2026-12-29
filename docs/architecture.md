@@ -14,7 +14,11 @@ flowchart LR
         R["Renderer<br/>HTML/CSS/JS"] -->|"contextBridge IPC"| P["Preload<br/>有限 API"]
         P --> M["Main Process<br/>认证 / 设置 / 文件系统"]
         M --> C["Node Core<br/>API + CSRF + 录播解析"]
-        M --> D["Download Manager<br/>队列 / Range / 合并"]
+        M --> D["Download Manager<br/>下载队列 / Range / 合并"]
+        M --> CM["Cache Manager<br/>播放缓存队列"]
+        M --> ML["Media Library<br/>聚合/标签/播放进度"]
+        M --> MS["Loopback Media Server<br/>本地 Range / 边下边播代理"]
+        M --> SM["Summary Service<br/>Magpie / OpenAI-compatible"]
         M --> W["WebVPN Manager<br/>wengine / SSO / 短信 / 续签"]
         C --> W
         D --> W
@@ -22,6 +26,7 @@ flowchart LR
         M --> SV[("safeStorage<br/>DPAPI / Keychain<br/>webvpn.bin")]
         M --> J[("JSON 存储<br/>favorites/downloads/settings")]
         D --> FF["FFmpeg / FFprobe<br/>Windows: npm 包<br/>macOS: media-tools"]
+        SM --> FF
     end
 
     subgraph CLI["Python CLI"]
@@ -69,7 +74,7 @@ flowchart LR
    - `BrowserWindow.webPreferences`：`contextIsolation: true`、`nodeIntegration: false`、`sandbox: false`（preload 需要 Node 模块）。
    - `setWindowOpenHandler` 拒绝新窗口；`will-navigate` 只允许 `file:` 本地页面。
    - `certificate-error` 仅对 `*.smartclass.cn` 放行站点使用的不完整证书链。
-   - 渲染页有 CSP：`default-src 'self'`，图片仅允许 `self`/`data:`/`*.smartclass.cn`，无内联脚本/外部脚本。
+   - 渲染页有 CSP：`default-src 'self'`，图片仅允许 `self`/`data:`/`blob:`/`*.smartclass.cn`，媒体仅允许 `self`/`blob:`/本机回环 `http://127.0.0.1:*`；无内联脚本/外部脚本，`connect-src 'none'` 使渲染层无法直接访问网络或 LLM。
 
 ### IPC 概览
 
@@ -85,7 +90,13 @@ flowchart LR
 | `favorites:list` / `favorites:toggle` | 读取、收藏/取消收藏 |
 | `settings:get` / `settings:chooseDownloadDir` / `settings:openDownloadDir` | 下载目录设置 |
 | `downloads:*` | 列表、入队、暂停、继续、移除、打开文件、打开文件夹 |
-| 主进程 → 渲染进程 | `downloads:update`（任务快照）、`auth:required`（智慧课堂会话失效）、`webvpn:required`（WebVPN 认证失效） |
+| `media:list` / `courses:grouped` | 媒体库、缓存队列、标签与课程聚合快照 |
+| `media:playbackSource` / `media:playbackUpdate` | 注册本地 Range 源 / 保存续播进度与倍速 |
+| `media:tagAdd` / `media:tagRemove` | 标签增删与持久化 |
+| `media:cacheEnqueue` / `media:cachePause` / `media:cacheResume` / `media:cacheRemove` | 独立播放缓存队列控制与安全清理 |
+| `media:progressiveStart` / `media:progressiveRefresh` | 建立/刷新边下边播回环会话 |
+| `summary:*` | 摘要设置/模型列表/生成/取消/读取缓存（AI 网络只在主进程） |
+| 主进程 → 渲染进程 | `downloads:update`、`media:cacheUpdate`、`media:updated`、`summary:update`、`auth:required`、`webvpn:required` |
 
 主进程从不把 Cookie 返回给渲染进程；渲染层只看到用户信息、课程快照与下载状态。
 
@@ -126,6 +137,8 @@ flowchart LR
 ## 5. 下载管理（`desktop/src/download-manager.js`）
 
 `DownloadManager` 继承 `EventEmitter`，是桌面端唯一的下载执行者。
+
+下载器通过 `desktop/src/media-plan.js` 的 `resolveMediaPlan()` 复用站点解析/轨道探测逻辑；普通下载与播放缓存各自持有一个 `DownloadManager` 实例（`downloads.json` 与 `cache-tasks.json`），缓存任务使用同一套 Range、重试、合并与时长校验，但输出到 `userData/media-cache/`。
 
 ### 任务模型
 
@@ -175,6 +188,14 @@ flowchart LR
 - 成功后原子重命名；随后用随包 `ffprobe` 读取成片时长，与分段总时长对比；偏差超过 `max(10s, 3%)` 时保留分段并写 `warning`。
 - 校验通过默认删除 `parts/` 下分段并移除目录；`all` 模式保留所有轨道到 `parts/`。
 - 进度在合并阶段置为 100%，状态切换为 `merging`。
+
+### 5.5 媒体库、课程聚合、流媒体与摘要
+
+- **`media-library.js`**：持久化 `userData/data/media-library.json`（课程目录快照、标签、播放进度，以及按需的课程快照）；合并普通下载与缓存任务（`listMedia`），优先选择普通下载来源、保留缓存来源与大小；`removeCacheTask` 用路径包含校验只删除 `media-cache/` 内的文件。
+- **`aggregation.js`**：纯函数 `groupCourses()` 以 `CourseName + Teachers` 聚合录播，`CourseName` 为空时从标题推导；同时输出每门课的本地化、缓存、收藏、已看完与平均学习进度。它在 Node 测试与渲染层都可用（UMD 风格，渲染层通过 `../src/aggregation.js` 加载）。
+- **`media-server.js`**：仅监听 `127.0.0.1` 的随机端口，使用随机令牌 URL 提供本地 MP4 的 `GET/HEAD/Range`；不暴露绝对文件路径，CSP `media-src` 只放行本机回环。
+- **`progressive-stream.js`**：为“边下边播”解析轨道并建立分段清单；每个分段通过 `openStream` 按 `Range` 透传远端字节，支持 200→206 的偏移丢弃、401/403/404/410 时刷新签名 URL 一次、客户端断开时销毁上游请求；远端 URL 只保存在主进程会话中。
+- **`summarize.js`**：默认连接本机 Magpie OpenAI-compatible 网关，实现关键帧抽取、可选音频转写、视觉 map-reduce、JSON 校验/归一化、文件指纹缓存、进度事件与取消；非本机 HTTP 地址被拒绝。API Key 经 main 的 `safeStorage` 函数读写，不进入渲染层。详细调研见 [video-summary.md](video-summary.md)。
 
 ## 6. Python CLI（`smartclass.py`）
 
@@ -226,7 +247,12 @@ flowchart LR
 | 桌面数据目录 | Windows `%APPDATA%\BUCT SmartClass\data`；macOS `~/Library/Application Support/BUCT SmartClass/data` | 中 | 可用 `--data-dir` 覆盖 |
 | 桌面收藏 | `userData/data/favorites.json` | 低-中（课程元数据） | 不含 Cookie |
 | 桌面下载任务 | `userData/data/downloads.json` | 中（路径/标题） | 不含 Cookie |
-| 桌面设置 | `userData/data/settings.json` | 低 | 保存目录与 `webvpnEnabled` 开关 |
+| 桌面缓存任务 | `userData/data/cache-tasks.json` | 中（路径/标题） | 与普通下载队列独立 |
+| 桌面媒体库 | `userData/data/media-library.json` | 中（课程快照、标签、进度） | 不含 Cookie；课程封面 URL 为站点公开签名地址 |
+| 播放缓存 | `userData/media-cache/` | 中（课程视频） | 可由播放页移除；普通下载不受影响 |
+| AI 摘要缓存/设置 | `userData/data/summaries.json`、`summary-settings.json` | 中（课堂摘要、模型/端点） | 摘要可能含课堂内容；不含 API Key |
+| AI API Key | `userData/data/summary-key.bin` | 高 | `safeStorage` 加密；可选；仅主进程读取 |
+| 桌面设置 | `userData/data/settings.json` | 低 | 保存目录、`webvpnEnabled`、`progressivePlayback`、`autoplayNext` |
 | Release 二进制 | GitHub Releases | 公开 | Windows 便携版未签名；macOS arm64 DMG/ZIP 为 ad-hoc 签名、未公证；均内置媒体工具（macOS 为 FFmpeg/FFprobe 9.1，附 `SOURCE-OFFER.txt`） |
 | CLI 用户数据（wheel） | Windows `%LOCALAPPDATA%\BUCTSmartClass`；macOS `~/Library/Application Support/BUCTSmartClass`；Linux `$XDG_DATA_HOME/BUCTSmartClass` 或 `~/.local/share/BUCTSmartClass` | 中 | 不写入安装目录 |
 
@@ -237,6 +263,10 @@ flowchart LR
 - **证书校验**：为兼容站点部署的证书链，Node 和 Python 客户端仅对 `*.smartclass.cn` / `*.buct.edu.cn` 校园域关闭证书校验；这是站点范围的兼容取舍，不应用于其它域名。
 - **WebVPN 范围**：CLI、Agent Skill 与 Electron GUI 均完整支持；桌面端 `wengine_vpn_ticket*` 等同登录态，加密保存于 `webvpn.bin`，请勿分享 `webvpn.bin`/`webvpn.json`。WebVPN 重定向仅允许 `*.smartclass.cn` 与 `w.buct.edu.cn`，其它域名直接拒绝；此功能不是通用代理。
 - **IPC 输入校验**：`downloads:enqueue` 仅接受固定模式 `auto/VGA/all`；打开文件路径来自本地持久化任务，不接受渲染进程任意路径（`shell.openPath` 仅对任务字段调用）。
+- **媒体流边界**：本地媒体服务器只绑定 `127.0.0.1`，使用随机令牌 URL，不把绝对文件路径或远端签名 URL 返回渲染层；`progressive-stream.js` 通过既有 WebVPN/直连管线取流，客户端断开时销毁上游请求。
+- **缓存删除边界**：`MediaLibrary.removeCacheTask` 仅删除位于 `media-cache/` 内的文件/工作目录，路径包含关系先经过解析校验；普通下载目录不在可删除范围。
+- **AI 网络边界**：摘要请求使用原生 `fetch`，不引入 `SmartClassClient`、校园 Cookie、WebVPN ticket 或校园证书策略；非本机 HTTP 地址拒绝，API Key 只在主进程读取并以 `Authorization` 头发送。
+- **AI 输出边界**：摘要以 JSON/文本存储，渲染时逐字段 `escapeHtml`，不执行模型输出、不把输出作为指令；AI 调用不提供文件/网络工具。模型与端点由用户配置，默认本机 Magpie。
 - **FFmpeg 参数固定**：通过 `spawn` 参数数组调用，不经过 shell；分段路径由本地文件名生成并转义。
 - **明文缓存**：CLI 会话是明文 JSON，桌面任务/收藏是明文 JSON；请按个人凭据保护，切勿提交或分享。
 - **签名状态**：Windows 便携版未签名，可能弹出 SmartScreen；macOS arm64 为 ad-hoc 签名、未公证、未启用 Hardened Runtime，Gatekeeper 会拦截，需用户按版本文档手动放行；生产分发建议配置代码签名/公证。
@@ -252,3 +282,4 @@ flowchart LR
 - Linux 构建与菜单/路径适配（macOS arm64 已完成；当前仅发布 Windows 与 macOS）。
 - 可选的多账号隔离配置文件、代理支持与更细的日志级别。
 - 从站点 `config.json` 自动更新 `csrkKey`，降低站点轮换后的维护成本。
+- 按 [video-summary.md](video-summary.md) 的路线接入本地 whisper.cpp sidecar、分段转写与证据引用校验；当前视觉摘要走 Magpie/OpenAI-compatible，后续可无缝替换/增加 provider。

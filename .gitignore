@@ -2,6 +2,7 @@
 .smartclass/
 downloads/
 artifacts/
+userdata/
 
 # Python / Node / build toolchain
 __pycache__/

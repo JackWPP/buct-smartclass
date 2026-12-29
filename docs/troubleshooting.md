@@ -4,6 +4,22 @@
 
 遇到问题时先确认：使用的是 **v0.4.1**（macOS 桌面端与 uv 打包；Windows 公开下载仍为 v0.4.0；桌面端可在左下角版本号查看，CLI 看 `sc.cmd --help`、`./sc --version` 或 `uv run --frozen buct-smartclass --version`），且没有把真实 Cookie、ticket、密码、短信验证码、二维码或 `session.json` 内容粘贴到 Issue 中。
 
+## 0. 启动时报 `Error writing temporary file. Make sure your temp folder is valid.`
+
+这是 Windows 单文件便携版的 NSIS 解压壳在启动前把运行时解压到 `%TEMP%` 失败时的提示，不一定是系统 TEMP 权限损坏。桌面版在 `EnableLUA=0`（关闭 UAC）或管理员高完整性令牌下还可能出现第二个问题：Electron/Chromium 默认沙箱直接以 `0x80000003` 退场，双击绿色版 `app\BUCT-SmartClass.exe` 也无窗口；部分安全软件还会阻止未签名 Electron 写入 `%APPDATA%` 的缓存/锁文件。
+
+**推荐启动方式（绕过以上全部问题）**：
+
+1. 使用绿色 ZIP：解压 `release\BUCT-SmartClass-0.4.1-win-x64.zip`，双击根目录的 **`Start-BUCT-SmartClass.cmd`**。文件布局为 `app\`（真实 Electron 程序）+ `Start-BUCT-SmartClass.cmd`；启动器脚本会：
+   - 清除 `ELECTRON_RUN_AS_NODE`；
+   - 设置 `ELECTRON_DISABLE_SANDBOX=1`，适配关闭 UAC / 管理员令牌环境（渲染层仍启用 `contextIsolation`、禁用 `nodeIntegration`、严格 CSP，仅关闭 Chromium 沙箱）；
+   - 设置 `BUCT_APP_DATA_DIR=%~dp0userdata`，把应用数据写到同目录的 `userdata\`，不依赖 `%TEMP%` 或 `%APPDATA%` 的写入。
+2. 仓库内直接双击根目录的 **`sc-gui.cmd`**，它同样设置上述环境变量并优先启动解包版。
+3. **不要直接双击** `app\BUCT-SmartClass.exe` 或单文件 `BUCT-SmartClass-0.4.1-portable.exe`；直接运行会绕过启动器设置，在关闭 UAC/受限环境下仍会失败。
+4. 用 ZIP 升级版本时，请先保留并迁移旧绿色目录中的 `userdata\`（首次登录态、收藏、媒体库、设置都在这里）。
+
+如果仍无法启动，请检查 `%TEMP%` / `%TMP%` 是否指向真实、当前用户可写的目录，并检查安全软件拦截日志；不要在未确认来源时关闭系统安全防护。
+
 ## 0. Clash / 代理导致 DNS 解析失败
 
 ### 现象：浏览器/脚本提示无法解析 `buct.smartclass.cn`、点播子域或 `w.buct.edu.cn`，或系统解析到 `198.18.x.x`
@@ -234,6 +250,19 @@ macOS / Linux 的 `./sc` 优先顺序为 `BUCT_SMARTCLASS_PYTHON` > `uv`（存�
 
 表示有残留 `.part`/`.merging` 或缺少完整成片。查看脚本输出的残留文件与 ffprobe 时长；确认下载任务真正完成后重新校验。不要把它当作成功。
 
+## 5.5 播放器、缓存与 AI 摘要
+
+| 现象 | 排查与处理 |
+|---|---|
+| 播放器页没有本地视频 | 本地媒体库只列出已下载/已缓存内容；未缓存课程可直接在“课程库详情”或“课程聚合详情”点击“直接播放”在线起播，无需先缓存 |
+| 视频一直“正在缓冲”或在线播放中断 | 检查校园网/WebVPN；点击错误遮罩的“重试”，程序会刷新一次签名 URL；仍失败可在播放页点击“缓存本节”或返回媒体库改用已缓存文件 |
+| 缓存无法移除 | 正在下载/合并的任务需先暂停；点击播放页“移除缓存”只删 `media-cache` 内的副本，不会删除普通下载文件 |
+| 播放进度没有保留 | 确认使用的是同一系统用户与 `--data-dir`；进度保存在 `userData/data/media-library.json`，每约 4 秒与暂停/离开时写入 |
+| Magpie 模型加载成功但摘要生成失败 | 确认当前模型支持图片输入（例如 `auto/qwen4-max`）；查看“AI 摘要设置”中的服务地址与模型；非本机地址必须使用 HTTPS |
+| 提示“未配置语音转写模型” | 这是可选能力；当前默认只分析关键帧。可在 Magpie 提供方中启用转写模型后，把模型 ID 填入“语音转写模型”，或留空仅用视觉摘要 |
+| 摘要缺少口头讲解 | 视觉模式只依据 PPT/黑板画面；配置转写模型后重新生成，或按 [video-summary.md](video-summary.md) 的路线等待本地 whisper.cpp 接入 |
+| 标签/收藏与聚合数量不一致 | 返回页面或点击“刷新”；收藏与课程标签由主进程实时汇总，普通下载与缓存完成也会刷新媒体库 |
+
 ## 6. 隐私与数据清理
 
 ### 我的姓名/学号会发送到哪里？
@@ -249,6 +278,8 @@ macOS / Linux 的 `./sc` 优先顺序为 `BUCT_SMARTCLASS_PYTHON` > `uv`（存�
 | Electron `userData/data/webvpn.bin` | WebVPN 弹窗“退出 WebVPN”（仅清理 WebVPN，不影响智慧课堂登录） |
 | Electron `userData/data/favorites.json` | 清空收藏 |
 | Electron `userData/data/downloads.json` | 清空下载任务记录（不删文件） |
+| Electron `userData/data/media-library.json`、`cache-tasks.json`、`media-cache/` | 清空播放进度、标签、媒体库索引与播放缓存（不删普通下载文件） |
+| Electron `userData/data/summaries.json`、`summary-settings.json`、`summary-key.bin` | 清空 AI 摘要缓存、模型设置与加密 API Key |
 | 仓库 `.smartclass/` | 清除 CLI 会话、二维码与列表缓存 |
 | `%USERPROFILE%\.agents\skills\buct-smartclass` | 卸载 Agent Skill |
 
