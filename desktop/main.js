@@ -711,10 +711,12 @@ async function mediaListPayload() {
 }
 
 function localPlaybackPayload(newId) {
-  if (!mediaServer) return null;
-  const source = mediaLibrary.getPlayableSource(String(newId), manager.list(), cacheManager.list());
-  if (!source) return null;
-  const local = mediaServer.registerLocal(source.newId);
+  return playbackForSource(mediaLibrary.getPlayableSource(String(newId), manager.list(), cacheManager.list()));
+}
+
+function playbackForSource(source) {
+  if (!mediaServer || !source) return null;
+  const local = mediaServer.registerLocalSource(source);
   const duration = Number(source.duration) || Number(local.duration) || 0;
   return {
     mode: 'local',
@@ -1002,8 +1004,12 @@ function registerIpc() {
     const task = manager.list().find((item) => item.id === String(id || ''));
     if (!task) throw new Error('找不到下载任务。');
     if (task.state === 'completed') {
-      const playback = localPlaybackPayload(task.newId);
-      if (playback) return { local: true, playback };
+      await ensureMediaInfrastructure();
+      const source = mediaLibrary.getDownloadSource(task.id, manager.list());
+      if (!source) throw new Error('文件尚未生成或已被移动。');
+      const playback = playbackForSource(source);
+      if (!playback) throw new Error('本地媒体服务尚未就绪，请重启应用后再试。');
+      return { local: true, playback };
     }
     if (!task.assetKey) {
       throw new Error('这个下载任务还没有开始分块取流，请先开始或继续下载后再播放。');

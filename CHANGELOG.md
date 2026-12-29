@@ -4,6 +4,14 @@
 
 ## [Unreleased]
 
+### Added
+
+- 本地 `npm run dist:mac` 完成后校验 DMG/ZIP、签名、媒体工具和包内播放器源码；该校验不接入 GitHub Actions。
+
+### Fixed
+
+- 下载管理中已完成任务的“播放”改用内置播放器，并按选中的下载任务打开对应机位。
+
 ## [0.5.0] - 2026-12-29
 
 ### Added

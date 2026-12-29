@@ -102,7 +102,10 @@ class LocalMediaServer {
 
   registerLocal(newId) {
     if (typeof this.getSource !== 'function') throw new Error('没有配置媒体来源。');
-    const source = this.getSource(String(newId || ''));
+    return this.registerLocalSource(this.getSource(String(newId || '')), String(newId || ''));
+  }
+
+  registerLocalSource(source, newId = source && source.newId) {
     if (!source || !source.filePath || !fs.existsSync(source.filePath)) {
       throw new Error('还没有可播放的本地文件，请先下载或缓存这条录播。');
     }
@@ -113,7 +116,7 @@ class LocalMediaServer {
       filePath: source.filePath,
       size: stat.size,
       duration: Number(source.duration) || 0,
-      newId: String(newId),
+      newId: String(newId || source.newId || ''),
     });
     while (this.localTokens.size > 64) {
       const oldest = this.localTokens.keys().next().value;

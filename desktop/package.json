@@ -27,6 +27,7 @@
     "pack:mac": "electron-builder --mac dir --arm64 --publish never",
     "predist:mac": "sh ../scripts/fetch-mac-media-tools.sh",
     "dist:mac": "electron-builder --mac --arm64 --publish never",
+    "postdist:mac": "bash ../scripts/verify-macos-release.sh",
     "benchmark:media": "node ../scripts/media-baseline.mjs",
     "test": "node --test tests/core.test.js tests/webvpn.test.js tests/library.test.js tests/summary.test.js tests/summary-evidence.test.js tests/upstream-fixture.test.js tests/fetch-scheduler.test.js tests/media-cache-service.test.js tests/media-engine-repository.test.js tests/media-library-repository.test.js tests/content-repository.test.js tests/screenshot-service.test.js tests/download-manager-v2.test.js"
   },
@@ -36,6 +37,7 @@
     "qrcode": "1.5.4"
   },
   "devDependencies": {
+    "@electron/asar": "3.4.1",
     "electron": "45.8.2",
     "electron-builder": "26.18.0"
   },

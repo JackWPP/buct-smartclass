@@ -80,7 +80,7 @@ npm run dist:mac
 
 - 仅支持 macOS 13+ Apple Silicon（arm64），不生成 Intel/Universal 包。
 - `scripts/fetch-mac-media-tools.sh` 继续校验固定版本 FFmpeg/FFprobe，并生成 `LICENSE.txt`、`SOURCE-OFFER.txt` 和 `VERSION.txt`。
-- `npm run dist:mac` 继续生成 DMG 和 ZIP；这些文件由维护者本地保存、校验和分发，不会由 GitHub Release 工作流收集。
+- `npm run dist:mac` 继续生成 DMG 和 ZIP；完成后会运行 `scripts/verify-macos-release.sh` 核对签名、媒体工具和包内播放器源码。这些文件由维护者本地保存、校验和分发，不会由 GitHub Release 工作流收集。
 - 默认 ad-hoc、未公证配置仍保留。若需要 Developer ID、Hardened Runtime 和公证，由维护者在本地证书、钥匙串和 Apple 凭据环境中配置并验证，不在仓库 CI 中处理。
 - macOS 的 `SOURCE-OFFER` 应随本地发行包提供；Windows-only 的 GitHub Release 不再附带该 macOS 专用文件。
 

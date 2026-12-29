@@ -89,7 +89,7 @@ flowchart LR
 | `course:inspect` | 解析某条录播的分段、轨道、体积 |
 | `favorites:list` / `favorites:toggle` | 读取、收藏/取消收藏 |
 | `settings:get` / `settings:chooseDownloadDir` / `settings:openDownloadDir` | 下载目录设置 |
-| `downloads:*` | 列表、入队、暂停、继续、移除、打开文件、打开文件夹 |
+| `downloads:*` | 列表、入队、暂停、继续、移除、按任务获取内置播放源、打开文件夹 |
 | `media:list` / `courses:grouped` | 媒体库、缓存队列、标签与课程聚合快照 |
 | `media:playbackSource` / `media:playbackUpdate` | 注册本地 Range 源 / 保存续播进度与倍速 |
 | `media:tagAdd` / `media:tagRemove` | 标签增删与持久化 |
@@ -102,7 +102,7 @@ flowchart LR
 
 ## 3. 预加载桥（`desktop/preload.js`）
 
-使用 `contextBridge.exposeInMainWorld('smartclass', ...)` 暴露一组明确的方法（bootstrap、startQr、pollQr、listCourses、inspectCourse、toggleFavorite、enqueueDownload、pause/resume/remove、openFile/showInFolder、webvpnStatus/webvpnLogin/webvpnSubmitSms/webvpnImportTicket/setWebVpnEnabled 等）。错误被转换为带 `CODE::message` 的 `Error`，方便区分 `AUTH_REQUIRED`、`WEBVPN_AUTH_REQUIRED` 与普通失败；ticket 值和 Cookie 从不出现在返回值中。
+使用 `contextBridge.exposeInMainWorld('smartclass', ...)` 暴露一组明确的方法（bootstrap、startQr、pollQr、listCourses、inspectCourse、toggleFavorite、enqueueDownload、pause/resume/remove、getDownloadPlayback/showDownloadInFolder、webvpnStatus/webvpnLogin/webvpnSubmitSms/webvpnImportTicket/setWebVpnEnabled 等）。错误被转换为带 `CODE::message` 的 `Error`，方便区分 `AUTH_REQUIRED`、`WEBVPN_AUTH_REQUIRED` 与普通失败；ticket 值和 Cookie 从不出现在返回值中。
 
 ## 4. Node 内核（`desktop/src/core.js` + `desktop/src/webvpn.js`）
 
@@ -262,7 +262,7 @@ flowchart LR
 - **不执行站点返回的脚本**：解析器仅读取 JSON/XML 数据，不 `eval` 任何远端内容。
 - **证书校验**：为兼容站点部署的证书链，Node 和 Python 客户端仅对 `*.smartclass.cn` / `*.buct.edu.cn` 校园域关闭证书校验；这是站点范围的兼容取舍，不应用于其它域名。
 - **WebVPN 范围**：CLI、Agent Skill 与 Electron GUI 均完整支持；桌面端 `wengine_vpn_ticket*` 等同登录态，加密保存于 `webvpn.bin`，请勿分享 `webvpn.bin`/`webvpn.json`。WebVPN 重定向仅允许 `*.smartclass.cn` 与 `w.buct.edu.cn`，其它域名直接拒绝；此功能不是通用代理。
-- **IPC 输入校验**：`downloads:enqueue` 仅接受固定模式 `auto/VGA/all`；打开文件路径来自本地持久化任务，不接受渲染进程任意路径（`shell.openPath` 仅对任务字段调用）。
+- **IPC 输入校验**：`downloads:enqueue` 仅接受固定模式 `auto/VGA/all`；`downloads:playbackSource` 只接收任务 ID，由主进程从已完成任务中解析文件并注册本地播放地址，不接受渲染进程指定的文件路径。
 - **媒体流边界**：本地媒体服务器只绑定 `127.0.0.1`，使用随机令牌 URL，不把绝对文件路径或远端签名 URL 返回渲染层；`progressive-stream.js` 通过既有 WebVPN/直连管线取流，客户端断开时销毁上游请求。
 - **缓存删除边界**：`MediaLibrary.removeCacheTask` 仅删除位于 `media-cache/` 内的文件/工作目录，路径包含关系先经过解析校验；普通下载目录不在可删除范围。
 - **AI 网络边界**：摘要请求使用原生 `fetch`，不引入 `SmartClassClient`、校园 Cookie、WebVPN ticket 或校园证书策略；非本机 HTTP 地址拒绝，API Key 只在主进程读取并以 `Authorization` 头发送。
