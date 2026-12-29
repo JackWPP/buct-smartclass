@@ -198,6 +198,7 @@ npm run dist:mac    # release/BUCT-SmartClass-0.5.0-macOS-arm64.dmg + .zip
 - `asarUnpack`、许可证 `extraResources`（`LICENSE`、`THIRD_PARTY_NOTICES.md`、`third_party/licenses/`）与 Windows 配置保持。
 - 构建前读取 Electron 自身 plist 确认 `LSMinimumSystemVersion` 不高于 13.0；若更高需先上调版本与文档。
 - 产物由 `.gitignore` 忽略（`release/`、`desktop/build/`），不提交。
+- `npm run dist:mac` 完成后自动运行 [成品校验](../scripts/verify-macos-release.sh)。脚本只读挂载 DMG，检查签名、媒体工具、ZIP 完整性和两份 `app.asar` 的一致性，再将包内播放器相关文件与当前源码逐一比对。可在 `desktop/` 下执行 `npm run postdist:mac` 重新校验。该校验只服务本地 macOS 打包，不接入 GitHub Actions。
 
 ### uv 构建 Python 包
 
