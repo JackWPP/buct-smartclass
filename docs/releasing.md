@@ -67,7 +67,7 @@ Windows 与 macOS 独立判断：`WINDOWS_*` 两项齐全即输出 `windows_sign
 | 平台 | 资产 |
 |---|---|
 | Windows | `BUCT-SmartClass-<v>-win-x64-setup.exe`（推荐安装包）+ `.sha256`、`-win-x64.zip` + `.sha256` |
-| macOS | `BUCT-SmartClass-<v>-macOS-arm64.dmg`、`....zip`、`-macOS-SHA256SUMS.txt` |
+| macOS | `BUCT-SmartClass-<v>-macOS-arm64.dmg`、`BUCT-SmartClass-<v>-macOS-arm64.zip`、`BUCT-SmartClass-<v>-macOS-SHA256SUMS.txt` |
 | CLI | `buct_smartclass-<v>-py3-none-any.whl`、`buct_smartclass-<v>.tar.gz` |
 | 统一校验 | `SHA256SUMS.txt` |
 
@@ -79,7 +79,7 @@ Windows 安装包为按用户安装、可选择安装目录的 NSIS；绿色 ZIP
 
 ## 失败与回滚
 
-- **某个构包失败**：修复后重新推送同一源码的新标签（不要移动已公开标签）；或在修复分支手动运行 `workflow_dispatch` 并提供已存在标签，勾选 publish。失败时不会留下半成品公开 Release。
+- **某个构包失败**：先在分支修复并通过 CI，再推送指向修复提交的新标签（不要移动已公开标签）。`workflow_dispatch` 的所有构建任务都会检出所填标签，必须确保该标签本身指向待验证的新提交；它不会使用当前分支源码。失败时不会留下半成品公开 Release。
 - **publish 中断**：Release 仍为 draft 或缺少资产；重跑 publish 任务可补齐，publish 步骤会先核对资产数再公开。
 - **需要撤下错误版本**：在 GitHub 将 Release 改回 draft 或删除，再发布新的补丁版本；不要删除/移动已消费的标签，也不要在仓库中回退已发布版本的数据迁移。
 - **凭据缺失**：删除未签名 Release 或保留为预发布，待证书配置后再发新版本正式包。

@@ -281,7 +281,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          app='release/mac-arm64/BUCT Smart Class.app'
+          app='release/mac-arm64/BUCT SmartClass.app'
           if [ ! -d "$app" ]; then
             echo "::error::Expected app bundle was not produced: $app"
             exit 1

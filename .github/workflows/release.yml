@@ -9,7 +9,7 @@ on:
     inputs:
       tag:
         description: 'Existing release tag, for example v0.5.0'
-        required: false
+        required: true
         default: ''
         type: string
       publish:
@@ -258,10 +258,13 @@ jobs:
         run: |
           set -euo pipefail
           version='${{ needs.meta.outputs.version }}'
-          shasum -a 256 \
-            "release/BUCT-SmartClass-${version}-macOS-arm64.dmg" \
-            "release/BUCT-SmartClass-${version}-macOS-arm64.zip" \
-            > "release/BUCT-SmartClass-${version}-macOS-SHA256SUMS.txt"
+          (
+            cd release
+            shasum -a 256 \
+              "BUCT-SmartClass-${version}-macOS-arm64.dmg" \
+              "BUCT-SmartClass-${version}-macOS-arm64.zip" \
+              > "BUCT-SmartClass-${version}-macOS-SHA256SUMS.txt"
+          )
 
       - name: Upload macOS assets
         uses: actions/upload-artifact@v4

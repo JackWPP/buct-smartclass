@@ -38,7 +38,7 @@ function parseArgs(argv) {
     else if (arg === '--tag') {
       index += 1;
       if (index >= argv.length || !argv[index] || argv[index].startsWith('--')) {
-        throw new Error('--tag requires a value such as v0.4.1');
+        throw new Error('--tag requires a value such as v0.5.0');
       }
       options.tag = argv[index];
     } else if (arg.startsWith('--tag=')) {
@@ -197,7 +197,8 @@ function buildManifest({ pkg, project, tag, version, notes, sources, requireInst
   const sdistName = safeFilename(`${normalizedProjectName}-${version}.tar.gz`, 'sdist 文件名');
 
   const sourceOfferName = safeFilename(`${winExecutableName}-${version}-FFmpeg-SOURCE-OFFER.txt`, 'FFmpeg SOURCE-OFFER 文件名');
-  const checksumName = safeFilename(`${winExecutableName}-${version}-SHA256SUMS.txt`, '校验文件名');
+  const checksumName = 'SHA256SUMS.txt';
+  const macChecksumName = safeFilename(`${winExecutableName}-${version}-macOS-SHA256SUMS.txt`, 'macOS 校验文件名');
   const sourceOfferPath = 'desktop/build/macos-arm64/SOURCE-OFFER.txt';
 
   const legal = [
@@ -216,6 +217,7 @@ function buildManifest({ pkg, project, tag, version, notes, sources, requireInst
     { id: 'windows-zip', platform: 'windows', kind: 'primary', name: zipName, buildPath: `${outputRel}/${zipName}` },
     { id: 'macos-dmg', platform: 'macos', kind: 'primary', name: dmgName, buildPath: `${outputRel}/${dmgName}` },
     { id: 'macos-zip', platform: 'macos', kind: 'primary', name: macZipName, buildPath: `${outputRel}/${macZipName}` },
+    { id: 'macos-checksums', platform: 'macos', kind: 'primary', name: macChecksumName, buildPath: `${outputRel}/${macChecksumName}` },
     { id: 'python-wheel', platform: 'python', kind: 'primary', name: wheelName, buildPath: `${outputRel}/${wheelName}` },
     { id: 'python-sdist', platform: 'python', kind: 'primary', name: sdistName, buildPath: `${outputRel}/${sdistName}` },
     { id: 'macos-source-offer', platform: 'macos', kind: 'legal', name: sourceOfferName, buildPath: sourceOfferPath },
@@ -239,6 +241,7 @@ function buildManifest({ pkg, project, tag, version, notes, sources, requireInst
       buildPath: `${outputRel}/${installerName}`,
     },
     checksumFile: checksumName,
+    macChecksumFile: macChecksumName,
     assets,
     legal,
     windows: {

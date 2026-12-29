@@ -139,7 +139,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-windows-insta
 
 该脚本拒绝在检测到已有 BUCT 安装或同名快捷方式时运行；`WorkDir` 必须不存在。它验证含空格的自定义安装路径、注册路径、桌面与开始菜单快捷方式、安装后真实启动，以及卸载后的安装目录、注册信息和快捷方式清理。绿色 ZIP 另在中文 + 空格的全新路径做启动验收。NSIS 外层可能先返回，脚本会等待内层安装真正完成，最长 5 分钟。安装后的启动不传 `--data-dir`，在干净测试用户中验证默认系统 `userData`；只清理本次新建的工作区，已有默认工作区会拒绝测试。有证书的发布构建追加 `-RequireSignature`，同时验证外层安装包、安装后的启动器/核心和卸载器。
 
-发布 ZIP 前还会检查：不含 `userdata`、锁文件、缓存或测试数据库；ASAR 不超过 64 MiB，且不含嵌套 Electron、构建目录或测试目录。
+发布 ZIP 前还会检查：不含 `userdata`、锁文件、缓存或测试数据库；ASAR 不超过 64 MiB，且不含嵌套 Electron、构建目录或测试目录。默认构建随后会**从最终 ZIP 重新解压到中文 + 空格路径**，再次执行结构、实际首窗、初始化期第二实例、renderer bootstrap 和正常退出验收，而不是只启动压缩前的暂存目录。
 
 ## 5. Authenticode 签名：能与不能解决什么
 

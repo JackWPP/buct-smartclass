@@ -201,6 +201,23 @@ if ($zip.Length -lt 50MB) { throw "绿色版 ZIP 体积异常：$($zip.Length) �
 $zipHash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
 [IO.File]::WriteAllText($zipChecksumPath, "$zipHash  $($zip.Name)`n", [Text.Encoding]::ASCII)
 
+if (-not $SkipStartupTest) {
+  Write-Host '==> 从最终 ZIP 重新解压到中文/空格路径并实际启动'
+  $zipVerifyRoot = Join-Path $desktopDir 'build\windows-zip-verify\绿色 双击'
+  if (Test-Path -LiteralPath $zipVerifyRoot) { Remove-Item -LiteralPath $zipVerifyRoot -Recurse -Force }
+  New-Item -ItemType Directory -Path $zipVerifyRoot -Force | Out-Null
+  Expand-Archive -LiteralPath $zipPath -DestinationPath $zipVerifyRoot -Force
+  $zipAppDir = Join-Path $zipVerifyRoot $greenDirName
+  & node $packageVerifier --app-dir $zipAppDir --green
+  if ($LASTEXITCODE -ne 0) { throw '最终 ZIP 重解压结构验收失败。' }
+  & $startupVerifier -AppDir $zipAppDir -TimeoutSec 60 -CleanupData -ReceiptPath (Join-Path $releaseDir "windows-zip-startup-$version.json") | Out-Host
+  if (-not $?) { throw '最终 ZIP 重解压实际启动验收失败。' }
+  if (Test-Path -LiteralPath (Join-Path $zipAppDir 'userdata')) {
+    throw '最终 ZIP 启动验收后仍有测试 userdata。'
+  }
+  Remove-Item -LiteralPath $zipVerifyRoot -Recurse -Force
+}
+
 Write-Host ''
 Write-Host '==> Windows x64 安装包与绿色 ZIP 构建完成'
 Write-Host "版本: $version"

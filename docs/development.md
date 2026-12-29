@@ -135,7 +135,7 @@ Node 测试使用内置 `node:test`，测试文件随功能增加：`core.test.j
 
 - 首次启动：登录页会自动生成二维码，过期后自动刷新；`等待扫码` → `已扫码，请在手机上确认` → 自动进入课程库。页面版本显示 `v0.5.0`。
 - macOS：窗口完整落在工作区、Dock/Finder 图标非默认 Electron；`Cmd+F` 搜索、`Cmd+W` 关窗后应用仍在 Dock 且可重建、`Cmd+Q` 退出并暂停活动任务、`Cmd+H/M` 正常；系统安全存储不可用或 FFmpeg/FFprobe 检测失败时显示对应 Toast。
-- macOS Gatekeeper：从 DMG 启动 ad-hoc 未公证应用需按系统版本放行（13/14 右键“打开”；15+“系统设置 → 隐私与安全性 → 仍要打开”）。
+- macOS Gatekeeper：仅对未配置 Developer ID/公证的 ad-hoc 应用，需按系统版本放行（13/14 右键“打开”；15+“系统设置 → 隐私与安全性 → 仍要打开”）；已签名/公证的 Release 不需要手动放行。
 - 下载目录指向不可写路径后，启动仍停留在登录页，点击下载目录显示“无法创建或访问下载目录…”。
 - 顶部“导入会话”：选择一个有效 CLI `session.json` 后进入课程库。
 - WebVPN 弹窗：顶部/登录页入口、统一认证与 ticket 导入切换、短信步骤、状态检查、启用/关闭透传、退出；无效 ticket 应显示明确错误且不启用透传。凭据仅在 `webvpn.bin`，不出现于日志/渲染状态。
@@ -168,7 +168,7 @@ npm run dist:win:portable    # 仅兼容用途：需要可写 TEMP 的旧式单�
 - 默认产物为 `release\BUCT-SmartClass-<version>-win-x64-setup.exe` 与 `release\BUCT-SmartClass-<version>-win-x64.zip`，均有 `.sha256`。旧式 portable 只有给一键脚本显式加 `-IncludePortable` 才生成，不进入公开 Release。
 - `scripts/windows-launcher/prepare.mjs` 生成自定义 Electron 目录：根目录 `BUCT-SmartClass.exe` 是原生启动器，同目录 `BUCT-SmartClass-Electron.exe` 是核心。绿色版在专用 `desktop\build\windows-green\` 暂存，添加 `.buct-green` 后数据写入同目录 `userdata\`；安装版使用默认 Electron `userData`。不要直接运行内部核心。
 - `build.files` 与 `win.files` 都排除 `build/` 与 `tests/`，防止 Windows 平台过滤覆盖全局规则后，自定义 Electron 运行时被再次打入 `app.asar`。`scripts/verify-windows-package.mjs` 另设 64 MiB ASAR 上限，并拒绝嵌套 Electron、开发依赖和旧 `app/` 布局。
-- `scripts/verify-windows-startup.ps1` 会实际启动最终启动器，覆盖环境变量清理、初始化期第二实例、唯一主窗口、`window.smartclass.bootstrap()` 与正常退出；构建随后删除暂存 `userdata`，并检查 ZIP 不含用户数据。`-SkipStartupTest` 仅供受限环境诊断，不能作为发布验收。
+- `scripts/verify-windows-startup.ps1` 会实际启动最终启动器，覆盖环境变量清理、初始化期第二实例、唯一主窗口、`window.smartclass.bootstrap()` 与正常退出；构建随后删除暂存 `userdata`，检查 ZIP 不含用户数据，并从最终 ZIP 重解压到中文/空格路径重复启动验收。`-SkipStartupTest` 仅供受限环境诊断，不能作为发布验收。
 - `build.win.files` 继续排除其他平台的 FFprobe；随包 `ffmpeg.exe`/`ffprobe.exe` 都会实际执行 `-version`。
 - 删除固定 `signExecutable: false` 后，无证书构建仍可生成未签名包；配置 `CSC_LINK` / `CSC_KEY_PASSWORD` 时使用 SHA-256 + RFC 3161 时间戳签名。`-RequireSignature` 会验证安装包、启动器、核心与绿色副本，防止只签外层安装包。
 - `sc-gui.cmd` 是开发/仓库辅助入口，实际优先级为 `release\win-unpacked` → 版本化绿色目录 → 旧 portable → 开发 Electron。它设置仓库级 `userdata`，因此不能替代生产安装版默认数据目录验收。
@@ -192,7 +192,7 @@ npm run dist:mac    # release/BUCT-SmartClass-0.5.0-macOS-arm64.dmg + .zip
 
 - 两条命令都会先运行 `predist:mac` / `prepack:mac` 的 `sh ../scripts/fetch-mac-media-tools.sh`，作为发布硬门槛。
 - 媒体工具脚本从 Martin Riedl 固定 build `1795207104_9.1` 下载 `ffmpeg.zip` / `ffprobe.zip`，校验固定 SHA-256 后解到被 Git 忽略的 `desktop/build/macos-arm64/`；检查 `-version` 必须含 `--enable-gpl`、`--enable-version3` 且不含 `--enable-nonfree`，`file` 为 arm64，`otool -L` 无非系统动态库；生成 `LICENSE.txt`、`SOURCE-OFFER.txt`、`VERSION.txt`。任一检查失败即非零退出，不回退到 `ffmpeg-static`。
-- `build.mac`：`target` 为 `dmg`+`zip`、`arch: arm64`、`artifactName: BUCT-SmartClass-${version}-macOS-${arch}.${ext}`、`minimumSystemVersion: 13.0`、`identity: "-"`（ad-hoc）、`hardenedRuntime: false`、`gatekeeperAssess: false`、`notarize: false`。不生成 x64/Universal。
+- `build.mac`：`target` 为 `dmg`+`zip`、`arch: arm64`、`artifactName: BUCT-SmartClass-${version}-macOS-${arch}.${ext}`、`minimumSystemVersion: 13.0`；默认未配置证书时为 `identity: "-"`（ad-hoc）、`hardenedRuntime: false`、`gatekeeperAssess: false`、`notarize: false`，Release 配置 Developer ID 后会启用签名、Hardened Runtime 与公证。不生成 x64/Universal。
 - `build.mac.files` 排除 `node_modules/ffmpeg-static` 与 `node_modules/ffprobe-static`；`extraResources` 把 `build/macos-arm64` 中的 `ffmpeg`、`ffprobe`、`LICENSE.txt`、`SOURCE-OFFER.txt`、`VERSION.txt` 复制到 `Contents/Resources/media-tools/`；`binaries` 指定两个媒体工具以纳入签名。
 - 图标复用 `assets/icon.png`（512×512），electron-builder 自动生成 ICNS；若 26.x 未自动生成，用 `sips`/`iconutil` 生成 `assets/icon.icns` 并在 `build.mac.icon` 指向它。
 - `asarUnpack`、许可证 `extraResources`（`LICENSE`、`THIRD_PARTY_NOTICES.md`、`third_party/licenses/`）与 Windows 配置保持。
@@ -234,8 +234,8 @@ hdiutil verify release/BUCT-SmartClass-0.5.0-macOS-arm64.dmg
 # 校验和（release/ 下执行）
 shasum -a 256 BUCT-SmartClass-0.5.0-macOS-arm64.dmg BUCT-SmartClass-0.5.0-macOS-arm64.zip \
   buct_smartclass-0.5.0-py3-none-any.whl buct_smartclass-0.5.0.tar.gz \
-  > BUCT-SmartClass-0.5.0-SHA256SUMS.txt
-shasum -a 256 -c BUCT-SmartClass-0.5.0-SHA256SUMS.txt
+  > SHA256SUMS.txt
+shasum -a 256 -c SHA256SUMS.txt
 ```
 
 Windows 默认安装包/绿色 ZIP 使用 `Get-FileHash -Algorithm SHA256` 生成 `.sha256`，并分别用 `verify-windows-package.mjs`、`verify-windows-startup.ps1`、`verify-windows-installer.ps1` 做结构、启动和安装生命周期验收。macOS 应用无需解压运行时。界面深度冒烟可临时用 `--remote-debugging-port` 打开 DevTools 目标（注意清理隔离数据目录）。完整自动化测试：`cd desktop && npm test` 与仓库根 `uv run --frozen python -m unittest discover -s tests -v`。

@@ -26,10 +26,10 @@
 
 **macOS（v0.5.0，Apple Silicon）**
 
-1. 打开 [Releases](https://github.com/JackWPP/buct-smartclass/releases/latest)，下载 `BUCT-SmartClass-0.5.0-macOS-arm64.dmg`（或 `.zip`）。
-2. 可选：用 Release 中的 `BUCT-SmartClass-0.5.0-SHA256SUMS.txt` 和 `shasum -a 256 -c` 核对下载完整性。
+1. 打开 [Releases](https://github.com/JackWPP/buct-smartclass/releases/tag/v0.5.0)，下载 `BUCT-SmartClass-0.5.0-macOS-arm64.dmg`（或 `.zip`）。
+2. 可选：用 Release 中的 `BUCT-SmartClass-0.5.0-macOS-SHA256SUMS.txt` 和 `shasum -a 256 -c` 核对下载完整性。
 3. 打开 DMG，将 `BUCT SmartClass.app` 拖入“应用程序”。
-4. 首次打开时程序为 **ad-hoc 签名且未公证**（不是 Developer ID 签名，未启用 Hardened Runtime），Gatekeeper 会拦截：
+4. 未配置 Developer ID/公证时，程序为 **ad-hoc 签名且未公证**，Gatekeeper 会拦截（已签名/公证的 Release 不需要以下手动放行）：
    - macOS 13 / 14：在“应用程序”中右键点击 `BUCT SmartClass` →“打开”→ 再次确认“打开”。
    - macOS 15 及以上：打开“系统设置 → 隐私与安全性”，在“已阻止打开”处点击“仍要打开”。
 5. 启动后进入扫码登录页。
@@ -264,8 +264,8 @@
 | 现象 | 处理 |
 |---|---|
 | 启动时提示 `Cannot read properties of undefined (reading 'isPackaged')` 或进程立即退出 | 可能在 IDE/终端里继承了 `ELECTRON_RUN_AS_NODE=1`；用 `sc-gui.cmd` 启动，或清除该环境变量后重试 |
-| Windows 提示“未知发布者” | 当前未做代码签名；确认来自官方 Release（Windows 目前为 v0.4.0）后选择“仍要运行” |
-| macOS 提示“无法打开，因为来自身份不明的开发者”/“无法验证开发者” | v0.5.0 为 ad-hoc 签名、未公证，不是 Developer ID 签名。macOS 13 / 14 在“应用程序”右键点击应用 →“打开”→ 再点“打开”；macOS 15 及以上到“系统设置 → 隐私与安全性”点击“仍要打开”。不要使用来源不明的包。 |
+| Windows 提示“未知发布者” | 当前未配置可信代码签名证书，本地/预发布构建会显示未签名。确认来自官方 v0.5.0 Release 并核对 SHA-256 后再决定是否继续，不要安装陌生根证书 |
+| macOS 提示“无法打开，因为来自身份不明的开发者”/“无法验证开发者” | 未配置 Developer ID/公证时，v0.5.0 为 ad-hoc 签名、未公证。macOS 13 / 14 在“应用程序”右键点击应用 →“打开”→ 再点“打开”；macOS 15 及以上到“系统设置 → 隐私与安全性”点击“仍要打开”。已签名/公证的 Release 不需要此操作。不要使用来源不明的包。 |
 | macOS 提示“系统安全存储不可用”或登录后提示无法保存凭据 | 解锁钥匙串（Keychain）后重试；应用在安全存储不可用时失败关闭，不写入明文凭据。旧版明文凭据需重新登录。 |
 | 提示“多段合并与时长校验不可用” | 当前安装缺少可执行的 FFmpeg/FFprobe；请使用官方 DMG/Windows 包，或开发时执行 `npm run dist:mac` / `npm run dist` 重新构建。 |
 | 下载目录报权限错误 | 按提示在下载管理中更改保存位置；确认目标目录对当前用户可写（如 macOS 的“文稿/下载”权限） |
@@ -276,7 +276,7 @@
 | 提示“WebVPN 凭据已失效/需要重新认证” | 打开顶部 WebVPN 弹窗，点击“更新凭据”重新认证或导入新 ticket；下载失败任务认证后会自动继续 |
 | 登录二维码提示需要 WebVPN 认证 | 先完成 WebVPN 弹窗认证，程序会自动重新生成扫码二维码 |
 | 下载到一半暂停后继续没有反应？ | 暂停/继续有很短的状态切换时间，稍等 1 秒；若仍无变化可看任务状态是否已变回“排队中/下载中” |
-| 合并失败：没有找到 ffmpeg | macOS 包内置 `Contents/Resources/media-tools/ffmpeg`、`ffprobe`（9.1 arm64）；Windows v0.4.0 内置 FFmpeg 6.1.1。请使用官方 Release；开发版 macOS 执行 `npm run dist:mac`，Windows 执行 `npm run dist` |
+| 合并失败：没有找到 ffmpeg | macOS 包内置 `Contents/Resources/media-tools/ffmpeg`、`ffprobe`（9.1 arm64）；Windows 安装包/绿色 ZIP 内置 FFmpeg 6.1.1。请使用官方 v0.5.0 Release；开发版 macOS 执行 `npm run dist:mac`，Windows 执行 `npm run dist` |
 | 合并后时长偏差警告 | 分段保留在 `parts/`，可尝试重新下载或手动用 FFmpeg 检查；不要直接删除 `.part`/分段 |
 | 课程列表为空或显示 0 条 | 确认当前账号在智慧课堂网页端能看到该课程；刷新课程或重新登录 |
 | 找不到已下载文件 | 在“下载管理”的已完成任务上点“打开文件夹”，或检查 `settings.json` 中的 `downloadDir` |
