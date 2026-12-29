@@ -11,6 +11,7 @@ $installer = (Resolve-Path -LiteralPath $InstallerPath).Path
 $work = [IO.Path]::GetFullPath($WorkDir)
 $installDir = Join-Path $work 'install path with spaces'
 $startupVerifier = Join-Path $PSScriptRoot 'verify-windows-startup.ps1'
+$installRegistryPath = 'HKCU:\Software\cn.edu.buct.smartclass.desktop'
 $installed = $false
 $success = $false
 $receipt = [ordered]@{
@@ -49,7 +50,7 @@ function Wait-NativeProcess([string]$FilePath, [string]$Arguments, [int]$Timeout
 if (Test-Path -LiteralPath $work) {
   throw "安装验收 WorkDir 必须不存在，避免误删其他文件：$work"
 }
-if (@(Get-BuctRegistration).Count -ne 0) {
+if (@(Get-BuctRegistration).Count -ne 0 -or (Test-Path -LiteralPath $installRegistryPath)) {
   throw '检测到已有 BUCT SmartClass 安装。为保护现有快捷方式和注册信息，自动安装验收已停止。'
 }
 $desktopLink = Join-Path ([Environment]::GetFolderPath('Desktop')) 'BUCT SmartClass.lnk'
@@ -87,7 +88,9 @@ try {
       throw "安装生命周期中的文件未通过 Authenticode 验证：$file（$($signature.Status)）"
     }
   }
-  $receipt.registeredInstallLocation = [string]$registration[0].InstallLocation
+  $installRegistration = Get-ItemProperty -LiteralPath $installRegistryPath -ErrorAction Stop
+  $receipt.registeredInstallLocation = [string]$installRegistration.InstallLocation
+  if (-not $receipt.registeredInstallLocation) { throw "安装注册键缺少 InstallLocation：$installRegistryPath" }
   if ([IO.Path]::GetFullPath($receipt.registeredInstallLocation).TrimEnd('\') -ne $installDir.TrimEnd('\')) {
     throw "注册安装路径不符：$($receipt.registeredInstallLocation)"
   }
@@ -126,7 +129,7 @@ try {
     throw "卸载后安装目录仍存在：$installDir；残留：$($remaining -join ', ')"
   }
   $installed = $false
-  if (@(Get-BuctRegistration).Count -ne 0) { throw '卸载后仍保留 BUCT 注册信息。' }
+  if (@(Get-BuctRegistration).Count -ne 0 -or (Test-Path -LiteralPath $installRegistryPath)) { throw '卸载后仍保留 BUCT 注册信息。' }
   if (Test-Path -LiteralPath $desktopLink) { throw '卸载后仍保留桌面快捷方式。' }
   $receipt.installDirectoryRemoved = $true
   $success = $true
