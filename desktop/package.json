@@ -1,6 +1,6 @@
 {
   "name": "buct-smartclass-desktop",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "description": "BUCT 智慧课堂 Electron 桌面客户端：扫码登录、WebVPN 校外透传、课程搜索、收藏与下载管理",
   "main": "main.js",
   "author": "Jack Wang",
@@ -17,14 +17,18 @@
   "scripts": {
     "start": "electron .",
     "start:dev": "electron . --devtools",
-    "pack": "electron-builder --win dir --x64",
-    "dist": "electron-builder --win portable --x64",
+    "prepare:win-launcher": "node ../scripts/windows-launcher/prepare.mjs",
+    "pack": "npm run prepare:win-launcher && electron-builder --win dir --x64 -c.electronDist=build/electron-dist-win-x64",
+    "dist": "npm run dist:win:installer",
+    "dist:win:installer": "npm run prepare:win-launcher && electron-builder --win nsis --x64 --publish never -c.electronDist=build/electron-dist-win-x64",
+    "dist:win:portable": "npm run prepare:win-launcher && electron-builder --win portable --x64 --publish never -c.electronDist=build/electron-dist-win-x64",
     "release:win": "pwsh -NoProfile -File ../scripts/build-windows-release.ps1",
     "prepack:mac": "sh ../scripts/fetch-mac-media-tools.sh",
     "pack:mac": "electron-builder --mac dir --arm64 --publish never",
     "predist:mac": "sh ../scripts/fetch-mac-media-tools.sh",
     "dist:mac": "electron-builder --mac --arm64 --publish never",
-    "test": "node --test tests/core.test.js tests/webvpn.test.js tests/library.test.js tests/summary.test.js"
+    "benchmark:media": "node ../scripts/media-baseline.mjs",
+    "test": "node --test tests/core.test.js tests/webvpn.test.js tests/library.test.js tests/summary.test.js tests/summary-evidence.test.js tests/upstream-fixture.test.js tests/fetch-scheduler.test.js tests/media-cache-service.test.js tests/media-engine-repository.test.js tests/media-library-repository.test.js tests/content-repository.test.js tests/screenshot-service.test.js tests/download-manager-v2.test.js"
   },
   "dependencies": {
     "ffmpeg-static": "5.3.0",
@@ -34,6 +38,11 @@
   "devDependencies": {
     "electron": "45.8.2",
     "electron-builder": "26.18.0"
+  },
+  "overrides": {
+    "minimatch@>=7.0.0 <=11.0.7": "11.0.30",
+    "semver@>=7.0.0 <=7.8.5": "7.8.6",
+    "tar@<=8.0.1": "8.2.3"
   },
   "build": {
     "appId": "cn.edu.buct.smartclass.desktop",
@@ -50,7 +59,9 @@
       "src/**/*",
       "renderer/**/*",
       "assets/**/*",
-      "package.json"
+      "package.json",
+      "!build{,/**/*}",
+      "!tests{,/**/*}"
     ],
     "extraResources": [
       {
@@ -68,21 +79,29 @@
     ],
     "asarUnpack": [
       "node_modules/ffmpeg-static/**",
-      "node_modules/ffprobe-static/**"
+      "node_modules/ffprobe-static/**",
+      "src/content-repository-worker.js"
     ],
     "win": {
       "executableName": "BUCT-SmartClass",
       "target": [
         {
-          "target": "portable",
+          "target": "nsis",
           "arch": [
             "x64"
           ]
         }
       ],
       "icon": "assets/icon.ico",
-      "signExecutable": false,
+      "signtoolOptions": {
+        "signingHashAlgorithms": [
+          "sha256"
+        ],
+        "rfc3161TimeStampServer": "http://timestamp.digicert.com"
+      },
       "files": [
+        "!build{,/**/*}",
+        "!tests{,/**/*}",
         "!node_modules/ffprobe-static/bin/darwin/**",
         "!node_modules/ffprobe-static/bin/linux/**",
         "!node_modules/ffprobe-static/bin/win32/ia32/**"
@@ -90,6 +109,16 @@
     },
     "portable": {
       "artifactName": "BUCT-SmartClass-${version}-portable.exe"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "BUCT-SmartClass-${version}-win-x64-setup.${ext}",
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "BUCT SmartClass",
+      "deleteAppDataOnUninstall": false
     },
     "mac": {
       "target": [

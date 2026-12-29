@@ -77,6 +77,9 @@ const APP_PAGES = ['courses', 'favorites', 'downloads', 'aggregation', 'player']
 
 const state = {
   user: null,
+  bootstrapped: false,
+  pendingSessionExpired: false,
+  runtimeWarningShown: false,
   favorites: [],
   tasks: [],
   settings: { downloadDir: '' },
@@ -117,6 +120,7 @@ const state = {
     detailKey: null,
     query: '',
     sort: 'recent',
+    visibleCount: 12,
     modes: {},
   },
   player: {
@@ -130,6 +134,11 @@ const state = {
     caching: false,
     local: true,
     stream: false,
+    assetKey: null,
+    notes: [],
+    screenshots: [],
+    notesLoading: false,
+    notesFor: null,
     playlist: [],
     showLibrary: true,
     loading: false,
@@ -1106,12 +1115,15 @@ function renderCurrentList() {
 
 async function loadCourses() {
   if (state.coursesLoading) return;
+  const hadCached = state.coursesLoaded && state.courses.length > 0;
   state.coursesLoading = true;
   state.coursesError = null;
-  state.coursesLoaded = false;
-  state.visibleCount = 24;
-  if (state.page === 'courses') renderSkeleton();
-  else updateBadges();
+  if (!hadCached) {
+    state.coursesLoaded = false;
+    state.visibleCount = 24;
+    if (state.page === 'courses') renderSkeleton();
+    else updateBadges();
+  }
   try {
     const items = await api.listCourses({ sort: state.sort });
     state.courses = Array.isArray(items) ? items : [];
@@ -1123,6 +1135,15 @@ async function loadCourses() {
     }
   } catch (error) {
     state.coursesLoading = false;
+    if (hadCached) {
+      if (isAuthError(error)) {
+        handleAuthExpired(cleanError(error));
+        return;
+      }
+      showToast(`课程网络刷新失败，正在显示本地缓存：${cleanError(error)}`, 'warn');
+      updateBadges();
+      return;
+    }
     state.coursesError = cleanError(error);
     if (isAuthError(error)) {
       handleAuthExpired(state.coursesError);
@@ -1475,8 +1496,11 @@ function downloadInfoText(task) {
 
 function downloadActions(task) {
   const id = escapeHtml(task.id);
+  const livePlay = task.assetKey && ['downloading', 'merging', 'paused', 'failed'].includes(task.state)
+    ? `<button class="action-btn soft" data-action="play-download" data-id="${id}" type="button">${ICONS.play}边下边播</button>`
+    : '';
   if (task.state === 'downloading' || task.state === 'merging') {
-    return `<button class="action-btn muted" data-action="pause" data-id="${id}" type="button">${ICONS.pause}暂停</button>`;
+    return `${livePlay}<button class="action-btn muted" data-action="pause" data-id="${id}" type="button">${ICONS.pause}暂停</button>`;
   }
   if (task.state === 'queued') {
     return `<button class="action-btn muted" data-action="pause" data-id="${id}" type="button">${ICONS.pause}暂停</button>`;
@@ -1486,7 +1510,7 @@ function downloadActions(task) {
       ? `<button class="action-btn soft" data-action="login" type="button">重新登录</button>` : '';
     const vpnAuth = task.errorCode === 'WEBVPN_AUTH_REQUIRED'
       ? `<button class="action-btn soft" data-action="webvpn" type="button">重新认证 WebVPN</button>` : '';
-    return `${auth}${vpnAuth}<button class="action-btn primary" data-action="resume" data-id="${id}" type="button">${ICONS.play}继续</button><button class="action-btn danger" data-action="remove" data-id="${id}" type="button" title="移除记录，文件会保留">${ICONS.trash}移除</button>`;
+    return `${auth}${vpnAuth}${livePlay}<button class="action-btn primary" data-action="resume" data-id="${id}" type="button">${ICONS.play}继续</button><button class="action-btn danger" data-action="remove" data-id="${id}" type="button" title="移除记录，文件会保留">${ICONS.trash}移除</button>`;
   }
   return `<button class="action-btn primary" data-action="openfile" data-id="${id}" type="button">${ICONS.play}播放</button>
     <button class="action-btn soft" data-action="showfolder" data-id="${id}" type="button">${ICONS.folder}打开文件夹</button>
@@ -1984,7 +2008,11 @@ function renderAggregation() {
     return;
   }
   const list = visibleAggregationGroups();
-  grid.innerHTML = list.map(aggCardMarkup).join('');
+  const shown = list.slice(0, state.aggregation.visibleCount);
+  const remaining = list.length - shown.length;
+  grid.innerHTML = `${shown.map(aggCardMarkup).join('')}${remaining > 0
+    ? `<div class="agg-more-wrap"><button class="load-more-btn" data-agg-action="load-more" type="button">加载更多 · 还有 ${remaining} 门课程</button></div>`
+    : ''}`;
   $('#aggListMeta').textContent = state.aggregation.query.trim()
     ? `找到 ${list.length} 门课程 · 共 ${groups.length} 门`
     : `共 ${groups.length} 门课程 · ${lectureCount} 节录播`;
@@ -1996,6 +2024,7 @@ async function refreshAggregationData() {
   try {
     const result = await api.getGroupedCourses();
     state.aggregation.groups = Array.isArray(result.groups) ? result.groups : [];
+    state.aggregation.visibleCount = Math.max(12, state.aggregation.visibleCount || 0);
     state.aggregation.catalogCount = result.catalogCount || 0;
     state.aggregation.mediaCount = result.mediaCount || 0;
     state.aggregation.error = null;
@@ -2010,6 +2039,7 @@ async function loadAggregation(force = false) {
   if (state.aggregation.loading) return;
   state.aggregation.loading = true;
   state.aggregation.error = null;
+  if (force) state.aggregation.visibleCount = 12;
   if (state.page === 'aggregation') renderAggregation();
   try {
     if (state.user && (force || !state.coursesLoaded)) await loadCourses();
@@ -2193,6 +2223,8 @@ function updateVideoTimeUI() {
   if (input && document.activeElement !== input) input.value = String(Math.round(playedRatio * 1000));
   const timeLabel = $('#timeLabel');
   if (timeLabel) timeLabel.textContent = `${humanDuration(overall)} / ${humanDuration(total)}`;
+  const composerTime = $('#noteComposerTime');
+  if (composerTime) composerTime.textContent = humanDuration(overall);
   const partLabel = $('#partLabel');
   if (partLabel) {
     partLabel.classList.toggle('hidden', state.player.parts.length <= 1);
@@ -2224,6 +2256,157 @@ async function loadVideoPart(index, seekTime = 0, autoplay = true) {
   updateVideoTimeUI();
 }
 
+const noteSaveTimers = new Map();
+let activeScreenshotId = null;
+
+function noteTimeLabel(positionMs) {
+  return humanDuration(Math.max(0, Number(positionMs) || 0) / 1000);
+}
+
+function renderNotesForActive() {
+  const notesHost = $('#notesList');
+  const shotsHost = $('#screenshotStrip');
+  if (!notesHost || !shotsHost) return;
+  const shots = state.player.screenshots || [];
+  shotsHost.innerHTML = shots.length
+    ? shots.map((shot) => `<button class="screenshot-thumb" type="button" data-shot-open="${escapeHtml(shot.id)}" title="查看截图">
+        ${shot.thumbnail ? `<img src="${escapeHtml(shot.thumbnail)}" alt="课堂截图">` : '<span class="screenshot-missing">图片不可用</span>'}
+        <span class="note-time">${escapeHtml(noteTimeLabel(shot.positionMs))}</span>
+      </button>`).join('')
+    : '<span class="notes-empty-inline">还没有截图；暂停在重点画面后点“截取当前画面”。</span>';
+  const notes = state.player.notes || [];
+  notesHost.innerHTML = notes.length
+    ? notes.map((note) => `<article class="note-item ${note.draft ? 'is-draft' : ''}" data-note-item="${escapeHtml(note.id)}">
+        <div class="note-meta">
+          <button class="note-seek-btn" type="button" data-note-seek="${Number(note.positionMs) || 0}">${escapeHtml(noteTimeLabel(note.positionMs))}</button>
+          <span class="note-badge">${note.draft ? '临时草稿 · 自动保存' : '已保存'}</span>
+        </div>
+        <textarea class="note-edit" data-note-edit="${escapeHtml(note.id)}" rows="2" maxlength="10000" aria-label="笔记内容">${escapeHtml(note.body || '')}</textarea>
+        <div class="note-actions">
+          ${note.draft ? `<button class="ghost-btn small" type="button" data-note-save="${escapeHtml(note.id)}">转为正式笔记</button>` : ''}
+          <button class="ghost-btn small danger" type="button" data-note-delete="${escapeHtml(note.id)}">删除</button>
+        </div>
+      </article>`).join('')
+    : '<div class="notes-empty">这条录播还没有笔记。播放到重点位置时，在上方写一条即可。</div>';
+}
+
+async function loadNotesForActive() {
+  const id = state.player.activeId;
+  if (!id) return;
+  if (state.player.notesFor !== id) {
+    state.player.notesFor = id;
+    state.player.notes = [];
+    state.player.screenshots = [];
+    const draft = $('#noteDraft');
+    if (draft) draft.value = '';
+    renderNotesForActive();
+  }
+  state.player.notesLoading = true;
+  try {
+    const [notes, screenshots] = await Promise.all([
+      api.listNotes(id),
+      api.listScreenshots(id),
+    ]);
+    if (state.player.activeId !== id) return;
+    state.player.notes = Array.isArray(notes) ? notes : [];
+    state.player.screenshots = Array.isArray(screenshots) ? screenshots : [];
+    renderNotesForActive();
+  } catch (error) {
+    if (state.player.activeId === id) showToast(`读取笔记失败：${cleanError(error)}`, 'error');
+  } finally {
+    state.player.notesLoading = false;
+  }
+}
+
+async function flushNoteEdit(id, body) {
+  if (!id) return;
+  noteSaveTimers.delete(id);
+  const note = (state.player.notes || []).find((item) => item.id === id);
+  if (!note) return;
+  note.body = body;
+  try {
+    const updated = await api.updateNote(id, { body });
+    if (updated) Object.assign(note, updated);
+  } catch (error) {
+    showToast(`笔记保存失败：${cleanError(error)}`, 'error');
+  }
+}
+
+async function addTemporaryNote() {
+  const input = $('#noteDraft');
+  const body = String(input?.value || '').trim();
+  const id = state.player.activeId;
+  if (!body) {
+    showToast('先写一点内容再记录。', 'info');
+    return;
+  }
+  if (!id) return;
+  try {
+    const note = await api.createNote({
+      newId: id,
+      assetKey: state.player.assetKey || 'default',
+      positionMs: Math.round(playerOverallPosition() * 1000),
+      body,
+      draft: true,
+    });
+    if (!note) return;
+    state.player.notes = [...(state.player.notes || []), note]
+      .sort((a, b) => (a.positionMs - b.positionMs) || String(a.createdAt).localeCompare(String(b.createdAt)));
+    if (input) input.value = '';
+    renderNotesForActive();
+  } catch (error) {
+    showToast(`创建笔记失败：${cleanError(error)}`, 'error');
+  }
+}
+
+async function captureCurrentFrame() {
+  const button = $('#captureShotBtn');
+  if (!state.player.activeId || button?.disabled) return;
+  if (button) button.disabled = true;
+  try {
+    const shot = await api.captureScreenshot({
+      newId: state.player.activeId,
+      assetKey: state.player.assetKey || null,
+      positionMs: Math.round(playerOverallPosition() * 1000),
+    });
+    if (shot) {
+      state.player.screenshots = [...(state.player.screenshots || []), shot]
+        .sort((a, b) => (a.positionMs - b.positionMs) || String(a.createdAt).localeCompare(String(b.createdAt)));
+      renderNotesForActive();
+      showToast('已保存当前画面。', 'success');
+    }
+  } catch (error) {
+    showToast(`截图失败：${cleanError(error)}`, 'error');
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
+async function openScreenshot(id) {
+  const shot = (state.player.screenshots || []).find((item) => item.id === id);
+  if (!shot) return;
+  activeScreenshotId = id;
+  try {
+    const image = await api.readScreenshot(id);
+    $('#screenshotFull').src = image;
+    $('#screenshotModalCaption').textContent = `${state.player.item?.title || ''} · ${noteTimeLabel(shot.positionMs)}`.trim();
+    $('#deleteScreenshotBtn').classList.remove('hidden');
+    $('#revealScreenshotBtn').classList.remove('hidden');
+    $('#screenshotBackdrop').classList.remove('hidden');
+    $('#screenshotBackdrop').setAttribute('aria-hidden', 'false');
+  } catch (error) {
+    showToast(`无法打开截图：${cleanError(error)}`, 'error');
+  }
+}
+
+function closeScreenshot() {
+  activeScreenshotId = null;
+  $('#screenshotBackdrop')?.classList.add('hidden');
+  $('#screenshotBackdrop')?.setAttribute('aria-hidden', 'true');
+  const image = $('#screenshotFull');
+  if (image) image.removeAttribute('src');
+}
+
 async function startPlayback(item, source, { autoplay = true } = {}) {
   const video = $('#videoPlayer');
   if (!video || !source || !Array.isArray(source.parts) || !source.parts.length) {
@@ -2237,6 +2420,7 @@ async function startPlayback(item, source, { autoplay = true } = {}) {
   state.player.partIndex = 0;
   state.player.totalDuration = Number(source.duration) || source.parts.reduce((sum, part) => sum + (Number(part.duration) || 0), 0);
   state.player.streamId = source.streamId || null;
+  state.player.assetKey = source.mode === 'local' ? null : (source.assetKey || item.assetKey || null);
   state.player.cacheTaskId = source.cacheTaskId || null;
   state.player.caching = Boolean(source.caching);
   state.player.local = source.mode === 'local';
@@ -2260,6 +2444,7 @@ async function startPlayback(item, source, { autoplay = true } = {}) {
   video.playbackRate = rate;
   renderTheaterMeta();
   loadSummaryForActive();
+  loadNotesForActive();
   await loadVideoPart(targetPart, seekTime, autoplay);
 }
 
@@ -2290,6 +2475,7 @@ async function playProgressive(course, mode = 'auto') {
     const source = {
       mode: 'stream',
       streamId: result.stream.streamId,
+      assetKey: result.assetKey || result.stream.assetKey || null,
       cacheTaskId: result.cacheTaskId || null,
       caching: Boolean(result.caching),
       duration: result.stream.duration || item.duration || 0,
@@ -2299,6 +2485,44 @@ async function playProgressive(course, mode = 'auto') {
     await startPlayback(item, source, { autoplay: true });
     showToast(result.caching ? '直接播放已开始，后台同时缓存整节录播' : '直接播放已开始（可在 AI 设置旁开启“边播边存”）', 'success');
     if (result.caching) scheduleMediaReload();
+  } catch (error) {
+    setVideoLoading(false);
+    if (isAuthError(error)) handleAuthExpired(cleanError(error));
+    else if (isWebVpnAuthError(error)) openWebVpnModal({ afterAuth: 'player', error: cleanError(error), check: false });
+    else showToast(cleanError(error), 'error');
+  }
+}
+
+async function playDownloadTask(id) {
+  const task = (state.tasks || []).find((item) => item.id === String(id));
+  if (!task) return;
+  const course = {
+    ...(task.course || {}),
+    NewID: task.newId,
+    Title: task.title || task.course?.Title || '录播',
+    Duration: Number(task.duration) || Number(task.course?.Duration) || 0,
+  };
+  const fallbackItem = playerItemForCourse(course);
+  try {
+    setVideoLoading(true, '正在从分块缓存建立播放…');
+    const result = await api.getDownloadPlayback(id);
+    if (result.local && result.playback) {
+      await startPlayback(currentMediaItem(task.newId) || fallbackItem, result.playback, { autoplay: true });
+      return;
+    }
+    if (!result.stream) throw new Error('这个下载任务没有可播放的分块数据。');
+    const source = {
+      mode: 'stream',
+      streamId: result.stream.streamId,
+      assetKey: result.assetKey || result.stream.assetKey || task.assetKey || null,
+      cacheTaskId: null,
+      caching: false,
+      duration: result.stream.duration || fallbackItem.duration || 0,
+      parts: result.stream.parts,
+    };
+    fallbackItem.duration = fallbackItem.duration || source.duration;
+    await startPlayback(fallbackItem, source, { autoplay: true });
+    showToast('正在边下边播：已缓存的分块立即播放，其余分块按需补齐。', 'success');
   } catch (error) {
     setVideoLoading(false);
     if (isAuthError(error)) handleAuthExpired(cleanError(error));
@@ -2510,7 +2734,7 @@ async function startSummaryGeneration(force = false) {
     const summary = state.player.summary;
     state.player.summary = { newId, loading: true, progress: summary.progress || 0, status: 'running', message: '正在启动摘要任务…', error: '', result: force ? null : summary.result };
     renderSummary();
-    await api.generateSummary(newId, force);
+    await api.generateSummary(newId, force, state.player.assetKey || null);
   } catch (error) {
     state.player.summary = { ...state.player.summary, loading: false, status: 'error', error: cleanError(error), message: cleanError(error) };
     renderSummary();
@@ -2567,9 +2791,11 @@ function summaryResultMarkup(result) {
   const sections = (result.sections || []).map((section) => {
     const seconds = parseSummaryTimestamp(section.start);
     const range = [section.start, section.end].filter(Boolean).join('–');
+    const evidence = (section.evidence || []).map((id) => `<button class="summary-evidence-btn" data-evidence-id="${escapeHtml(id)}" type="button">依据 ${escapeHtml(id)}</button>`).join('');
     return `<div class="summary-section-item">
       <div><strong>${escapeHtml(section.title)}</strong>${seconds != null ? `<button class="summary-seek-btn" data-player-action="seek" data-seconds="${seconds}" type="button">${escapeHtml(range || section.start)} ▶</button>` : (range ? `<small>${escapeHtml(range)}</small>` : '')}</div>
       <p>${escapeHtml(section.summary)}</p>
+      ${evidence ? `<div class="summary-evidence-row">${evidence}</div>` : ''}
     </div>`;
   }).join('');
   const terms = (result.terms || []).map((item) => `<div class="summary-term"><strong>${escapeHtml(item.term)}</strong>：${escapeHtml(item.explanation)}</div>`).join('');
@@ -2874,6 +3100,10 @@ document.addEventListener('keydown', (event) => {
     closeWebVpnModal();
     return;
   }
+  if (event.key === 'Escape' && !$('#screenshotBackdrop').classList.contains('hidden')) {
+    closeScreenshot();
+    return;
+  }
   if (event.key === 'Escape' && state.detail.open) closeDrawer();
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f' && !$('#mainView').classList.contains('hidden')) {
     event.preventDefault();
@@ -2941,6 +3171,7 @@ $('#downloadsGrid').addEventListener('click', async (event) => {
       const result = await api.removeDownload(id);
       if (result) showToast('已移除记录，本地文件仍保留', 'info');
     } else if (action === 'openfile') await api.openDownloadFile(id);
+    else if (action === 'play-download') await playDownloadTask(id);
     else if (action === 'showfolder') await api.showDownloadInFolder(id);
     else if (action === 'login') showLogin('下载任务需要重新登录，扫码后请回到下载管理点击“继续”。');
     else if (action === 'webvpn') {
@@ -2956,11 +3187,13 @@ $('#downloadsGrid').addEventListener('click', async (event) => {
 // ------------------------------------------------------------------ new feature event wiring
 $('#aggSearchInput').addEventListener('input', (event) => {
   state.aggregation.query = event.target.value || '';
+  state.aggregation.visibleCount = 12;
   renderAggregation();
 });
 
 $('#aggSortSelect').addEventListener('change', (event) => {
   state.aggregation.sort = event.target.value || 'recent';
+  state.aggregation.visibleCount = 12;
   renderAggregation();
 });
 
@@ -2968,6 +3201,11 @@ $('#aggregationView').addEventListener('click', async (event) => {
   const actionNode = event.target.closest('[data-agg-action]');
   if (!actionNode) return;
   const action = actionNode.dataset.aggAction;
+  if (action === 'load-more') {
+    state.aggregation.visibleCount = (state.aggregation.visibleCount || 12) + 12;
+    renderAggregation();
+    return;
+  }
   if (action === 'back') {
     closeAggregationDetail();
     return;
@@ -3098,6 +3336,118 @@ $('#summaryBackdrop').addEventListener('click', (event) => {
 });
 $('#loadModelsBtn').addEventListener('click', loadSummaryModels);
 $('#summarySettingsForm').addEventListener('submit', saveSummarySettingsFromForm);
+
+$('#addNoteBtn').addEventListener('click', addTemporaryNote);
+$('#noteDraft').addEventListener('keydown', (event) => {
+  if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+    event.preventDefault();
+    addTemporaryNote();
+  }
+});
+$('#captureShotBtn').addEventListener('click', captureCurrentFrame);
+$('#notesCard').addEventListener('click', async (event) => {
+  const seek = event.target.closest('[data-note-seek]');
+  if (seek) {
+    await seekToOverall((Number(seek.dataset.noteSeek) || 0) / 1000);
+    return;
+  }
+  const save = event.target.closest('[data-note-save]');
+  if (save) {
+    const id = save.dataset.noteSave;
+    const note = (state.player.notes || []).find((item) => item.id === id);
+    if (!note) return;
+    if (noteSaveTimers.has(id)) {
+      clearTimeout(noteSaveTimers.get(id));
+      noteSaveTimers.delete(id);
+    }
+    const textarea = $(`[data-note-edit="${CSS.escape(id)}"]`, $('#notesList'));
+    try {
+      const updated = await api.updateNote(id, { body: textarea?.value ?? note.body, draft: false });
+      if (updated) Object.assign(note, updated);
+      renderNotesForActive();
+    } catch (error) {
+      showToast(`保存失败：${cleanError(error)}`, 'error');
+    }
+    return;
+  }
+  const remove = event.target.closest('[data-note-delete]');
+  if (remove) {
+    const id = remove.dataset.noteDelete;
+    if (noteSaveTimers.has(id)) {
+      clearTimeout(noteSaveTimers.get(id));
+      noteSaveTimers.delete(id);
+    }
+    try {
+      await api.deleteNote(id);
+      state.player.notes = (state.player.notes || []).filter((item) => item.id !== id);
+      renderNotesForActive();
+    } catch (error) {
+      showToast(`删除失败：${cleanError(error)}`, 'error');
+    }
+    return;
+  }
+  const shot = event.target.closest('[data-shot-open]');
+  if (shot) await openScreenshot(shot.dataset.shotOpen);
+});
+$('#notesList').addEventListener('input', (event) => {
+  const textarea = event.target.closest('[data-note-edit]');
+  if (!textarea) return;
+  const id = textarea.dataset.noteEdit;
+  const note = (state.player.notes || []).find((item) => item.id === id);
+  if (note) note.body = textarea.value;
+  if (noteSaveTimers.has(id)) clearTimeout(noteSaveTimers.get(id));
+  noteSaveTimers.set(id, setTimeout(() => flushNoteEdit(id, textarea.value), 600));
+});
+$('#notesList').addEventListener('focusout', (event) => {
+  const textarea = event.target.closest('[data-note-edit]');
+  if (!textarea) return;
+  const id = textarea.dataset.noteEdit;
+  if (!noteSaveTimers.has(id)) return;
+  clearTimeout(noteSaveTimers.get(id));
+  flushNoteEdit(id, textarea.value);
+});
+$('#closeScreenshotBtn').addEventListener('click', closeScreenshot);
+$('#screenshotBackdrop').addEventListener('click', (event) => {
+  if (event.target === $('#screenshotBackdrop')) closeScreenshot();
+});
+$('#revealScreenshotBtn').addEventListener('click', async () => {
+  if (!activeScreenshotId) return;
+  try {
+    await api.revealScreenshot(activeScreenshotId);
+  } catch (error) {
+    showToast(cleanError(error), 'error');
+  }
+});
+$('#deleteScreenshotBtn').addEventListener('click', async () => {
+  if (!activeScreenshotId) return;
+  const id = activeScreenshotId;
+  try {
+    await api.deleteScreenshot(id);
+    state.player.screenshots = (state.player.screenshots || []).filter((shot) => shot.id !== id);
+    closeScreenshot();
+    renderNotesForActive();
+  } catch (error) {
+    showToast(`删除截图失败：${cleanError(error)}`, 'error');
+  }
+});
+$('#summaryResult').addEventListener('click', async (event) => {
+  const button = event.target.closest('[data-evidence-id]');
+  if (!button || !state.player.activeId) return;
+  const id = button.dataset.evidenceId;
+  try {
+    const image = await api.readEvidenceImage(state.player.activeId, id);
+    const evidence = (state.player.summary.result?.evidence || []).find((item) => item.id === id);
+    activeScreenshotId = null;
+    $('#screenshotFull').src = image;
+    $('#screenshotModalCaption').textContent = `摘要依据 ${id}${evidence ? ` · ${noteTimeLabel((evidence.time || 0) * 1000)}` : ''}`;
+    $('#deleteScreenshotBtn').classList.add('hidden');
+    $('#revealScreenshotBtn').classList.add('hidden');
+    $('#screenshotBackdrop').classList.remove('hidden');
+    $('#screenshotBackdrop').setAttribute('aria-hidden', 'false');
+  } catch (error) {
+    showToast(cleanError(error), 'error');
+  }
+});
 
 const video = $('#videoPlayer');
 const volumeInput = $('#volumeInput');
@@ -3429,6 +3779,39 @@ window.smartclass.onMediaUpdate(() => {
   if (state.media.loaded) scheduleMediaReload();
 });
 window.smartclass.onSummaryUpdate(handleSummaryUpdate);
+window.smartclass.onSessionValidated((payload) => {
+  if (payload.user) {
+    const recovering = !state.user;
+    state.user = payload.user;
+    updateAccount();
+    if (recovering && state.bootstrapped && !$('#loginView').classList.contains('hidden')) {
+      state.login.token += 1;
+      enterApp();
+    }
+    return;
+  }
+  if (payload.expired) {
+    state.user = null;
+    updateAccount();
+    if (state.bootstrapped) handleAuthExpired('登录状态已失效，请重新扫码。');
+    else state.pendingSessionExpired = true;
+  }
+});
+window.smartclass.onRuntimeCapabilities((capabilities) => {
+  state.ffmpegAvailable = Boolean(capabilities.ffmpegAvailable);
+  if (capabilities.ffmpegAvailable === false && !state.runtimeWarningShown) {
+    state.runtimeWarningShown = true;
+    showToast('内置 FFmpeg/FFprobe 不可用：多段合并、截图与时长校验将不可用。', 'error');
+  }
+});
+window.smartclass.onRouteChanged((payload) => {
+  if (payload.route) state.settings.webvpnEnabled = payload.route === 'webvpn';
+  if (payload.webVpn) {
+    state.webvpn = { ...state.webvpn, ...payload.webVpn };
+  }
+  updateWebVpnTrigger();
+  if (payload.message) showToast(payload.message, 'info');
+});
 window.smartclass.onAuthRequired((message) => {
   if (state.user) handleAuthExpired('登录状态已失效，请重新扫码后在下载管理中点击“继续”。');
   else showToast(message || '请重新登录后继续下载。', 'warn');
@@ -3445,7 +3828,10 @@ window.smartclass.onWebVpnRequired((message) => {
   try {
     const info = await api.bootstrap();
     state.user = info.user || null;
+    if (state.pendingSessionExpired) state.user = null;
     state.favorites = Array.isArray(info.favorites) ? info.favorites : [];
+    state.courses = Array.isArray(info.courses) ? info.courses : [];
+    state.coursesLoaded = state.courses.length > 0;
     state.tasks = Array.isArray(info.downloads) ? info.downloads : [];
     state.settings = {
       downloadDir: '',
@@ -3454,12 +3840,13 @@ window.smartclass.onWebVpnRequired((message) => {
       mediaCacheDir: '',
       ...(info.settings || {}),
     };
-    state.ffmpegAvailable = Boolean(info.ffmpegAvailable);
+    state.ffmpegAvailable = info.ffmpegAvailable !== false;
     $('#appVersion').textContent = `v${info.version}`;
     if (!info.secureStorageAvailable) {
       showToast('系统安全存储不可用：登录和 WebVPN 凭据将不会被保存。', 'error');
     }
-    if (!info.ffmpegAvailable) {
+    if (info.ffmpegAvailable === false) {
+      state.runtimeWarningShown = true;
       showToast('内置 FFmpeg/FFprobe 不可用：多段合并与时长校验不可用。', 'error');
     }
     state.webvpn = {
@@ -3472,11 +3859,20 @@ window.smartclass.onWebVpnRequired((message) => {
     updateBadges();
     updateDownloadDirLabels();
     updateWebVpnTrigger();
-    await loadMedia({ silent: true });
-    if (state.user) enterApp();
-    else showLogin(info.startupError || '');
+    if (state.user) {
+      // Local library content can load while the first page is already usable.
+      state.bootstrapped = true;
+      enterApp();
+      loadMedia({ silent: true }).catch(() => {});
+      if (state.coursesLoaded) loadCourses().catch(() => {});
+    } else {
+      await loadMedia({ silent: true });
+      state.bootstrapped = true;
+      showLogin(info.startupError || '');
+    }
     if (state.webvpn.hasTicket) refreshWebVpnStatus();
   } catch (error) {
+    state.bootstrapped = true;
     showLogin('无法读取本地状态，请重新扫码登录。');
     showToast(cleanError(error), 'error');
   }

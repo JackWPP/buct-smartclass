@@ -2,7 +2,7 @@
 
 [← 返回文档中心](README.md)
 
-本文说明 v0.4.1 的模块划分、请求链路、本地存储与安全边界，帮助维护者判断改动应落在哪一层。
+本文说明 v0.5.0 的模块划分、请求链路、本地存储与安全边界，帮助维护者判断改动应落在哪一层。
 
 ## 1. 总览
 
@@ -244,7 +244,7 @@ flowchart LR
 | CLI 下载 | `downloads/` 或 `--out` | 中（课程视频） | 含 `video.json` |
 | 桌面会话 | `userData/data/session.bin` | 高 | DPAPI / Keychain 加密；安全存储不可用时拒绝写入 |
 | 桌面 WebVPN 凭据 | `userData/data/webvpn.bin` | 高（bearer ticket + SSO Cookie） | `SecureJsonStore` 加密；仅接受 `enc:`；退出 WebVPN 时清除；不写日志 |
-| 桌面数据目录 | Windows `%APPDATA%\BUCT SmartClass\data`；macOS `~/Library/Application Support/BUCT SmartClass/data` | 中 | 可用 `--data-dir` 覆盖 |
+| 桌面数据目录 | Windows 安装版 `%APPDATA%\buct-smartclass-desktop\data`、绿色版 `userdata\data`；macOS `~/Library/Application Support/BUCT SmartClass/data` | 中 | 可用 `--data-dir` 覆盖 |
 | 桌面收藏 | `userData/data/favorites.json` | 低-中（课程元数据） | 不含 Cookie |
 | 桌面下载任务 | `userData/data/downloads.json` | 中（路径/标题） | 不含 Cookie |
 | 桌面缓存任务 | `userData/data/cache-tasks.json` | 中（路径/标题） | 与普通下载队列独立 |
@@ -253,7 +253,7 @@ flowchart LR
 | AI 摘要缓存/设置 | `userData/data/summaries.json`、`summary-settings.json` | 中（课堂摘要、模型/端点） | 摘要可能含课堂内容；不含 API Key |
 | AI API Key | `userData/data/summary-key.bin` | 高 | `safeStorage` 加密；可选；仅主进程读取 |
 | 桌面设置 | `userData/data/settings.json` | 低 | 保存目录、`webvpnEnabled`、`progressivePlayback`、`autoplayNext` |
-| Release 二进制 | GitHub Releases | 公开 | Windows 便携版未签名；macOS arm64 DMG/ZIP 为 ad-hoc 签名、未公证；均内置媒体工具（macOS 为 FFmpeg/FFprobe 9.1，附 `SOURCE-OFFER.txt`） |
+| Release 二进制 | GitHub Releases / macOS 本地发行 | 公开/预发布取决于证书状态 | Windows 当前为安装包 + 绿色 ZIP，可配置 Authenticode；macOS arm64 DMG/ZIP 仅由维护者本地构建，媒体工具附 `SOURCE-OFFER.txt` |
 | CLI 用户数据（wheel） | Windows `%LOCALAPPDATA%\BUCTSmartClass`；macOS `~/Library/Application Support/BUCTSmartClass`；Linux `$XDG_DATA_HOME/BUCTSmartClass` 或 `~/.local/share/BUCTSmartClass` | 中 | 不写入安装目录 |
 
 ## 9. 安全边界与已知限制
@@ -269,7 +269,7 @@ flowchart LR
 - **AI 输出边界**：摘要以 JSON/文本存储，渲染时逐字段 `escapeHtml`，不执行模型输出、不把输出作为指令；AI 调用不提供文件/网络工具。模型与端点由用户配置，默认本机 Magpie。
 - **FFmpeg 参数固定**：通过 `spawn` 参数数组调用，不经过 shell；分段路径由本地文件名生成并转义。
 - **明文缓存**：CLI 会话是明文 JSON，桌面任务/收藏是明文 JSON；请按个人凭据保护，切勿提交或分享。
-- **签名状态**：Windows 便携版未签名，可能弹出 SmartScreen；macOS arm64 为 ad-hoc 签名、未公证、未启用 Hardened Runtime，Gatekeeper 会拦截，需用户按版本文档手动放行；生产分发建议配置代码签名/公证。
+- **签名状态**：旧 Windows portable 未签名；当前源码允许配置可信 Authenticode 证书，Release 分别判断 Windows/macOS 签名状态并覆盖安装包、启动器、核心和绿色副本。macOS arm64 默认 ad-hoc 签名、未公证、未启用 Hardened Runtime，签名/公证改由维护者本地配置与验收。Windows 没有相应证书时按未签名预发布处理，不把启动故障与 SmartScreen/Gatekeeper 信任提示混为一谈。
 - **系统安全存储**：桌面端凭据只写入 `safeStorage` 密文；不可用时失败关闭，不接受旧版 `plain:`/未标记明文文件，也不把凭据暴露给渲染进程。
 - **macOS 媒体工具合规门**：`scripts/fetch-mac-media-tools.sh` 从 Martin Riedl 的固定 build `1795207104_9.1` 下载并校验 SHA-256，要求 configuration 同时含 `--enable-gpl`、`--enable-version3` 且不含 `--enable-nonfree`、arm64、动态库仅系统路径；输出 `LICENSE.txt`、`SOURCE-OFFER.txt`、`VERSION.txt` 随包。不使用 `ffmpeg-static` 的 darwin 构建。
 - **长文件名边界**：Node/Python 两侧对文件名按 UTF-8 字节截断（120/240 上限），不会因字节截断产生无效 UTF-8 或半个代理对。
@@ -283,3 +283,27 @@ flowchart LR
 - 可选的多账号隔离配置文件、代理支持与更细的日志级别。
 - 从站点 `config.json` 自动更新 `csrkKey`，降低站点轮换后的维护成本。
 - 按 [video-summary.md](video-summary.md) 的路线接入本地 whisper.cpp sidecar、分段转写与证据引用校验；当前视觉摘要走 Magpie/OpenAI-compatible，后续可无缝替换/增加 provider。
+
+## 11. 0.5 升级后的运行链路
+
+上述 0.4.x 模块仍保留作回退路径，运行时主链路已改为以下结构：
+
+```text
+Renderer（首屏立即读取 bootstrap 本地快照）
+  ├─ 课程/收藏 → Main → ContentRepository（worker + SQLite）
+  ├─ 本地成片 → LocalMediaServer `/media/<token>`
+  ├─ 在线流 / 分块缓存 → UnifiedMediaCacheService `/stream/<token>/<part>`
+  └─ 笔记/截图 → ContentRepository + ScreenshotService（FFmpeg 源画面）
+```
+
+- **启动**：`app:bootstrap` 只返回凭据中缓存的用户、SQLite 中缓存的课程/收藏和本地下载任务，不执行 `whoami`、FFmpeg 版本探测或网络请求。渲染进程进入界面后再由独立事件校验会话、探测运行时能力并后台刷新课程。
+- **内容仓库**：`desktop/src/content-repository.js` 把操作发到 `content-repository-worker.js`，worker 使用 `node:sqlite` 的 `DatabaseSync`、WAL 和外键。`media-library.js` 在构造时接收仓库并 `hydrate()`，之后内存读取接口保持同步，但写操作只排入单行 SQL 写队列，不再同步重写整份 JSON。打包时 worker 文件通过 `asarUnpack` 放到 `app.asar.unpacked`。
+- **分块缓存**：`UnifiedMediaCacheService` 用「录播 + 选轨 + 分段内容标识」生成稳定 assetKey，切成 2 MiB 分块写入 `<userData>/media-cache-v2/<assetKey>/p<n>/c<n>.bin`。`FetchScheduler` 合并 demand/prefetch、按播放头预取、失败降并发；`MediaChunkStore` 使用临时文件 + fsync + rename 提交块，并在 SQLite 记录 SHA-256。元数据响应 200（忽略 Range）时转为单条顺序 GET 写入全部块；401/403/404/410/416 合并刷新签名地址后只重试失败块。
+- **下载与缓存任务**：主进程把引擎填充任务投影为现有 `media:cacheUpdate` 任务结构，支持暂停（取消排队并中止顺序填充）、继续与移除；已完成资源出现在媒体库并可离线播放。新入队的 `DownloadManager` 任务（`engineVersion=2`）改由同一引擎分块取流，完成后用 `exportPart` 写出单段或分段文件，再复用原有 FFmpeg concat 与时长校验；下载进行中可通过 `downloads:playbackSource` 边下边播。升级前已存在的旧任务和分块保留旧实现路径，继续使用 `.part` 断点续传。
+- **笔记与截图**：`notes`/`screenshots` 表只记录时间点、正文与索引；截图文件由主进程调用 FFmpeg 在源视频定位时间点生成 PNG，路径校验限定在 `<userData>/data/screenshots/`。渲染进程只拿令牌/索引和 data URL，不接触任意文件路径。
+- **AI 摘要**：`SummaryService` 现在为每次内容签名建立稳定工作目录，抽帧、转写、画面笔记分别落盘复用；最终章节通过证据编号（`F###`/`T###`）计算并校验时间。摘要任务同时写入 `ai_jobs` 表；本地 whisper.cpp 可执行文件与模型路径可由 `BUCT_WHISPER_CLI`/`BUCT_WHISPER_MODEL` 或用户数据目录约定提供。
+- **发布**：CI 在 PR/main 上跑 Python、Windows/Ubuntu 桌面单元与 Windows 构包冒烟；标签发布由统一工作流汇集 Windows 安装包/绿色 ZIP 和 CLI 包，不再运行 macOS CI/CD。macOS 保留本地构建，详细见 [releasing.md](releasing.md) 与 [windows-startup.md](windows-startup.md)。
+
+- **自动路线恢复**：分块请求在连续网络失败后调用一次轻量 `onTransportFailure` 回调；主进程用 HEAD 探测校园直连，或验证已保存 WebVPN ticket，再切换 `webvpnEnabled`、通知渲染层并刷新媒体签名地址，随后重试原请求。两个方向都受 15 秒冷却保护，避免抖动。
+
+尚待继续处理的边界：多分段引擎缓存生成 AI 摘要要求先导出成片；本地 Whisper 的工具与模型下载器尚未内置到设置页；升级前旧下载任务仍走兼容路径。

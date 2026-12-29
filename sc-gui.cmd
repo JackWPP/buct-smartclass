@@ -10,7 +10,9 @@ if exist "%~dp0release\win-unpacked\BUCT-SmartClass.exe" (
   start "" "%~dp0release\win-unpacked\BUCT-SmartClass.exe" %*
   exit /b 0
 )
+rem 绿色版目录：启动器与 Electron 主程序平铺在根目录；兼容早期版本 app\ 嵌套布局。
 for /f "delims=" %%D in ('dir /b /ad /o-d "%~dp0release\BUCT-SmartClass-*-win-x64" 2^>nul') do (
+  if not defined APP_EXE if exist "%~dp0release\%%D\BUCT-SmartClass.exe" set "APP_EXE=%~dp0release\%%D\BUCT-SmartClass.exe"
   if not defined APP_EXE if exist "%~dp0release\%%D\app\BUCT-SmartClass.exe" set "APP_EXE=%~dp0release\%%D\app\BUCT-SmartClass.exe"
 )
 if defined APP_EXE (

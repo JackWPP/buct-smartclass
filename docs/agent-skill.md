@@ -166,14 +166,14 @@ pwsh -File .\skills\buct-smartclass\scripts\verify-download.ps1 -Path "D:\BUCT\<
 
 仓库同时提供一个面向普通用户的 Electron 桌面客户端，入口：
 
-- macOS 13+ Apple Silicon（v0.4.1）：从 Release 下载 `BUCT-SmartClass-0.4.1-macOS-arm64.dmg`（或 `.zip`），安装 `BUCT SmartClass.app`；为 ad-hoc 签名、未公证，首次打开按 Gatekeeper 指引放行（13/14 右键“打开”；15+“系统设置 → 隐私与安全性 → 仍要打开”）。
-- Windows（公开下载 v0.4.0）：运行 `release\BUCT-SmartClass-0.4.0-portable.exe`（单文件便携版，内置 Electron、FFmpeg 6.1.1 与 FFprobe）；或运行仓库根目录的 `sc-gui.cmd`。
-- 重新构建：macOS 执行 `cd desktop && npm ci && npm run dist:mac`（会先下载并校验固定版本的 arm64 FFmpeg/FFprobe 9.1）；Windows 执行 `cd desktop && npm install && npm run dist`（本机 npm 若禁止安装脚本，需要先运行 `node node_modules/electron/install.js` 下载 Electron 二进制）。0.4.1 不发布 Windows 安装包。
+- macOS 13+ Apple Silicon（v0.5.0）：在本地执行 `cd desktop && npm ci && npm run dist:mac` 生成 `BUCT-SmartClass-0.5.0-macOS-arm64.dmg`（或 `.zip`），安装 `BUCT SmartClass.app`；GitHub 不再运行 macOS CI/CD。默认 ad-hoc 签名、未公证，首次打开按 Gatekeeper 指引放行（13/14 右键“打开”；15+“系统设置 → 隐私与安全性 → 仍要打开”）；签名/公证由维护者本地配置。
+- Windows：优先使用当前 Release 的 `-win-x64-setup.exe`；免安装则完整解压 `-win-x64.zip` 并运行根目录 `BUCT-SmartClass.exe`。仓库内可运行 `sc-gui.cmd`（解包版 → 绿色目录 → 旧 portable → 开发版）。
+- 重新构建：macOS 执行 `cd desktop && npm ci && npm run dist:mac`（会先下载并校验固定版本的 arm64 FFmpeg/FFprobe 9.1）；Windows 执行 `cd desktop && npm install && npm run dist`（本机 npm 若禁止安装脚本，需要先运行 `node node_modules/electron/install.js` 下载 Electron 二进制）。0.5.0 默认提供 Windows 安装包与绿色 ZIP。
 
 桌面客户端与 CLI 的关系：
 
 - **共享同一套站点协议与下载规则**，但桌面端用 Node.js 独立实现（`desktop/src/core.js`、`desktop/src/webvpn.js`、`desktop/src/download-manager.js`），不要求终端用户安装 Python；CLI 仍由 `smartclass.py` + `buct_net.py` 提供。
-- 桌面端首次打开进入扫码页，也可点击“导入会话”选择本 CLI 登录后的 `.smartclass/session.json`。桌面端自己的会话用 Electron `safeStorage`（Windows DPAPI / macOS Keychain）加密后写入其 `userData/data/session.bin`（Windows `%APPDATA%\BUCT SmartClass\data`，macOS `~/Library/Application Support/BUCT SmartClass/data`），与 CLI 会话相互独立；安全存储不可用时拒绝保存，需先解锁系统安全存储；两边过期后都只需重新扫码。
+- 桌面端首次打开进入扫码页，也可点击“导入会话”选择本 CLI 登录后的 `.smartclass/session.json`。桌面端自己的会话用 Electron `safeStorage`（Windows DPAPI / macOS Keychain）加密后写入其 `userData/data/session.bin`（Windows 安装版 `%APPDATA%\buct-smartclass-desktop\data`、绿色版 `userdata\data`，macOS `~/Library/Application Support/BUCT SmartClass/data`），与 CLI 会话相互独立；安全存储不可用时拒绝保存，需先解锁系统安全存储；两边过期后都只需重新扫码。
 - 桌面端支持课程搜索、**我的收藏**、录播详情滑出面板、三档下载内容选择、下载队列、暂停/继续、完成记录、播放与打开文件夹。下载任务和收藏保存在 Electron `userData/data/` 下的 `downloads.json` 与 `favorites.json`，不会进入 Git。
 - Agent 自动执行时仍推荐使用本 Skill 的 CLI 流程（输出可解析、状态在 `.smartclass/`）；只有用户明确希望使用图形界面时才启动 `sc-gui.cmd`，桌面端故障与 CLI 排障互不影响。
 - 桌面端与 CLI 均支持直连 DNS 绕过和全量 WebVPN：桌面端从顶部 **WebVPN** 弹窗完成统一身份认证（含短信二次认证）或导入 ticket，认证成功后扫码/列表/解析/下载全部透传；凭据独立保存在 `webvpn.bin`（CLI 为 `.smartclass/webvpn.json`），两边互不共享。

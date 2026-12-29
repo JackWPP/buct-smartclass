@@ -42,12 +42,22 @@ contextBridge.exposeInMainWorld('smartclass', {
   resumeDownload: (id) => call('downloads:resume', id),
   removeDownload: (id) => call('downloads:remove', id),
   openDownloadFile: (id) => call('downloads:openFile', id),
+  getDownloadPlayback: (id) => call('downloads:playbackSource', { id }),
   showDownloadInFolder: (id) => call('downloads:showInFolder', id),
   listMedia: () => call('media:list'),
   getPlaybackSource: (newId) => call('media:playbackSource', { newId }),
   updatePlayback: (patch) => call('media:playbackUpdate', patch),
   addTag: (newId, tag) => call('media:tagAdd', { newId, tag }),
   removeTag: (newId, tag) => call('media:tagRemove', { newId, tag }),
+  listNotes: (newId) => call('notes:list', { newId }),
+  createNote: (payload) => call('notes:create', payload),
+  updateNote: (id, patch) => call('notes:update', { id, patch }),
+  deleteNote: (id) => call('notes:delete', { id }),
+  listScreenshots: (newId) => call('screenshots:list', { newId }),
+  captureScreenshot: (payload) => call('screenshots:capture', payload),
+  readScreenshot: (id) => call('screenshots:read', { id }),
+  deleteScreenshot: (id) => call('screenshots:delete', { id }),
+  revealScreenshot: (id) => call('screenshots:reveal', { id }),
   getGroupedCourses: () => call('courses:grouped'),
   enqueueCache: (course, mode) => call('media:cacheEnqueue', { course, mode }),
   pauseCache: (id) => call('media:cachePause', id),
@@ -56,10 +66,11 @@ contextBridge.exposeInMainWorld('smartclass', {
   startProgressive: (course, mode) => call('media:progressiveStart', { course, mode }),
   refreshProgressive: (streamId) => call('media:progressiveRefresh', { streamId }),
   getSummary: (newId) => call('summary:get', { newId }),
+  readEvidenceImage: (newId, evidenceId) => call('summary:evidence', { newId, evidenceId }),
   getSummarySettings: () => call('summary:settings'),
   saveSummarySettings: (patch) => call('summary:saveSettings', patch),
   listSummaryModels: () => call('summary:models'),
-  generateSummary: (newId, force = false) => call('summary:generate', { newId, force }),
+  generateSummary: (newId, force = false, assetKey = null) => call('summary:generate', { newId, force, assetKey }),
   cancelSummary: (newId) => call('summary:cancel', { newId }),
   clearSummary: (newId = null) => call('summary:clear', { newId }),
   onDownloadsUpdate: (callback) => {
@@ -81,6 +92,21 @@ contextBridge.exposeInMainWorld('smartclass', {
     const listener = (_event, payload) => callback(payload);
     ipcRenderer.on('summary:update', listener);
     return () => ipcRenderer.removeListener('summary:update', listener);
+  },
+  onSessionValidated: (callback) => {
+    const listener = (_event, payload) => callback(payload || {});
+    ipcRenderer.on('session:validated', listener);
+    return () => ipcRenderer.removeListener('session:validated', listener);
+  },
+  onRuntimeCapabilities: (callback) => {
+    const listener = (_event, payload) => callback(payload || {});
+    ipcRenderer.on('runtime:capabilities', listener);
+    return () => ipcRenderer.removeListener('runtime:capabilities', listener);
+  },
+  onRouteChanged: (callback) => {
+    const listener = (_event, payload) => callback(payload || {});
+    ipcRenderer.on('route:changed', listener);
+    return () => ipcRenderer.removeListener('route:changed', listener);
   },
   onAuthRequired: (callback) => {
     const listener = (_event, message) => callback(message);

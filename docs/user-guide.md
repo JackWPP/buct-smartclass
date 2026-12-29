@@ -14,9 +14,9 @@
 
 | 项目 | 要求 |
 |---|---|
-| macOS | macOS 13 及以上，Apple Silicon（arm64）；v0.4.1 提供 `BUCT-SmartClass-0.4.1-macOS-arm64.dmg` / `.zip` |
-| Windows | Windows 10 / 11 x64；当前公开下载为 v0.4.0 的 `BUCT-SmartClass-0.4.0-portable.exe` |
-| 磁盘空间 | 程序约 200 MB；另需为录播预留 1–2 GB/节 |
+| macOS | macOS 13 及以上，Apple Silicon（arm64）；v0.5.0 提供 `BUCT-SmartClass-0.5.0-macOS-arm64.dmg` / `.zip` |
+| Windows | Windows 10 / 11 x64；当前源码默认提供 `-win-x64-setup.exe` 安装包与 `-win-x64.zip` 绿色版（是否已公开取决于最新 Release） |
+| 磁盘空间 | 安装/解压后为程序预留约 500 MB；另需为录播预留 1–2 GB/节 |
 | 网络 | 直连可访问 `https://buct.smartclass.cn` 及其点播子域；校外/受限网络使用内置 WebVPN |
 | 登录方式 | 手机端智慧课堂扫码（推荐）或导入 CLI 会话；校外可先完成 WebVPN 统一认证 |
 | 安全存储 | Windows DPAPI / macOS Keychain；不可用时拒绝保存凭据，不退回到明文 |
@@ -24,28 +24,26 @@
 
 ### 启动方式
 
-**macOS（v0.4.1，Apple Silicon）**
+**macOS（v0.5.0，Apple Silicon）**
 
-1. 打开 [Releases](https://github.com/JackWPP/buct-smartclass/releases/latest)，下载 `BUCT-SmartClass-0.4.1-macOS-arm64.dmg`（或 `.zip`）。
-2. 可选：用 Release 中的 `BUCT-SmartClass-0.4.1-SHA256SUMS.txt` 和 `shasum -a 256 -c` 核对下载完整性。
+1. 在 macOS arm64 上执行 `cd desktop && npm ci && npm run dist:mac`，生成 `release/BUCT-SmartClass-0.5.0-macOS-arm64.dmg` 与 `.zip`；GitHub 不再运行 macOS CI/CD，也不上传这些资产。
+2. 可选：在 `release/` 执行 `shasum -a 256 BUCT-SmartClass-0.5.0-macOS-arm64.dmg BUCT-SmartClass-0.5.0-macOS-arm64.zip > BUCT-SmartClass-0.5.0-macOS-SHA256SUMS.txt`，随后用 `shasum -a 256 -c BUCT-SmartClass-0.5.0-macOS-SHA256SUMS.txt` 核对完整性。
 3. 打开 DMG，将 `BUCT SmartClass.app` 拖入“应用程序”。
-4. 首次打开时程序为 **ad-hoc 签名且未公证**（不是 Developer ID 签名，未启用 Hardened Runtime），Gatekeeper 会拦截：
+4. 未配置 Developer ID/公证时，程序为 **ad-hoc 签名且未公证**，Gatekeeper 会拦截（已签名/公证的 Release 不需要以下手动放行）：
    - macOS 13 / 14：在“应用程序”中右键点击 `BUCT SmartClass` →“打开”→ 再次确认“打开”。
    - macOS 15 及以上：打开“系统设置 → 隐私与安全性”，在“已阻止打开”处点击“仍要打开”。
 5. 启动后进入扫码登录页。
 
-**Windows（公开下载 v0.4.0）**
+**Windows 10/11 x64（当前发布流程）**
 
-1. 打开 [Releases · v0.4.0](https://github.com/JackWPP/buct-smartclass/releases/tag/v0.4.0)，下载 `BUCT-SmartClass-0.4.0-portable.exe`。
-2. 可选：用 Release 中的 `.sha256` 文件核对下载完整性。
-3. 双击运行。程序为未签名构建，Windows 可能提示“未知发布者”，选择“更多信息 → 仍要运行”即可。
-4. 首次启动需要解压内置运行时，通常等待 10–20 秒；之后会看到扫码登录页。
+- **安装版（推荐）**：下载 `BUCT-SmartClass-<version>-win-x64-setup.exe`，安装后使用桌面或开始菜单快捷方式。安装后每次启动不再由便携壳解压整套运行时。
+- **绿色版**：下载 `BUCT-SmartClass-<version>-win-x64.zip`，核对 `.sha256`，完整解压到当前用户可写的目录，双击根目录 **`BUCT-SmartClass.exe`**。数据保存在同目录 `userdata\`。
+- 同目录 `BUCT-SmartClass-Electron.exe` 是内部核心，不要直接双击；`Start-BUCT-SmartClass.cmd` 仅作诊断备用。不要在 ZIP 预览窗口内直接运行。
+- 未配置可信代码签名证书时，Windows 可能提示“未知发布者”。这与启动故障是两件事：请核对来源和 SHA-256；项目不要求关闭 SmartScreen 或安装自签根证书。完整签名配置见 [Windows 专项说明](windows-startup.md)。
 
-> 如果单文件便携版提示 `Error writing temporary file. Make sure your temp folder is valid.`，或双击后没有窗口，请改用同版本的绿色 ZIP（`BUCT-SmartClass-<version>-win-x64.zip`）：解压后直接双击根目录的 **`BUCT-SmartClass.exe`**。它是原生 exe 启动器，会适配关闭 UAC（`EnableLUA=0`）/管理员令牌环境下的 Chromium 沙箱问题，并把应用数据保存在同目录 `userdata\`，不依赖 `%TEMP%` 或 `%APPDATA%` 写入；`Start-BUCT-SmartClass.cmd` 保留为备用。不要直接双击 `app\BUCT-SmartClass.exe`；仓库内也可双击根目录的 `sc-gui.cmd`。
+> 旧式 `BUCT-SmartClass-*-portable.exe` 必须在每次启动时写入 `%TEMP%`，不再是默认发布产物。若它提示 `Error writing temporary file`，请换安装包或绿色 ZIP，而不是继续运行内部的 Electron 核心。公开 Release 若仍只有旧版，说明新流程尚未随新标签发布。
 
-> 本次 0.4.1 只发布 macOS arm64 与 Python 包，不提供 Windows 0.4.1 在线下载；Windows 用户继续使用 v0.4.0。macOS 版仅支持 Apple Silicon，不提供 Intel/Universal 构建。
-
-如果从源码运行，Windows 可在仓库根目录执行 `sc-gui.cmd`（优先启动便携版；没有成品时启动 Electron 开发版）；macOS 在 `desktop/` 执行 `npm start`。
+如果从源码运行，Windows 可在仓库根目录执行 `sc-gui.cmd`（依次尝试解包版、版本化绿色目录、旧 portable，最后才启动 Electron 开发版）；macOS 在 `desktop/` 执行 `npm start`。
 
 > 从某些 IDE/DSH 终端直接启动 Electron 时，若继承了 `ELECTRON_RUN_AS_NODE=1`，会出现“纯 Node 模式”错误。`sc-gui.cmd` 已自动清除；手工开发命令可先执行 `$env:ELECTRON_RUN_AS_NODE=$null`。
 
@@ -242,7 +240,7 @@
 
 ## 7. 数据存在哪里？
 
-桌面端的数据位于 Electron `userData/data` 目录：Windows 通常在 `%APPDATA%\BUCT SmartClass\data`，macOS 在 `~/Library/Application Support/BUCT SmartClass/data`（可用 `--data-dir` 覆盖）：
+桌面端的数据位于 Electron `userData/data` 目录：Windows 安装版当前通常为 `%APPDATA%\buct-smartclass-desktop\data`，绿色版为同目录 `userdata\data`，macOS 在 `~/Library/Application Support/BUCT SmartClass/data`（可用 `--data-dir` 覆盖）：
 
 | 文件 | 内容 |
 |---|---|
@@ -266,8 +264,8 @@
 | 现象 | 处理 |
 |---|---|
 | 启动时提示 `Cannot read properties of undefined (reading 'isPackaged')` 或进程立即退出 | 可能在 IDE/终端里继承了 `ELECTRON_RUN_AS_NODE=1`；用 `sc-gui.cmd` 启动，或清除该环境变量后重试 |
-| Windows 提示“未知发布者” | 当前未做代码签名；确认来自官方 Release（Windows 目前为 v0.4.0）后选择“仍要运行” |
-| macOS 提示“无法打开，因为来自身份不明的开发者”/“无法验证开发者” | v0.4.1 为 ad-hoc 签名、未公证，不是 Developer ID 签名。macOS 13 / 14 在“应用程序”右键点击应用 →“打开”→ 再点“打开”；macOS 15 及以上到“系统设置 → 隐私与安全性”点击“仍要打开”。不要使用来源不明的包。 |
+| Windows 提示“未知发布者” | 当前未配置可信代码签名证书，本地/预发布构建会显示未签名。确认来自官方 v0.5.0 Release 并核对 SHA-256 后再决定是否继续，不要安装陌生根证书 |
+| macOS 提示“无法打开，因为来自身份不明的开发者”/“无法验证开发者” | 未配置 Developer ID/公证时，v0.5.0 为 ad-hoc 签名、未公证。macOS 13 / 14 在“应用程序”右键点击应用 →“打开”→ 再点“打开”；macOS 15 及以上到“系统设置 → 隐私与安全性”点击“仍要打开”。已签名/公证的 Release 不需要此操作。不要使用来源不明的包。 |
 | macOS 提示“系统安全存储不可用”或登录后提示无法保存凭据 | 解锁钥匙串（Keychain）后重试；应用在安全存储不可用时失败关闭，不写入明文凭据。旧版明文凭据需重新登录。 |
 | 提示“多段合并与时长校验不可用” | 当前安装缺少可执行的 FFmpeg/FFprobe；请使用官方 DMG/Windows 包，或开发时执行 `npm run dist:mac` / `npm run dist` 重新构建。 |
 | 下载目录报权限错误 | 按提示在下载管理中更改保存位置；确认目标目录对当前用户可写（如 macOS 的“文稿/下载”权限） |
@@ -278,7 +276,7 @@
 | 提示“WebVPN 凭据已失效/需要重新认证” | 打开顶部 WebVPN 弹窗，点击“更新凭据”重新认证或导入新 ticket；下载失败任务认证后会自动继续 |
 | 登录二维码提示需要 WebVPN 认证 | 先完成 WebVPN 弹窗认证，程序会自动重新生成扫码二维码 |
 | 下载到一半暂停后继续没有反应？ | 暂停/继续有很短的状态切换时间，稍等 1 秒；若仍无变化可看任务状态是否已变回“排队中/下载中” |
-| 合并失败：没有找到 ffmpeg | macOS 包内置 `Contents/Resources/media-tools/ffmpeg`、`ffprobe`（9.1 arm64）；Windows v0.4.0 内置 FFmpeg 6.1.1。请使用官方 Release；开发版 macOS 执行 `npm run dist:mac`，Windows 执行 `npm run dist` |
+| 合并失败：没有找到 ffmpeg | macOS 包内置 `Contents/Resources/media-tools/ffmpeg`、`ffprobe`（9.1 arm64）；Windows 安装包/绿色 ZIP 内置 FFmpeg 6.1.1。请使用官方 v0.5.0 Release；开发版 macOS 执行 `npm run dist:mac`，Windows 执行 `npm run dist` |
 | 合并后时长偏差警告 | 分段保留在 `parts/`，可尝试重新下载或手动用 FFmpeg 检查；不要直接删除 `.part`/分段 |
 | 课程列表为空或显示 0 条 | 确认当前账号在智慧课堂网页端能看到该课程；刷新课程或重新登录 |
 | 找不到已下载文件 | 在“下载管理”的已完成任务上点“打开文件夹”，或检查 `settings.json` 中的 `downloadDir` |
@@ -288,11 +286,21 @@
 
 ## 9. 更新、卸载与隐私
 
-- **更新**：Windows 关闭应用后下载新版便携版覆盖旧文件即可；macOS 退出应用后用新版 `BUCT SmartClass.app` 替换“应用程序”中的旧版（或重新拖入 DMG 内的应用）。用户数据位于 `userData/data`，不会因替换程序而丢失。
+- **更新**：Windows 安装版关闭应用后运行新版 setup；绿色版关闭应用后解压新版并保留/迁移旧 `userdata\`，不要在应用运行时覆盖。macOS 退出应用后用新版 `BUCT SmartClass.app` 替换“应用程序”中的旧版。默认用户数据位于 `userData/data`，绿色版位于同目录 `userdata\data`。
 - **清理登录状态**：在应用内切换账号只覆盖旧会话；若需彻底退出，删除 `userData/data/session.bin`。WebVPN 凭据独立保存在 `webvpn.bin`，可在 WebVPN 弹窗点击“退出 WebVPN”，或直接删除该文件。
 - **清理收藏/下载记录**：删除对应 `favorites.json` / `downloads.json`；不会删除已下载文件。
-- **卸载**：Windows 删除便携版 `.exe` 与 `%APPDATA%\BUCT SmartClass`；macOS 将 `BUCT SmartClass.app` 移到废纸篓并删除 `~/Library/Application Support/BUCT SmartClass`（保留下载目录中想保留的视频）。
+- **卸载**：Windows 安装版从系统“应用/程序和功能”卸载，默认保留用户数据；绿色版退出应用后删除整个绿色目录即可（先保留需要的 `userdata` 和视频）。安装版默认数据当前位于 `%APPDATA%\buct-smartclass-desktop`，macOS 位于 `~/Library/Application Support/BUCT SmartClass`（以界面实际版本为准）；删除这些目录会移除登录态、收藏和设置，不会删除其他下载目录中的视频。
 
 桌面端直连时只向 `smartclass.cn` 相关站点发送智慧课堂 Cookie；启用 WebVPN 时，WebVPN ticket / SSO Cookie 仅发送给 `w.buct.edu.cn` / `sidportal.buct.edu.cn`，智慧课堂 Cookie 则经 WebVPN 透传给校园目标站点，不会发往其它第三方。原始课程学习数据仍以学校平台为准。本项目与北京化工大学及平台运营方无关，请仅用于自己有权限访问的课程。
 
 > 首次启动若系统安全存储不可用或 FFmpeg/FFprobe 检测失败，界面会显示对应 Toast：前者提示凭据不会保存，后者提示多段合并与时长校验不可用；这些提示不替代实际的失败关闭检查。
+
+## 10. 0.5 升级后的笔记、截图与智能摘要
+
+- **笔记**：播放页的“课堂笔记与截图”面板里，输入内容点“记一条”会生成带当前时间点的草稿；草稿在编辑时自动保存，离开页面不会丢失。点击“转为正式笔记”去掉临时标记，点击时间标签可跳回对应播放位置。
+- **截图**：暂停在重点画面后点“截取当前画面”，主进程使用 FFmpeg 从源画面生成 PNG（不是截取控制条），缩略图出现在笔记面板；点缩略图可放大预览、在文件夹中显示或删除。截图保存在 `<userData>/data/screenshots/`，不会上传。
+- **边下边播与自动选路**：0.5 起新入队的下载在下载管理中提供“边下边播”按钮，播放与下载共用分块取流，不会重复从源站下载。直连或 WebVPN 传输连续失败时，应用会自动探测另一条可用路线并提示；仍可在顶部 WebVPN 入口手动切回。升级前已经存在的下载任务保留原断点续传路径。
+- **智能摘要**：生成摘要前请确保当前录播有完整本地成片（下载完成，或单段播放缓存已完成）；多分段缓存目前请先下载/合并为成片。生成后章节会显示“依据 F001”等证据按钮，点击可查看摘要使用的那张关键帧。章节时间由证据计算，模型编造的时间不会被直接采用。
+- **本地语音转写（可选）**：在摘要设置里把“语音转写模型”填为 `local`，或把 whisper.cpp 可执行文件放在 `<userData>/ai-tools/whisper/whisper-cli(.exe)`、模型放在 `<userData>/models/ggml-small.bin`；也可通过环境变量 `BUCT_WHISPER_CLI` / `BUCT_WHISPER_MODEL` 指定。没有本地模型时仍可填写兼容服务的转写模型名；两者都没有时摘要只分析关键画面并标注信息缺口。
+- **升级数据**：旧版收藏、下载/缓存记录、标签和播放进度会在首次启动时备份到 `<userData>/data/migration-backup/` 后导入 `content.db`；已下载视频文件位置不变。
+- **清理记录**：0.5 起收藏、标签、播放进度、笔记和 AI 任务在 `content.db`，不要用删除旧 JSON 的方式清理收藏；备份或重置前请退出应用。

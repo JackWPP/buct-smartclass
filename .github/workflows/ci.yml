@@ -1,0 +1,212 @@
+name: CI
+
+# 第一阶段跨平台 CI 门禁（M0）：静态检查、单元测试与构包冒烟。
+# 发布与签名由独立的 release 工作流负责；本工作流不引用任何 secret，也不写 Release。
+# 构包作业只生成解包产物用于验证，完整日志保留在 Actions 步骤输出中。
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+
+# 同一 ref 的新运行会取消旧运行；PR 的 ref 为 refs/pull/<n>/merge。
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# 最小权限：只读取仓库。上传 Actions artifact 使用运行时令牌，无需额外写权限。
+# 签名密钥、发布凭证与 Release 写权限一律留给独立的 release 工作流。
+permissions:
+  contents: read
+
+jobs:
+  static-checks:
+    name: Static JS syntax checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Run node --check on desktop and scripts modules
+        run: node scripts/ci-static-check.mjs
+
+      - name: Validate release versions, notes and installer contract
+        run: node scripts/release-preflight.mjs --require-installer
+
+  python:
+    name: Python tests and package build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python from .python-version
+        uses: actions/setup-python@v5
+        with:
+          python-version-file: '.python-version'
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          version: '0.13.13'
+          enable-cache: true
+          cache-dependency-glob: 'uv.lock'
+
+      - name: Create locked uv environment
+        run: uv sync --locked
+
+      - name: Run Python unit tests
+        run: uv run --frozen python -m unittest discover -s tests -v
+
+      - name: Build wheel and sdist
+        run: uv build --out-dir release
+
+      - name: Upload Python distributions
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: python-dist
+          path: |
+            release/*.whl
+            release/*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  desktop-tests:
+    name: Desktop tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - windows-latest
+          - ubuntu-latest
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: npm ci
+
+      - name: Run existing desktop unit tests
+        working-directory: desktop
+        run: npm test
+
+      # package.json 的 test 脚本暂未包含该文件；单独执行，避免改动依赖清单。
+      - name: Run upstream fixture tests
+        working-directory: desktop
+        run: node --test tests/upstream-fixture.test.js
+
+  package-windows:
+    name: Windows unpacked packaging smoke
+    needs: desktop-tests
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: npm ci
+
+      # 只构建解包目录（--win dir），不运行单文件便携版构建，不依赖签名密钥。
+      - name: Build unpacked Windows app
+        working-directory: desktop
+        run: npm run pack
+
+      - name: Build Windows NSIS installer
+        working-directory: desktop
+        run: npm run dist:win:installer
+
+      - name: Verify unpacked Windows executable
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = 'release/win-unpacked/BUCT-SmartClass.exe'
+          if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
+            throw "Expected unpacked executable was not produced: $exe"
+          }
+          $item = Get-Item -LiteralPath $exe
+          if ($item.Length -le 0) {
+            throw "Unpacked executable is empty: $exe"
+          }
+          $version = (Get-Content -LiteralPath 'desktop/package.json' -Raw | ConvertFrom-Json).version
+          $installer = "release/BUCT-SmartClass-$version-win-x64-setup.exe"
+          if (-not (Test-Path -LiteralPath $installer -PathType Leaf)) {
+            throw "Expected Windows installer was not produced: $installer"
+          }
+          $installerItem = Get-Item -LiteralPath $installer
+          if ($installerItem.Length -lt 50MB) {
+            throw "Windows installer is unexpectedly small: $($installerItem.Length) bytes"
+          }
+          $hash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          New-Item -ItemType Directory -Path 'artifacts/ci' -Force | Out-Null
+          @(
+            'BUCT-SmartClass.exe'
+            "bytes=$($item.Length)"
+            "sha256=$hash"
+            "installer=$installer"
+            "installer_bytes=$($installerItem.Length)"
+          ) | Set-Content -LiteralPath 'artifacts/ci/windows-pack-smoke.txt' -Encoding utf8
+          Write-Host "Verified $exe ($($item.Length) bytes), SHA-256 $hash"
+          node scripts/verify-windows-package.mjs --app-dir release/win-unpacked
+          if ($LASTEXITCODE -ne 0) { throw 'Windows 包结构验收失败' }
+
+      - name: Launch packaged Windows app twice and verify one main window
+        shell: pwsh
+        run: |
+          & scripts/verify-windows-startup.ps1 `
+            -AppDir release/win-unpacked `
+            -DataDir artifacts/ci/windows-startup-data `
+            -CleanupData `
+            -ReceiptPath artifacts/ci/windows-startup.json
+          if (-not $?) { throw 'Windows 实际启动验收失败' }
+
+      - name: Verify Windows installer lifecycle
+        shell: pwsh
+        run: |
+          $version = (Get-Content -LiteralPath 'desktop/package.json' -Raw | ConvertFrom-Json).version
+          & scripts/verify-windows-installer.ps1 `
+            -InstallerPath "release/BUCT-SmartClass-$version-win-x64-setup.exe" `
+            -WorkDir artifacts/ci/windows-installer-e2e `
+            -ReceiptPath artifacts/ci/windows-installer.json
+          if (-not $?) { throw 'Windows 安装生命周期验收失败' }
+
+      - name: Upload Windows smoke receipt
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-pack-smoke
+          path: |
+            artifacts/ci/windows-pack-smoke.txt
+            artifacts/ci/windows-startup.json
+            artifacts/ci/windows-installer.json
+          if-no-files-found: error
+          retention-days: 7

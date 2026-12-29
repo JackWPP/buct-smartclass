@@ -52,17 +52,49 @@ function normalizeTag(raw) {
 }
 
 class MediaLibrary {
-  constructor({ dataDir, cacheDir, getFavorites = () => [] }) {
+  constructor({ dataDir, cacheDir, getFavorites = () => [], repository = null }) {
     if (!dataDir) throw new Error('MediaLibrary 缺少 dataDir。');
     if (!cacheDir) throw new Error('MediaLibrary 缺少 cacheDir。');
     this.dataDir = path.resolve(dataDir);
     this.cacheDir = path.resolve(cacheDir);
     this.statePath = path.join(this.dataDir, 'media-library.json');
     this.getFavorites = getFavorites;
+    this.repository = repository;
+    this._pending = Promise.resolve();
+    this._pendingError = null;
     fs.mkdirSync(this.dataDir, { recursive: true });
     fs.mkdirSync(this.cacheDir, { recursive: true });
-    this.state = this._load();
+    this.state = repository ? this._defaultState() : this._load();
     this._catalogIndex = null;
+  }
+
+  async hydrate() {
+    if (!this.repository) return this;
+    const snapshot = await this.repository.getLibrarySnapshot();
+    this.state = {
+      ...this._defaultState(),
+      catalog: Array.isArray(snapshot?.catalog) ? snapshot.catalog : [],
+      courses: snapshot?.courses && typeof snapshot.courses === 'object' ? snapshot.courses : {},
+      tags: snapshot?.tags && typeof snapshot.tags === 'object' ? snapshot.tags : {},
+      playback: snapshot?.playback && typeof snapshot.playback === 'object' ? snapshot.playback : {},
+    };
+    this._catalogIndex = null;
+    return this;
+  }
+
+  _queue(promise) {
+    this._pending = this._pending.then(() => promise).catch((error) => {
+      this._pendingError = error;
+    });
+  }
+
+  async flush() {
+    await this._pending;
+    if (this._pendingError) {
+      const error = this._pendingError;
+      this._pendingError = null;
+      throw error;
+    }
   }
 
   _defaultState() {
@@ -116,7 +148,8 @@ class MediaLibrary {
     this.state.catalog = list;
     this.state.catalogSavedAt = new Date().toISOString();
     this._catalogIndex = null;
-    this._save();
+    if (this.repository) this._queue(this.repository.replaceCatalog(list));
+    else this._save();
     return list;
   }
 
@@ -130,7 +163,8 @@ class MediaLibrary {
     if (!id) return null;
     const previous = this.state.courses[id] || {};
     this.state.courses[id] = { ...previous, ...snapshot, NewID: id };
-    this._save();
+    if (this.repository) this._queue(this.repository.upsertCourse(snapshot));
+    else this._save();
     return this.state.courses[id];
   }
 
@@ -171,7 +205,8 @@ class MediaLibrary {
     if (current.length >= 20) throw new Error('每条录播最多添加 20 个标签。');
     const next = [...current, tag];
     this.state.tags[id] = next;
-    this._save();
+    if (this.repository) this._queue(this.repository.addTag({ scopeType: 'lecture', scopeId: id, tag }));
+    else this._save();
     return next;
   }
 
@@ -183,7 +218,8 @@ class MediaLibrary {
     if (next.length === current.length) return current;
     if (next.length) this.state.tags[id] = next;
     else delete this.state.tags[id];
-    this._save();
+    if (this.repository) this._queue(this.repository.removeTag({ scopeType: 'lecture', scopeId: id, tag }));
+    else this._save();
     return next;
   }
 
@@ -221,7 +257,16 @@ class MediaLibrary {
       lastPlayedAt: new Date().toISOString(),
     };
     this.state.playback[id] = next;
-    this._save();
+    if (this.repository) {
+      this._queue(this.repository.updatePlayback({
+        lectureId: id,
+        assetKey: 'default',
+        positionMs: Math.round(next.position * 1000),
+        durationMs: Math.round(next.duration * 1000),
+        playbackRate: next.playbackRate,
+        completed: next.completed,
+      }));
+    } else this._save();
     return next;
   }
 

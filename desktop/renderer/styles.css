@@ -2706,6 +2706,54 @@ textarea.vpn-input {
   }
 }
 
+.summary-evidence-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.summary-evidence-btn {
+  border: 1px solid rgba(79, 124, 255, 0.25);
+  border-radius: 999px;
+  padding: 3px 9px;
+  background: rgba(79, 124, 255, 0.07);
+  color: var(--blue-dark);
+  font-size: 11px;
+}
+
+.summary-evidence-btn:hover {
+  background: rgba(79, 124, 255, 0.14);
+}
+
+/* Keep off-screen cards out of rendering/layout until they approach the viewport. */
+.course-card,
+.agg-card,
+.media-card,
+.agg-lecture-row,
+.summary-card {
+  content-visibility: auto;
+}
+
+.course-card { contain-intrinsic-size: 300px 360px; }
+.agg-card { contain-intrinsic-size: 320px 300px; }
+.media-card { contain-intrinsic-size: 280px 340px; }
+.agg-lecture-row { contain-intrinsic-size: 1000px 110px; }
+.summary-card { contain-intrinsic-size: 900px 380px; }
+
+.course-card:nth-child(n + 13),
+.agg-card:nth-child(n + 13),
+.media-card:nth-child(n + 13) {
+  animation: none;
+}
+
+.agg-more-wrap {
+  grid-column: 1 / -1;
+  display: flex;
+  justify-content: center;
+  padding: 8px 0 18px;
+}
+
 /* ------------------------------------------------------------------ course aggregation */
 .aggregation-hero,
 .player-hero {
@@ -4355,5 +4403,242 @@ button.tag-chip {
 
   .load-models-btn {
     height: auto;
+  }
+}
+
+/* ---------------------------------------------------------------- Study notes */
+.notes-card {
+  margin-top: 16px;
+  padding: 18px 20px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--card);
+  box-shadow: var(--shadow-sm);
+  content-visibility: auto;
+  contain-intrinsic-size: 320px;
+}
+
+.notes-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.notes-head h3 {
+  margin: 6px 0 4px;
+  font-size: 18px;
+}
+
+.notes-head p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.note-composer {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 10px;
+  margin-top: 14px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: #f8faff;
+}
+
+.note-composer textarea,
+.note-edit {
+  width: 100%;
+  resize: vertical;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  padding: 8px 10px;
+  color: var(--ink);
+  background: #fff;
+  line-height: 1.55;
+  font: inherit;
+}
+
+.note-composer textarea:focus,
+.note-edit:focus {
+  outline: none;
+  border-color: var(--blue);
+  box-shadow: 0 0 0 3px rgba(79, 124, 255, 0.12);
+}
+
+.note-time {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 42px;
+  padding: 4px 7px;
+  border-radius: 999px;
+  background: rgba(79, 124, 255, 0.1);
+  color: var(--blue-dark);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.note-seek-btn {
+  border: 0;
+  cursor: pointer;
+  font: inherit;
+}
+
+.screenshot-strip {
+  display: flex;
+  gap: 10px;
+  margin-top: 12px;
+  overflow-x: auto;
+  padding-bottom: 3px;
+}
+
+.screenshot-thumb {
+  position: relative;
+  flex: 0 0 150px;
+  height: 88px;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #eef2fa;
+}
+
+.screenshot-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.screenshot-thumb .note-time {
+  position: absolute;
+  left: 6px;
+  bottom: 6px;
+  min-width: 0;
+  background: rgba(9, 18, 38, 0.78);
+  color: #fff;
+}
+
+.screenshot-missing {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.notes-empty,
+.notes-empty-inline {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.notes-list {
+  display: grid;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.note-item {
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #fff;
+}
+
+.note-item.is-draft {
+  border-color: rgba(245, 158, 11, 0.4);
+  background: #fffdf7;
+}
+
+.note-meta,
+.note-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.note-meta {
+  justify-content: space-between;
+  margin-bottom: 5px;
+}
+
+.note-badge {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.note-item.is-draft .note-badge {
+  color: #9a6200;
+}
+
+.note-edit {
+  border-color: var(--line);
+  background: transparent;
+}
+
+.note-actions {
+  justify-content: flex-end;
+  margin-top: 6px;
+}
+
+.ghost-btn.small {
+  padding: 6px 10px;
+  font-size: 12px;
+}
+
+.ghost-btn.danger {
+  color: var(--red);
+}
+
+.screenshot-modal {
+  width: min(1200px, 92vw);
+  max-height: 92vh;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  border-radius: 16px;
+  background: #0d1730;
+  box-shadow: var(--shadow-lg);
+}
+
+.screenshot-modal-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  color: #fff;
+}
+
+.screenshot-modal-bar > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.screenshot-modal img {
+  display: block;
+  width: 100%;
+  min-height: 0;
+  max-height: calc(92vh - 56px);
+  object-fit: contain;
+  background: #050b18;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
   }
 }
