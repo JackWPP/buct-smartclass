@@ -337,6 +337,12 @@ class MediaLibrary {
     });
   }
 
+  getDownloadSource(taskId, tasks) {
+    // 同一节录播可能下载了多个机位，只解析用户点选的任务。
+    const task = tasks.find((entry) => entry.id === taskId);
+    return task ? this.getPlayableSource(task.newId, [task]) : null;
+  }
+
   getPlayableSource(newId, tasks = [], cacheTasks = []) {
     const item = this.listMedia(tasks, cacheTasks).find((entry) => entry.newId === String(newId));
     if (!item) return null;

@@ -1488,7 +1488,7 @@ function downloadActions(task) {
       ? `<button class="action-btn soft" data-action="webvpn" type="button">重新认证 WebVPN</button>` : '';
     return `${auth}${vpnAuth}<button class="action-btn primary" data-action="resume" data-id="${id}" type="button">${ICONS.play}继续</button><button class="action-btn danger" data-action="remove" data-id="${id}" type="button" title="移除记录，文件会保留">${ICONS.trash}移除</button>`;
   }
-  return `<button class="action-btn primary" data-action="openfile" data-id="${id}" type="button">${ICONS.play}播放</button>
+  return `<button class="action-btn primary" data-action="play-download" title="使用内置播放器播放" data-id="${id}" type="button">${ICONS.play}播放</button>
     <button class="action-btn soft" data-action="showfolder" data-id="${id}" type="button">${ICONS.folder}打开文件夹</button>
     <button class="action-btn muted" data-action="remove" data-id="${id}" type="button" title="仅移除记录，不删除文件">${ICONS.trash}移除记录</button>`;
 }
@@ -2940,8 +2940,15 @@ $('#downloadsGrid').addEventListener('click', async (event) => {
       button.disabled = true;
       const result = await api.removeDownload(id);
       if (result) showToast('已移除记录，本地文件仍保留', 'info');
-    } else if (action === 'openfile') await api.openDownloadFile(id);
-    else if (action === 'showfolder') await api.showDownloadInFolder(id);
+    } else if (action === 'play-download') {
+      button.disabled = true;
+      try {
+        const source = await api.getDownloadPlaybackSource(id);
+        await startPlayback(source.media, source);
+      } finally {
+        button.disabled = false;
+      }
+    } else if (action === 'showfolder') await api.showDownloadInFolder(id);
     else if (action === 'login') showLogin('下载任务需要重新登录，扫码后请回到下载管理点击“继续”。');
     else if (action === 'webvpn') {
       openWebVpnModal({ afterAuth: 'downloads', error: '下载任务需要重新认证 WebVPN；认证完成后会自动继续失败的任务。', check: false });

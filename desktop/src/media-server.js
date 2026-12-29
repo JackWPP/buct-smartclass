@@ -53,8 +53,7 @@ function baseHeaders(size, extra = {}) {
 }
 
 class LocalMediaServer {
-  constructor({ getSource, streamHandler = null } = {}) {
-    this.getSource = getSource;
+  constructor({ streamHandler = null } = {}) {
     this.streamHandler = streamHandler;
     this.server = null;
     this.port = 0;
@@ -100,9 +99,7 @@ class LocalMediaServer {
     return `http://127.0.0.1:${this.port}${pathname}`;
   }
 
-  registerLocal(newId) {
-    if (typeof this.getSource !== 'function') throw new Error('没有配置媒体来源。');
-    const source = this.getSource(String(newId || ''));
+  registerLocal(source) {
     if (!source || !source.filePath || !fs.existsSync(source.filePath)) {
       throw new Error('还没有可播放的本地文件，请先下载或缓存这条录播。');
     }
@@ -113,7 +110,7 @@ class LocalMediaServer {
       filePath: source.filePath,
       size: stat.size,
       duration: Number(source.duration) || 0,
-      newId: String(newId),
+      newId: String(source.newId),
     });
     while (this.localTokens.size > 64) {
       const oldest = this.localTokens.keys().next().value;

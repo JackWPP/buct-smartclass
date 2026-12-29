@@ -138,15 +138,39 @@ test('MediaLibrary persists tags, playback, catalog and merges download/cache so
   }
 });
 
+test('download playback uses the selected task even when another track has the same lecture ID', async (t) => {
+  const root = tempDir('buct-download-play-');
+  const library = new MediaLibrary({ dataDir: root, cacheDir: path.join(root, 'cache') });
+  const server = new LocalMediaServer();
+  t.after(async () => {
+    await server.stop();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const tasks = ['auto', 'VGA'].map((mode) => ({
+    id: mode, newId: 'lecture', state: 'completed', mode,
+    files: [writeFile(path.join(root, mode + '.mp4'), mode)],
+  }));
+  await server.start();
+  const selected = library.getDownloadSource('VGA', tasks);
+  const local = server.registerLocal(selected);
+  assert.equal(await (await fetch(local.url)).text(), 'VGA');
+  assert.equal(library.getDownloadSource('unknown', tasks), null);
+  tasks[1].state = 'paused';
+  assert.equal(library.getDownloadSource('VGA', tasks), null);
+  tasks[1].state = 'completed';
+  fs.unlinkSync(tasks[1].files[0]);
+  assert.equal(library.getDownloadSource('VGA', tasks), null);
+});
+
 test('LocalMediaServer serves tokenized files with Range and HEAD support', async () => {
   const root = tempDir('buct-media-');
   const data = Buffer.from('0123456789abcdefghijklmnopqrstuvwxyz');
   const filePath = writeFile(path.join(root, 'sample.mp4'), data);
-  const server = new LocalMediaServer({ getSource: () => ({ filePath, duration: 12 }) });
+  const server = new LocalMediaServer();
   try {
     await server.start();
     assert.match(server.urlFor('/'), /^http:\/\/127\.0\.0\.1:\d+/);
-    const local = server.registerLocal('sample');
+    const local = server.registerLocal({ newId: 'sample', filePath, duration: 12 });
     assert.equal(local.size, data.length);
     const full = await fetch(local.url);
     assert.equal(full.status, 200);
@@ -214,7 +238,7 @@ test('ProgressivePlaybackService proxies ranges, refreshes expired URLs, and hid
   });
   await new Promise((resolve) => upstream.listen(0, '127.0.0.1', resolve));
   const upstreamPort = upstream.address().port;
-  const server = new LocalMediaServer({ getSource: () => null });
+  const server = new LocalMediaServer();
   let resolveCalls = 0;
   const fakeClientFactory = () => ({
     baseUrl: `http://127.0.0.1:${upstreamPort}`,
