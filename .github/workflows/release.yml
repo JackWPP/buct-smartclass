@@ -109,8 +109,8 @@ jobs:
           CSC_KEY_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
           REQUIRE_WINDOWS_SIGNATURE: ${{ needs.meta.outputs.windows_signing }}
         run: |
-          $buildArgs = @('-SkipInstall')
-          if ($env:REQUIRE_WINDOWS_SIGNATURE -eq 'true') { $buildArgs += '-RequireSignature' }
+          $buildArgs = @{ SkipInstall = $true }
+          if ($env:REQUIRE_WINDOWS_SIGNATURE -eq 'true') { $buildArgs['RequireSignature'] = $true }
           & scripts/build-windows-release.ps1 @buildArgs
           if ($LASTEXITCODE -ne 0) { throw "Windows 构建失败（退出码 $LASTEXITCODE）" }
 
@@ -119,11 +119,11 @@ jobs:
         env:
           REQUIRE_WINDOWS_SIGNATURE: ${{ needs.meta.outputs.windows_signing }}
         run: |
-          $verifyArgs = @(
-            '-InstallerPath', "release/BUCT-SmartClass-${{ needs.meta.outputs.version }}-win-x64-setup.exe",
-            '-WorkDir', "$env:RUNNER_TEMP/buct-installer-e2e"
-          )
-          if ($env:REQUIRE_WINDOWS_SIGNATURE -eq 'true') { $verifyArgs += '-RequireSignature' }
+          $verifyArgs = @{
+            InstallerPath = "release/BUCT-SmartClass-${{ needs.meta.outputs.version }}-win-x64-setup.exe"
+            WorkDir = "$env:RUNNER_TEMP/buct-installer-e2e"
+          }
+          if ($env:REQUIRE_WINDOWS_SIGNATURE -eq 'true') { $verifyArgs['RequireSignature'] = $true }
           & scripts/verify-windows-installer.ps1 @verifyArgs
           if (-not $?) { throw 'Windows 安装生命周期验收失败' }
 
