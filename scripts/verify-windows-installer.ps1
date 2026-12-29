@@ -130,8 +130,17 @@ try {
     throw "卸载后安装目录仍存在：$installDir；残留：$($remaining -join ', ')"
   }
   $installed = $false
-  if (@(Get-BuctRegistration).Count -ne 0) { throw '卸载后仍保留 BUCT 注册信息。' }
-  if (Test-Path -LiteralPath $desktopLink) { throw '卸载后仍保留桌面快捷方式。' }
+  $deadline = [DateTime]::UtcNow.AddSeconds(30)
+  do {
+    $remainingRegistration = @(Get-BuctRegistration)
+    $desktopRemaining = Test-Path -LiteralPath $desktopLink
+    $startRemaining = $startLink -and (Test-Path -LiteralPath $startLink.FullName)
+    if ($remainingRegistration.Count -eq 0 -and -not $desktopRemaining -and -not $startRemaining) { break }
+    Start-Sleep -Milliseconds 500
+  } while ([DateTime]::UtcNow -lt $deadline)
+  if ($remainingRegistration.Count -ne 0) { throw '卸载后仍保留 BUCT 注册信息。' }
+  if ($desktopRemaining) { throw '卸载后仍保留桌面快捷方式。' }
+  if ($startRemaining) { throw '卸载后仍保留开始菜单快捷方式。' }
   $receipt.installDirectoryRemoved = $true
   $success = $true
 } finally {
