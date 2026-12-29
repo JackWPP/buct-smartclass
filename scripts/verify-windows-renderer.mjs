@@ -29,6 +29,13 @@ await timeout(new Promise((resolve, reject) => {
 }), 10000, '连接 renderer');
 
 const expression = `(async () => {
+  const startedAt = Date.now();
+  while (document.readyState !== 'complete' && Date.now() - startedAt < 12000) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  if (document.readyState !== 'complete') {
+    return { ok: false, ready: document.readyState, title: document.title, url: location.href, error: 'renderer 在 12 秒内未完成加载' };
+  }
   if (!window.smartclass || typeof window.smartclass.bootstrap !== 'function') {
     return { ok: false, error: 'window.smartclass.bootstrap 不存在' };
   }
@@ -59,7 +66,7 @@ const result = await timeout(new Promise((resolve, reject) => {
     method: 'Runtime.evaluate',
     params: { expression, awaitPromise: true, returnByValue: true },
   }));
-}), 15000, '执行 app:bootstrap');
+}), 20000, '执行 app:bootstrap');
 socket.close();
 
 const evaluation = result?.result?.value;
