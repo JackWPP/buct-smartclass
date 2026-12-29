@@ -36,9 +36,11 @@ uv.lock                     由 uv lock 生成的锁文件（提交）
 sc.cmd                      Windows CLI 启动封装（行为不变）
 sc                          macOS / Linux / WSL CLI 启动器（优先 uv）
 scripts/fetch-mac-media-tools.sh  macOS arm64 FFmpeg/FFprobe 获取与合规校验
-scripts/build-windows-release.ps1  Windows x64 一键安装、测试、打包、校验与 SHA-256
-.github/workflows/windows-release.yml  Windows Release 构建与发布工作流
-sc-gui.cmd                  优先启动便携版，否则启动桌面端开发模式
+scripts/build-windows-release.ps1  Windows x64 一键测试、打包、结构/启动验收与 SHA-256
+scripts/verify-windows-installer.ps1  Windows 安装、快捷方式、启动与卸载端到端验收
+.github/workflows/ci.yml       PR/main 测试与构包冒烟
+.github/workflows/release.yml  统一标签构建、验签与发布工作流
+sc-gui.cmd                  仓库辅助入口：解包版 → 绿色目录 → 旧 portable → 开发版
 scripts/install-cli.ps1     Windows 用户级 CLI 启动器安装
 scripts/install-cli.sh      POSIX 用户级 CLI 启动器安装
 desktop/
@@ -76,7 +78,7 @@ uv sync --locked
 
 # 运行 CLI（入口点 buct-smartclass -> smartclass:main）
 uv run --frozen buct-smartclass --help
-uv run --frozen buct-smartclass --version    # BUCT SmartClass CLI 0.4.1
+uv run --frozen buct-smartclass --version    # BUCT SmartClass CLI 0.5.0
 uv run --frozen buct-smartclass whoami
 
 # 或直接调用模块 / 启动器
@@ -127,11 +129,11 @@ cd desktop
 npm test
 ```
 
-Node 测试使用内置 `node:test`，当前 34 项：`core.test.js` 覆盖 CSRF、大小/时长、文件名（含长中文 UTF-8 字节截断、emoji 完整码点与 240 字节合并名）、Index JSON、Cookie 解析、轨道回退、课程清洗、DNS 伪 IP 过滤/回退；`webvpn.test.js` 覆盖 wengine AES-CFB 向量、AES-ECB 密码向量、端口/URL 重写与重定向分类、Cookie 域/路径隔离、HTML 字段、ticket 校验、统一认证表单加密、短信二次认证状态机、错误密码、SSO 静默续签、rawRequest 注入/轮换 ticket、过期自动续签、下载器经 WebVPN 重定向并 Range 续传、`SecureJsonStore`/`CredentialStore` 加密往返与清理，以及安全存储不可用时失败关闭、拒绝 `plain:`/旧明文凭据；`library.test.js` 覆盖课程推导/聚合、媒体库标签/进度/缓存清理与目录逃逸保护、本地 Range 服务器、多分段边下边播代理与签名 URL 刷新；`summary.test.js` 覆盖端点校验、JSON 解析、关键帧抽取、可选音频转写、OpenAI-compatible 调用与摘要缓存。测试不加载 Electron，可在纯 Node 环境运行。
+Node 测试使用内置 `node:test`，测试文件随功能增加：`core.test.js` 覆盖 CSRF、大小/时长、文件名（含长中文 UTF-8 字节截断、emoji 完整码点与 240 字节合并名）、Index JSON、Cookie 解析、轨道回退、课程清洗、DNS 伪 IP 过滤/回退；`webvpn.test.js` 覆盖 wengine AES-CFB 向量、AES-ECB 密码向量、端口/URL 重写与重定向分类、Cookie 域/路径隔离、HTML 字段、ticket 校验、统一认证表单加密、短信二次认证状态机、错误密码、SSO 静默续签、rawRequest 注入/轮换 ticket、过期自动续签、下载器经 WebVPN 重定向并 Range 续传、`SecureJsonStore`/`CredentialStore` 加密往返与清理，以及安全存储不可用时失败关闭、拒绝 `plain:`/旧明文凭据；`library.test.js` 覆盖课程推导/聚合、媒体库标签/进度/缓存清理与目录逃逸保护、本地 Range 服务器、旧播放代理；`summary.test.js` 覆盖端点校验、JSON 解析、关键帧抽取、可选音频转写、OpenAI-compatible 调用与摘要缓存；`summary-evidence.test.js`、`content-repository.test.js`、`fetch-scheduler.test.js`、`media-cache-service.test.js`、`media-engine-repository.test.js`、`media-library-repository.test.js`、`download-manager-v2.test.js`、`screenshot-service.test.js`、`upstream-fixture.test.js` 覆盖新升级链路。测试不加载 Electron，可在纯 Node 环境运行。
 
 ### 手工功能验证清单
 
-- 首次启动：登录页会自动生成二维码，过期后自动刷新；`等待扫码` → `已扫码，请在手机上确认` → 自动进入课程库。页面版本显示 `v0.4.1`。
+- 首次启动：登录页会自动生成二维码，过期后自动刷新；`等待扫码` → `已扫码，请在手机上确认` → 自动进入课程库。页面版本显示 `v0.5.0`。
 - macOS：窗口完整落在工作区、Dock/Finder 图标非默认 Electron；`Cmd+F` 搜索、`Cmd+W` 关窗后应用仍在 Dock 且可重建、`Cmd+Q` 退出并暂停活动任务、`Cmd+H/M` 正常；系统安全存储不可用或 FFmpeg/FFprobe 检测失败时显示对应 Toast。
 - macOS Gatekeeper：从 DMG 启动 ad-hoc 未公证应用需按系统版本放行（13/14 右键“打开”；15+“系统设置 → 隐私与安全性 → 仍要打开”）。
 - 下载目录指向不可写路径后，启动仍停留在登录页，点击下载目录显示“无法创建或访问下载目录…”。
@@ -146,40 +148,46 @@ Node 测试使用内置 `node:test`，当前 34 项：`core.test.js` 覆盖 CSRF
 
 ## 5. 构建桌面端
 
-### Windows（x64 便携版）
+### Windows（x64 安装包 + 绿色 ZIP）
 
 ```powershell
 cd desktop
-npm run release:win   # 一键：npm ci + 单测 + dist + 包内校验 + SHA-256
+npm run release:win   # npm ci + 单测 + 安装包 + 绿色 ZIP + 结构/启动验收 + SHA-256
 
-# 已安装依赖且只需快速重建：
-pwsh -NoProfile -File ..\scripts\build-windows-release.ps1 -SkipInstall -SkipTests
+# 已安装依赖且只需快速重建（在仓库根目录）：
+cd ..
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows-release.ps1 -SkipInstall -SkipTests
 
-# 仍可单独执行原有打包命令：
-npm run pack    # 仅解包目录：release\win-unpacked\
-npm run dist    # 单文件便携版：release\BUCT-SmartClass-0.4.1-portable.exe
+# 单独构建：
+cd desktop
+npm run pack                 # 解包目录：release\win-unpacked\
+npm run dist                 # NSIS 安装包（与 dist:win:installer 相同）
+npm run dist:win:portable    # 仅兼容用途：需要可写 TEMP 的旧式单文件便携版
 ```
 
-- 一键脚本会先清理旧的 `release\win-unpacked\` 与同版本产物，再执行 `npm ci`、`npm test`、`npm run dist`，验证随包 `ffmpeg.exe`/`ffprobe.exe` 可运行，并生成 `release\BUCT-SmartClass-<version>-portable.exe.sha256`。
-- 一键脚本还会把解包版复制到绿色目录 `release\BUCT-SmartClass-<version>-win-x64\app\`，在根目录用 .NET `csc.exe` 编译 `scripts/windows-launcher/Launcher.cs` 生成原生 **`BUCT-SmartClass.exe` 启动器**（同时保留 `Start-BUCT-SmartClass.cmd` 备用），并压缩为 `BUCT-SmartClass-<version>-win-x64.zip`（附 `.sha256`）。根目录 exe 可直接双击；它只在 `EnableLUA=0` 时追加 `--no-sandbox`（普通机器保持默认沙箱），传入 `--data-dir userdata` 并通过 `BUCT_APP_DATA_DIR` 把数据写到本地 `userdata\`，不写 `%TEMP%`/`%APPDATA%`。不要直接双击 `app\BUCT-SmartClass.exe`。
-- `build.win.files` 会排除 `ffprobe-static` 随 npm 包携带的 macOS、Linux 与 Windows ia32 二进制，Windows x64 包内只保留 `win32\x64\ffprobe.exe`，避免无效体积。
-- 仍使用 `ffmpeg-static@5.3.0` / `ffprobe-static@3.1.0`；便携壳首次启动会把运行文件解压到系统临时目录，因此需要可写的 `%TEMP%`。
-- `win.executableName` 固定为 `BUCT-SmartClass`；`sc-gui.cmd` 同样设置 `ELECTRON_DISABLE_SANDBOX=1`、`BUCT_APP_DATA_DIR=%~dp0userdata`，优先启动 `release\win-unpacked\BUCT-SmartClass.exe` 或版本化绿色目录的 `app\BUCT-SmartClass.exe`，找不到时才回退到单文件便携版。
+- 默认产物为 `release\BUCT-SmartClass-<version>-win-x64-setup.exe` 与 `release\BUCT-SmartClass-<version>-win-x64.zip`，均有 `.sha256`。旧式 portable 只有给一键脚本显式加 `-IncludePortable` 才生成，不进入公开 Release。
+- `scripts/windows-launcher/prepare.mjs` 生成自定义 Electron 目录：根目录 `BUCT-SmartClass.exe` 是原生启动器，同目录 `BUCT-SmartClass-Electron.exe` 是核心。绿色版在专用 `desktop\build\windows-green\` 暂存，添加 `.buct-green` 后数据写入同目录 `userdata\`；安装版使用默认 Electron `userData`。不要直接运行内部核心。
+- `build.files` 与 `win.files` 都排除 `build/` 与 `tests/`，防止 Windows 平台过滤覆盖全局规则后，自定义 Electron 运行时被再次打入 `app.asar`。`scripts/verify-windows-package.mjs` 另设 64 MiB ASAR 上限，并拒绝嵌套 Electron、开发依赖和旧 `app/` 布局。
+- `scripts/verify-windows-startup.ps1` 会实际启动最终启动器，覆盖环境变量清理、初始化期第二实例、唯一主窗口、`window.smartclass.bootstrap()` 与正常退出；构建随后删除暂存 `userdata`，并检查 ZIP 不含用户数据。`-SkipStartupTest` 仅供受限环境诊断，不能作为发布验收。
+- `build.win.files` 继续排除其他平台的 FFprobe；随包 `ffmpeg.exe`/`ffprobe.exe` 都会实际执行 `-version`。
+- 删除固定 `signExecutable: false` 后，无证书构建仍可生成未签名包；配置 `CSC_LINK` / `CSC_KEY_PASSWORD` 时使用 SHA-256 + RFC 3161 时间戳签名。`-RequireSignature` 会验证安装包、启动器、核心与绿色副本，防止只签外层安装包。
+- `sc-gui.cmd` 是开发/仓库辅助入口，实际优先级为 `release\win-unpacked` → 版本化绿色目录 → 旧 portable → 开发 Electron。它设置仓库级 `userdata`，因此不能替代生产安装版默认数据目录验收。
+
+完整原理、故障分类和签名配置见 [Windows 启动、发布与签名说明](windows-startup.md)。
 
 ### Windows 自动构建与发布（GitHub Actions）
 
-- 工作流：`.github/workflows/windows-release.yml`，运行环境为 `windows-latest` + Node.js 24。
-- 推送 `v*` 标签时自动执行测试、打包、包内校验和 SHA-256 计算，并把 Windows 单文件便携版、绿色 ZIP 及各自校验文件上传到同名 GitHub Release；标签必须与 `desktop/package.json` 的版本号一致。
-- 在 Actions 页面手动运行 `Windows Release`（`workflow_dispatch`）时，默认只构建并上传工作流 Artifact；勾选 `publish` 后会把产物上传到对应 Release，必要时可填写已有标签（如 `v0.4.1`）。
-- 工作流会更新 Windows 单文件便携版与绿色 ZIP 及其校验文件，不删除 Release 中已有的 macOS、Python 或许可证附件。本地构建不会改动 GitHub Release。
+- PR/main：`.github/workflows/ci.yml` 构建解包目录和 NSIS 安装包，执行 ASAR/布局检查与最终应用实际启动冒烟。
+- 标签发布：`.github/workflows/release.yml`，运行环境为 `windows-latest` + Node.js 24；默认发布安装包、绿色 ZIP 和各自 `.sha256`，不再上传 portable。
+- `workflow_dispatch` 可填写已有标签并只保留 Actions artifacts，勾选 `publish` 后才上传到 Release。Windows 与 macOS 证书状态独立判断，具体 Secrets、验签范围与预发布规则见 [发布流程](releasing.md)。
 
-### macOS（v0.4.1，Apple Silicon arm64）
+### macOS（v0.5.0，Apple Silicon arm64）
 
 ```bash
 cd desktop
 npm ci
 npm run pack:mac    # release/mac-arm64/BUCT SmartClass.app
-npm run dist:mac    # release/BUCT-SmartClass-0.4.1-macOS-arm64.dmg + .zip
+npm run dist:mac    # release/BUCT-SmartClass-0.5.0-macOS-arm64.dmg + .zip
 ```
 
 - 两条命令都会先运行 `predist:mac` / `prepack:mac` 的 `sh ../scripts/fetch-mac-media-tools.sh`，作为发布硬门槛。
@@ -198,7 +206,7 @@ uv lock && uv sync --locked
 uv build --out-dir release
 ```
 
-- 输出 `release/buct_smartclass-0.4.1-py3-none-any.whl` 与 `buct_smartclass-0.4.1.tar.gz`。
+- 输出 `release/buct_smartclass-0.5.0-py3-none-any.whl` 与 `buct_smartclass-0.5.0.tar.gz`。
 - Hatchling 配置在 `pyproject.toml`：wheel 包含 `smartclass.py`、`buct_net.py`、`vendor/qrcode`；sdist 额外包含 `tests`、锁文件、README、LICENSE、THIRD_PARTY_NOTICES。运行时依赖为空。
 - `uv.lock` 由 `uv lock` 生成并提交，不手工编辑。
 
@@ -221,16 +229,16 @@ codesign --verify --verbose=2 "$APP"
 codesign -dv --verbose=4 "$APP" 2>&1 | grep -E 'Signature=adhoc|TeamIdentifier=not set'
 test -f "$APP/Contents/Resources/media-tools/SOURCE-OFFER.txt"
 test -f "$APP/Contents/Resources/media-tools/VERSION.txt"
-hdiutil verify release/BUCT-SmartClass-0.4.1-macOS-arm64.dmg
+hdiutil verify release/BUCT-SmartClass-0.5.0-macOS-arm64.dmg
 
 # 校验和（release/ 下执行）
-shasum -a 256 BUCT-SmartClass-0.4.1-macOS-arm64.dmg BUCT-SmartClass-0.4.1-macOS-arm64.zip \
-  buct_smartclass-0.4.1-py3-none-any.whl buct_smartclass-0.4.1.tar.gz \
-  > BUCT-SmartClass-0.4.1-SHA256SUMS.txt
-shasum -a 256 -c BUCT-SmartClass-0.4.1-SHA256SUMS.txt
+shasum -a 256 BUCT-SmartClass-0.5.0-macOS-arm64.dmg BUCT-SmartClass-0.5.0-macOS-arm64.zip \
+  buct_smartclass-0.5.0-py3-none-any.whl buct_smartclass-0.5.0.tar.gz \
+  > BUCT-SmartClass-0.5.0-SHA256SUMS.txt
+shasum -a 256 -c BUCT-SmartClass-0.5.0-SHA256SUMS.txt
 ```
 
-Windows 便携版首次启动会解压内置运行时（约 10–20 秒），可用 `Get-FileHash -Algorithm SHA256` 生成 `.sha256`。macOS 应用无需解压运行时。自动化冒烟可临时用 `--remote-debugging-port` 打开 DevTools 目标并验证版本、FFmpeg 可用性、二维码登录页与 WebVPN 弹窗/无效 ticket 错误（注意清理隔离数据目录）。完整自动化测试：`cd desktop && npm test` 与仓库根 `uv run --frozen python -m unittest discover -s tests -v`。
+Windows 默认安装包/绿色 ZIP 使用 `Get-FileHash -Algorithm SHA256` 生成 `.sha256`，并分别用 `verify-windows-package.mjs`、`verify-windows-startup.ps1`、`verify-windows-installer.ps1` 做结构、启动和安装生命周期验收。macOS 应用无需解压运行时。界面深度冒烟可临时用 `--remote-debugging-port` 打开 DevTools 目标（注意清理隔离数据目录）。完整自动化测试：`cd desktop && npm test` 与仓库根 `uv run --frozen python -m unittest discover -s tests -v`。
 
 ## 6. Skill 安装、修复与发布
 
@@ -277,27 +285,16 @@ Skill 辅助脚本新增/修改后至少执行一次 PowerShell 语法解析（`
 1. 更新版本号：`pyproject.toml` + `uv lock`、`desktop/package.json` + lock 根版本、`desktop/renderer/index.html` 页脚、`smartclass.py` `CLI_VERSION`、README 徽章/Release 表格、CHANGELOG、SECURITY 与各文档中的当前版本/文件名；确认 README 的 Windows 下载链接与已发布资产一致。
 2. 运行测试：`uv sync --locked`、`uv run --frozen python -m unittest discover -s tests -v`、`uv run --frozen buct-smartclass --version`、`./sc --version`、`cd desktop && npm ci && npm test`；再按改动范围完成 Electron/CLI 手工冒烟与隔离数据目录验证。
 3. 构建：Windows 执行 `cd desktop && npm run release:win`（安装、测试、打包、包内校验与 `.sha256`）；macOS 执行 `cd desktop && npm run dist:mac`（先过 `fetch-mac-media-tools.sh` 合规门）；Python 执行 `uv build --out-dir release`。产物统一放在 Git 忽略的 `release/`。
-4. 校验与许可证附件：生成 `release/BUCT-SmartClass-0.4.1-SHA256SUMS.txt`（按实际发布范围列入 DMG、ZIP、Windows 便携版、wheel、sdist；Windows 另有同名 `.exe.sha256`），复制 `desktop/build/macos-arm64/SOURCE-OFFER.txt` 为 `release/BUCT-SmartClass-0.4.1-FFmpeg-SOURCE-OFFER.txt`，并用 `shasum -a 256 -c` 验证。
-5. 撰写 `release/RELEASE_NOTES_v0.4.1.md`（面向用户：macOS 功能与 Gatekeeper 分版本指引、uv 安装/运行、下载资产与校验方式、ad-hoc 未公证说明、本次 Windows 发布范围与校验方式、已验证项与限制、许可证附件）。不具备的有效账号链路要明确未验证，不能写成通过。
-6. 提交并推送（只提交本次源码/配置/文档，避免 `git add -A` 混入个人文件）：
+4. 运行 `node scripts/release-preflight.mjs --tag v<version> --require-installer --notes-out release/RELEASE_NOTES_v<version>.md`，核对版本、发布说明和资产清单。Windows 主资产应为 setup + 绿色 ZIP，不再包含默认 portable。
+5. 撰写面向用户的 Release Notes：下载资产、SHA-256、Windows 启动/签名状态、macOS Gatekeeper 分版本指引、已验证项与限制、许可证附件。未完成的账号或平台链路不能写成通过。
+6. 只提交本次源码/配置/文档并推送新标签（不要移动已发布标签）：
    ```bash
    git push origin main
-   git tag -a v0.4.1 -m "v0.4.1"
-   git push origin v0.4.1
+   git tag -a v<version> -m "v<version>"
+   git push origin v<version>
    ```
-7. 发布 GitHub Release（附件按实际发布范围包含主资产、校验文件、FFmpeg SOURCE-OFFER 与许可证附件；Windows 便携版与 `.exe.sha256` 也可由推送 `v*` 标签的 `Windows Release` 工作流自动上传）：
-   ```bash
-   gh release create v0.4.1 \
-     release/BUCT-SmartClass-0.4.1-macOS-arm64.dmg \
-     release/BUCT-SmartClass-0.4.1-macOS-arm64.zip \
-     release/buct_smartclass-0.4.1-py3-none-any.whl \
-     release/buct_smartclass-0.4.1.tar.gz \
-     release/BUCT-SmartClass-0.4.1-SHA256SUMS.txt \
-     release/BUCT-SmartClass-0.4.1-FFmpeg-SOURCE-OFFER.txt \
-     LICENSE THIRD_PARTY_NOTICES.md third_party/licenses/ffmpeg-GPL-3.0.txt \
-     --title "v0.4.1" --notes-file release/RELEASE_NOTES_v0.4.1.md --latest
-   ```
-8. 验证：`gh release view v0.4.1 --json url,isLatest,assets` 所有附件非 0、`isLatest=true`；从原始 URL 下载校验文件与 wheel 与本地 `cmp` 一致；`git ls-remote origin refs/tags/v0.4.1^{} refs/heads/main` 与本地 HEAD 一致。若资产上传中断，只补传缺失资产，不使用 `--clobber`，不删除重建 Release。
+7. 统一 `.github/workflows/release.yml` 汇集并校验 Windows、macOS、Python 和许可证资产，生成 `SHA256SUMS.txt` 后发布。不要再用旧的 `Windows Release` 工作流或手工拼接不同次构建的产物。
+8. 验证 `gh release view v<version> --json url,isDraft,isPrerelease,assets`：资产完整且非 0，签名状态与 pre-release 标记一致；从 Release 重新下载 Windows setup/ZIP，核对 SHA-256，并在普通交互式 Windows 上补做默认数据目录和快捷方式启动。
 
 ## 9. Git 与发布卫生
 
@@ -311,7 +308,7 @@ Skill 辅助脚本新增/修改后至少执行一次 PowerShell 语法解析（`
   git grep -n -I -E '<真实姓名>|<学号>|<账号ID>' # 替换成需要检查的字段；应无输出
   ```
   以及测试命令。
-- 发布页与仓库必须保留 `LICENSE`、`THIRD_PARTY_NOTICES.md`、`third_party/licenses/ffmpeg-GPL-3.0.txt`；macOS 发布包还必须保留 `Contents/Resources/media-tools/LICENSE.txt`、`SOURCE-OFFER.txt` 与 `VERSION.txt`，Release 附件包含 `BUCT-SmartClass-0.4.1-FFmpeg-SOURCE-OFFER.txt`。
+- 发布页与仓库必须保留 `LICENSE`、`THIRD_PARTY_NOTICES.md`、`third_party/licenses/ffmpeg-GPL-3.0.txt`；macOS 发布包还必须保留 `Contents/Resources/media-tools/LICENSE.txt`、`SOURCE-OFFER.txt` 与 `VERSION.txt`，Release 附件包含 `BUCT-SmartClass-0.5.0-FFmpeg-SOURCE-OFFER.txt`。
 
 ## 10. 贡献代码的约定
 
@@ -323,3 +320,11 @@ Skill 辅助脚本新增/修改后至少执行一次 PowerShell 语法解析（`
 - 桌面端凭据必须经系统安全存储加密；不可用时失败关闭，禁止回退明文/Base64。
 - macOS 媒体工具只能通过 `scripts/fetch-mac-media-tools.sh` 的固定版本与合规检查，不从 npm 引入 darwin `ffmpeg-static`。
 - 贡献即视为同意以 [MITNC-1.0](../LICENSE) 发布；第三方代码需兼容并更新 `THIRD_PARTY_NOTICES.md`。
+
+## 11. 0.5 升级后的测试与构建变化
+
+- `desktop/package.json` 的 `npm test` 现包含新增的 SQLite 仓库、调度器、分块缓存、引擎-仓库集成、媒体库集成、截图服务与摘要证据校验测试。需要真实 FFmpeg 的 `summary.test.js` 在限制子进程创建的沙箱中可能失败或被阻塞，CI 的正常 runner 会执行完整链路。
+- 若要只跑 CI 中不依赖 FFmpeg 的快速回归，可逐文件运行 `desktop/tests/` 下的新测试；`npm run benchmark:media` 会输出当前播放代理/后续统一引擎的源站字节与回看重复回源指标。
+- Windows 推荐 `npm run release:win` 产出 NSIS 安装包、绿色 ZIP 与各自 `.sha256`；`npm run dist` 与 `npm run dist:win:installer` 等价，旧 portable 仅通过 `dist:win:portable` 或 `-IncludePortable` 显式构建。CI 标签发布流程约定与签名配置见 [releasing.md](releasing.md)。
+- 最终安装包用 `scripts/verify-windows-installer.ps1` 做独立安装/快捷方式/启动/卸载验收。NSIS 外层进程可能先返回，不能仅凭它退出就认定安装完成；脚本等待注册信息和卸载器就绪。普通 GUI 无窗口、自动化目录限制和可信签名缺失是三类不同问题，不再统一要求“用管理员终端”或回退 portable。
+- 本地 AI 转写需要提供 `BUCT_WHISPER_CLI` 与 `BUCT_WHISPER_MODEL`，或把工具/模型放到 `<userData>/ai-tools/whisper/` 与 `<userData>/models/ggml-small.bin`。未提供时仍可使用已配置的远程转写模型，否则摘要只基于关键帧并明确标注。

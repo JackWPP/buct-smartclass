@@ -188,3 +188,14 @@ Base URL: http://127.0.0.1:3425/v1
 - [Anthropic: Building effective agents](https://www.anthropic.com/research/building-effective-agents)
 - [OWASP LLM01: Prompt Injection](https://genai.owasp.org/llmrisk/llm01-prompt-injection/)、[OWASP LLM06: Excessive Agency](https://genai.owasp.org/llmrisk/llm062025-excessive-agency/)
 - [Electron safeStorage](https://www.electronjs.org/docs/latest/api/safe-storage)
+
+## 8. 0.5 升级：证据化、可恢复的摘要
+
+当前代码在原有视觉摘要 MVP 上补了以下能力，本文前七节仍描述原有设置与数据流：
+
+- **证据编号**：抽出的每张关键帧获得 `F001` 一类稳定编号；每个转写块获得 `T001` 编号。合并阶段要求模型只能引用这些编号，程序根据编号反查时间并验证范围，最后把章节时间统一格式化并钳制到视频时长。
+- **章节证据**：`sections[].evidence` 保存引用编号；摘要结果顶层 `evidence` 保留帧/转写时间与标签，但不包含本地文件路径。播放器“依据 F001”按钮通过主进程读取受控证据图，渲染层不直接拿到任意文件路径。
+- **阶段恢复**：工作目录以内容签名的哈希命名；抽帧清单（`frames.json`）、转写（`transcript.json`）和视觉批次笔记（`vision-notes.json`）分别持久化，取消或退出后对同一文件再次生成会复用已完成阶段。`force` 会使用新目录并重新计算所有阶段。
+- **本地 Whisper**：当转写模型填写 `local`，或没有配置转写模型但检测到本地工具/模型时，FFmpeg 先切出 16 kHz 单声道 WAV，再逐块调用 whisper.cpp 输出 JSON 与时间偏移；每块可以独立重试，成功后转写阶段才写入缓存。工具与模型路径见 [开发指南](development.md)。
+- **任务持久化**：生成过程向 SQLite `ai_jobs` 写入阶段、状态、输入签名与配置签名，取消/失败会记录状态；摘要在只有单段完整缓存或本地成片时可用，多分段缓存目前需要先生成成片。
+- **仍存在的限制**：还没有随安装包自动下载 whisper.cpp 二进制与模型；固定间隔抽帧尚未替换为场景检测；摘要缓存仍以 `summaries.json` 作为快速读取索引，分阶段产物则已按内容哈希落盘。

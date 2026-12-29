@@ -12,7 +12,7 @@
 - 跨平台终端：Windows Terminal / PowerShell 7、macOS Terminal / iTerm2、Linux 常见 UTF-8 终端均可显示终端内二维码（`login` 默认自动）；无 TTY 或脚本环境退回只保存 PNG。
 - 可选：`ffmpeg` 与 `ffprobe` 在 PATH 中。仅多段合并和时长校验需要；单段下载、列表与解析不需要。
 - 能访问 `https://buct.smartclass.cn` 及返回的 `.smartclass.cn` 点播子域。
-- 校外访问使用 WebVPN（CLI 内置，见第 9 节）；Electron 桌面端提供 macOS 13+ Apple Silicon（v0.4.1，ad-hoc 签名未公证）与 Windows x64 便携版（公开下载 v0.4.0）。
+- 校外访问使用 WebVPN（CLI 内置，见第 9 节）；Electron 桌面端提供 macOS 13+ Apple Silicon 与 Windows x64 安装包/绿色 ZIP（公开版本以 Releases 实际资产为准）。
 
 ## 2. 第一次使用
 
@@ -31,7 +31,7 @@ cd buct-smartclass
 ```bash
 # 推荐：uv 锁定环境（跨平台，仓库根执行）
 uv sync --locked
-uv run --frozen buct-smartclass --version     # BUCT SmartClass CLI 0.4.1
+uv run --frozen buct-smartclass --version     # BUCT SmartClass CLI 0.5.0
 uv run --frozen buct-smartclass doctor
 uv run --frozen buct-smartclass login
 uv run --frozen buct-smartclass courses --search "概率论" --limit 10

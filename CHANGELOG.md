@@ -4,23 +4,48 @@
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-29
+
 ### Added
 
+- **SQLite 内容仓库**：标签、课程收藏、播放进度、临时笔记、截图索引、分块缓存清单与 AI 任务改存 `<userData>/data/content.db`，由独立 worker 通过内置 `node:sqlite` 访问；首次启动自动备份并迁移旧 `favorites.json`、`downloads.json`、`cache-tasks.json`、`media-library.json`，重复启动不会重复导入。
+- **统一分块媒体引擎**：在线播放、边播边存与显式缓存共享同一份分块数据，拖动和回看直接命中已缓存块；请求按播放头优先级合并，支持并发自适应、断流重试、签名地址刷新、服务器忽略 Range 时单次顺序填充、暂停/继续及 SQLite 清单恢复。
+- **下载任务接入统一引擎**：新入队的桌面端下载任务先通过同一分块引擎取流，完成的单段/分段导出到原下载目录，再走 FFmpeg 合并与校验；下载进行中或暂停时可在下载管理点击“边下边播”，按已完成分块播放并让其余分块按需补齐。历史任务保持旧路径兼容。
+- **直连 / WebVPN 自动路线恢复**：媒体请求连续传输失败后，主进程探测校园直连或验证已保存 WebVPN ticket，切换可用路线、更新设置并向渲染层提示，再刷新签名地址重试一次；带冷却以避免频繁抖动。
+- **临时笔记与课堂截图**：播放器新增笔记面板，草稿自动保存、可转为正式笔记并按时间点跳转；截图由主进程通过 FFmpeg 从源画面生成 PNG，保存于 `<userData>/data/screenshots/`，支持缩略图列表、预览、删除和定位文件。
+- **AI 摘要证据链与阶段恢复**：摘要章节必须引用程序验证过的关键帧/转写证据编号，时间由证据计算并钳制到视频时长；抽帧、转写与画面笔记按工作目录分阶段缓存，中途退出后再次生成可复用已完成阶段；新增可选本地 whisper.cpp 转写路径（`transcribeModel=local` 或检测到用户数据目录下的工具与模型时自动使用）。
 - **本地播放器与媒体库**：新增顶栏“本地播放器”，自定义视频控制条（进度/缓冲、±10 秒、音量、0.5×–2×、画中画、全屏）、自动续播、同课程播放列表/自动连播、键盘快捷键与离线播放入口；统一索引普通下载与播放缓存，支持收藏同步、标签增删/筛选与缓存队列管理。
 - **直接在线播放 + 播放缓存 + 可选边播边存**：未缓存课程在课程库详情和课程聚合里都显示“直接播放”，点击即通过本机回环带令牌 Range 服务器在线起播，无需先下载；播放器页“边播边存（后台缓存）”为可选开关（默认关闭），开启后播放的同时在后台完成整节缓存与校验，也可按需“仅缓存”或“缓存本节”。支持签名 URL 过期自动刷新一次；关闭边播边存仍可直接在线播放。
 - **课程聚合顶层能力**：按 `CourseName + Teachers` 自动把全部录播归并为课程，展示录播数、总时长、本地化/缓存/收藏/已看完数量、平均学习进度和标签；课程详情可逐节直接播放、仅缓存或打开完整下载选项。
 - **AI 课堂摘要（Magpie / OpenAI-compatible）**：默认连接本机 Magpie 网关，抽取关键帧进行视觉 map-reduce，可选 `/audio/transcriptions` 语音转写，输出概览/知识点/时间线/术语/自测题/限制说明的结构化中文摘要；支持时间线跳转播放、文件指纹缓存、进度/取消、API Key 系统安全存储、HTTPS 校验与独立主进程网络请求。详见 `docs/video-summary.md`。
-- 新增 `.github/workflows/windows-release.yml`：推送 `v*` 标签时自动测试、构建 Windows x64 便携版并上传 `.exe` 与 `.sha256`；`workflow_dispatch` 可仅构建 Artifact，或勾选 `publish` 发布到已有 Release。
+- 新增统一 CI / Release 工作流与 Windows 发布验收：`scripts/verify-windows-package.mjs` 检查 ASAR/布局，`verify-windows-startup.ps1` 实际验证首窗、第二实例与正常退出，`verify-windows-installer.ps1` 覆盖安装、快捷方式、启动和卸载。
 - 新增 `scripts/build-windows-release.ps1` 与 `npm run release:win`：一键完成 `npm ci`、桌面端单测、Electron 打包、随包媒体工具校验与 SHA-256 生成。
 
 ### Changed
 
-- Windows x64 发布包只保留 `win32-x64\ffprobe.exe`，排除 `ffprobe-static` 随包携带的 macOS、Linux 与 ia32 二进制；0.4.1 便携版由约 207 MB 降至约 138 MB。
-- `sc-gui.cmd` 改为优先启动 `release/` 下最新生成的便携版，避免多版本并存时误启动旧包。
+- 首屏启动不再等待登录态网络验证与 FFmpeg 同步探测：先展示本地缓存课程和媒体库，再并行校验会话、探测运行时能力；媒体服务、AI 服务按首次使用延迟初始化，窗口清理改为退出前异步刷新数据库。
+- 渲染层列表默认分批展示并启用离屏内容跳过渲染，课程聚合每批加载 12 门；下载进度继续使用局部节点更新，播放器旁新增笔记区不参与离屏绘制。
+- Windows 默认发布 NSIS 安装包（推荐）与绿色 ZIP，旧式单文件 portable 仅在显式传入 `-IncludePortable` 时构建，不再进入公开 Release；安装包、绿色 ZIP 均生成独立 `.sha256`。
+- Windows x64 发布包只保留 `win32-x64\ffprobe.exe`；`build.files` 与 `win.files` 同时排除构建目录和测试，修复整套自定义 Electron 被重复打入 ASAR 的回归（本次从约 378 MB 降回约 2.55 MB），安装包由约 281 MB 降至约 153 MB。
+- `sc-gui.cmd` 明确作为仓库开发辅助入口，依次尝试 `release\win-unpacked`、版本化绿色目录、旧 portable，最后回退 Electron 开发版；不再声称它优先选择最新便携版。
+- Windows 与 macOS 签名状态独立判断；Windows 配置证书后使用 SHA-256 + RFC 3161 时间戳，并验证安装包、启动器、核心与绿色副本，不再固定 `signExecutable: false`。
 
 ### Fixed
 
-- 修复 Windows 关闭 UAC（`EnableLUA=0`）/管理员令牌下 Electron 沙箱直接以 `0x80000003` 退出、写 `%APPDATA%` 被拒，以及单文件便携版 NSIS 解压到 `%TEMP%` 报 `Error writing temporary file` 的问题：`win.executableName` 改为 `BUCT-SmartClass`；绿色目录改为 `app\` + 根目录原生 **`BUCT-SmartClass.exe` 启动器**（由 `scripts/windows-launcher/Launcher.cs` 编译，双击直接运行；`Start-BUCT-SmartClass.cmd` 作为备用）。启动器仅在 `EnableLUA=0` 时追加 `--no-sandbox` / `ELECTRON_DISABLE_SANDBOX=1`（普通机器保持默认沙箱），并以 `--data-dir` 与 `BUCT_APP_DATA_DIR` 将数据写到同目录 `userdata\`；保留 contextIsolation/no nodeIntegration/CSP。生成绿色 ZIP 与 SHA-256，ZIP 随 Release 工作流上传。
+- 修复 Windows 关闭 UAC（`EnableLUA=0`）/高完整性管理员令牌下 Electron 沙箱直接以 `0x80000003` 退出的问题：公开入口统一为原生 `BUCT-SmartClass.exe`，同目录核心命名为 `BUCT-SmartClass-Electron.exe`；启动器在创建核心前处理沙箱、清除 `ELECTRON_RUN_AS_NODE`，并对早期非零退出给出错误。
+- 修复自定义 `userData` 首次创建、锁目录失败仍返回成功、异步 `setup()` 期间重复双击提前建窗/创建两个窗口，以及内容仓库 worker 无初始化超时的问题。
+- 绿色版统一为平铺布局并用 `.buct-green` 启用同目录 `userdata`；安装版与绿色版复用同一个已签名启动器。绿色 ZIP 改用独立暂存目录，避免同版本重建删除真实 `userdata`，并在压缩前检查不含测试数据。
+- 不再宣称启动器修复了 NSIS portable 的 `%TEMP%` 解压失败：该故障发生在外壳阶段，启动器尚未运行；新发布流程以安装包和绿色 ZIP 取代默认 portable，详见 `docs/windows-startup.md`。
+
+### Security
+
+- 构建依赖使用按漏洞版本区间限定的 `tar`、`minimatch`、`semver` 覆盖补丁，不影响其他大版本；重新执行 `npm ci` 后依赖树有效，完整 npm 审计为 0 vulnerabilities，运行时依赖审计也为 0。
+
+### Verified
+
+- Node 65 项、Python 25 项测试通过；JavaScript、PowerShell、YAML 与 Release preflight 检查通过。
+- 同源码干净构建通过 ASAR/布局门禁；最终绿色 ZIP 在 `EnableLUA=0`、中文/空格路径下完成实际首窗、初始化期第二实例、唯一主窗口、`window.smartclass.bootstrap()` 和正常退出，ZIP 不含测试 `userdata`。
+- 当前仓库未配置签名 Secrets，本地构建为 `NotSigned`；可信 CA 签名、GitHub 托管 runner 的完整安装/卸载与 Release 上传不作为本轮本地已验证项。
 
 ## [0.4.1] - 2026-12-29
 
@@ -159,6 +184,7 @@
 - `.smartclass/`、`downloads/`、`artifacts/`、`desktop/node_modules/`、`release/` 均在 `.gitignore` 中。
 - 站点私有证书仅在 `*.smartclass.cn` 范围内兼容放行。
 
+[0.5.0]: https://github.com/JackWPP/buct-smartclass/releases/tag/v0.5.0
 [0.4.1]: https://github.com/JackWPP/buct-smartclass/releases/tag/v0.4.1
 [0.4.0]: https://github.com/JackWPP/buct-smartclass/releases/tag/v0.4.0
 [0.3.0]: https://github.com/JackWPP/buct-smartclass/releases/tag/v0.3.0

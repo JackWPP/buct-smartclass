@@ -2,23 +2,23 @@
 
 [← 返回文档中心](README.md)
 
-遇到问题时先确认：使用的是 **v0.4.1**（macOS 桌面端与 uv 打包；Windows 公开下载仍为 v0.4.0；桌面端可在左下角版本号查看，CLI 看 `sc.cmd --help`、`./sc --version` 或 `uv run --frozen buct-smartclass --version`），且没有把真实 Cookie、ticket、密码、短信验证码、二维码或 `session.json` 内容粘贴到 Issue 中。
+遇到问题时先确认具体版本与发行形态（桌面端在左下角查看版本号；CLI 看 `sc.cmd --help`、`./sc --version` 或 `uv run --frozen buct-smartclass --version`）。Windows 还要注明 setup、绿色 ZIP 还是旧 portable；公开资产以 Releases 页面为准。不要把真实 Cookie、ticket、密码、短信验证码、二维码或 `session.json` 内容粘贴到 Issue 中。
 
-## 0. 启动时报 `Error writing temporary file. Make sure your temp folder is valid.`
+## 0. Windows 双击无窗口、TEMP 或签名问题
 
-这是 Windows 单文件便携版的 NSIS 解压壳在启动前把运行时解压到 `%TEMP%` 失败时的提示，不一定是系统 TEMP 权限损坏。桌面版在 `EnableLUA=0`（关闭 UAC）或管理员高完整性令牌下还可能出现第二个问题：Electron/Chromium 默认沙箱直接以 `0x80000003` 退场，直接运行 `app\BUCT-SmartClass.exe` 无窗口；部分安全软件还会阻止未签名 Electron 写入 `%APPDATA%` 的缓存/锁文件。
+先按现象区分，不要混用旧启动器、绿色目录和 Electron 核心：
 
-**推荐启动方式（绕过以上全部问题）**：
+| 现象 | 当前处理 |
+|---|---|
+| 旧 portable 报 `Error writing temporary file` | NSIS 外壳无法写 `%TEMP%`；原生启动器在外壳之后运行，无法修复它。换当前 `-win-x64-setup.exe` 或完整解压的 `-win-x64.zip` |
+| 关闭 UAC / 管理员运行时 `0x80000003` | 必须运行外层 `BUCT-SmartClass.exe`，由它在创建核心前处理沙箱；不要直接运行 `BUCT-SmartClass-Electron.exe` |
+| 报 `Lock file can not be created` 或数据目录拒绝访问 | 查看错误框中的真实路径；换当前用户可写的安装/解压目录，并检查安全软件拦截记录 |
+| “未知发布者 / Windows 已保护你的电脑” | 属于 Authenticode 信任问题，不等同于启动崩溃。配置可信证书的 Release 会验证安装包、启动器和核心；未签名版本需核对来源与 SHA-256 |
+| 第二次点击后页面异常或出现多个窗口 | 当前版本已修复异步初始化与 `second-instance` 竞态；请使用同一次完整构建的产物 |
 
-1. 使用绿色 ZIP：解压 `release\BUCT-SmartClass-0.4.1-win-x64.zip`，**直接双击根目录的 `BUCT-SmartClass.exe`**。根目录 exe 是原生启动器（`scripts/windows-launcher/Launcher.cs` 编译），不是 Electron 本体；真实程序位于 `app\BUCT-SmartClass.exe`。启动器会：
-   - 清除 `ELECTRON_RUN_AS_NODE`；
-   - 检测 `EnableLUA=0` 时自动追加 `--no-sandbox` 并设置 `ELECTRON_DISABLE_SANDBOX=1`（普通 UAC 开启的机器保持默认沙箱；渲染层始终启用 `contextIsolation`、禁用 `nodeIntegration`、严格 CSP）；
-   - 传入 `--data-dir <根目录>\userdata` 并设置 `BUCT_APP_DATA_DIR`，把数据写到同目录 `userdata\`，不依赖 `%TEMP%` 或 `%APPDATA%`。
-2. `Start-BUCT-SmartClass.cmd` 仍保留为备用启动器；仓库内也可双击根目录 **`sc-gui.cmd`**。
-3. **不要直接双击** `app\BUCT-SmartClass.exe`（内部程序）或单文件 `BUCT-SmartClass-0.4.1-portable.exe`；它们绕过启动器设置，在关闭 UAC/受限环境下会失败。
-4. 用 ZIP 升级版本时，请先保留并迁移旧绿色目录中的 `userdata\`（首次登录态、收藏、媒体库、设置都在这里）。
+绿色版布局为：根目录 `BUCT-SmartClass.exe`（启动器）+ 同目录 `BUCT-SmartClass-Electron.exe`（核心）+ `.buct-green` + `Start-BUCT-SmartClass.cmd`。旧的 `app\` 嵌套说明已废弃。ZIP 内不应预置 `userdata`；升级时保留旧绿色目录中的 `userdata\`。
 
-如果仍无法启动，请检查 `%TEMP%` / `%TMP%` 是否指向真实、当前用户可写的目录，并检查安全软件拦截日志；不要在未确认来源时关闭系统安全防护。
+完整原理、构建验收与证书配置见 **[Windows 启动、发布与签名说明](windows-startup.md)**。不要通过关闭 SmartScreen、安装陌生根证书或全局关闭安全防护来“修复”。
 
 ## 0. Clash / 代理导致 DNS 解析失败
 
@@ -104,15 +104,15 @@ cd desktop
 npm start
 ```
 
-从 GitHub Releases 双击便携版不受该环境变量影响。
+当前安装包和绿色版应通过外层 `BUCT-SmartClass.exe` 启动，启动器会清除该变量；直接运行内部 Electron 核心不在此保证范围内。
 
 ### Windows 提示“Windows 已保护你的电脑 / 未知发布者”
 
-Windows 公开便携版（v0.4.0）没有代码签名（`signExecutable: false`）。确认文件来自本仓库 Releases，并核对 `.sha256` 后，选择“更多信息 → 仍要运行”。企业分发建议自行签名。本次 0.4.1 不发布 Windows 安装包。
+旧公开 Windows 包未签名；当前源码已移除固定禁止签名的配置。配置可信 `WINDOWS_CERTIFICATE_PFX_BASE64` / `WINDOWS_CERTIFICATE_PASSWORD` 后，Release 会用 SHA-256 + RFC 3161 时间戳签名并验证安装包、启动器、Electron 核心和绿色副本。没有证书时仍可能显示“未知发布者”，Release 会标为未签名预发布。请确认来源并核对 `.sha256`；不要安装自签根证书或关闭 SmartScreen。配置与验签范围见 [Windows 专项说明](windows-startup.md)。
 
 ### macOS 提示“无法打开，因为来自身份不明的开发者 / 无法验证开发者”
 
-v0.4.1 的 macOS arm64 包为 **ad-hoc 签名、未公证**（不是 Developer ID 签名，未启用 Hardened Runtime），Gatekeeper 会拦截。请先确认 DMG/ZIP 来自本仓库 Release 并核对 `BUCT-SmartClass-0.4.1-SHA256SUMS.txt`：
+v0.5.0 的 macOS arm64 包默认仍为 **ad-hoc 签名、未公证**（除非发布时已配置 Developer ID/公证），Gatekeeper 可能拦截。请先确认 DMG/ZIP 来自本仓库 Release 并核对 `BUCT-SmartClass-0.5.0-macOS-SHA256SUMS.txt`：
 
 - **macOS 13 / 14**：在“应用程序”或 DMG 中右键点击 `BUCT SmartClass` →“打开”→ 在弹窗中再次点击“打开”。
 - **macOS 15 及以上**：双击打开被拦截后，进入“系统设置 → 隐私与安全性”，在“已阻止打开”处点击“仍要打开”。
@@ -125,7 +125,7 @@ v0.4.1 的 macOS arm64 包为 **ad-hoc 签名、未公证**（不是 Developer I
 
 ### 首次启动等待较久或看起来没反应
 
-Windows 便携版首次运行会把 Electron 与 FFmpeg 释放到临时目录，通常需要 10–20 秒。等待片刻；若超过 1 分钟仍无窗口，检查任务管理器中是否有 `BUCT-SmartClass-0.4.0-portable.exe` / `BUCT SmartClass.exe` 进程并查看 `userData/data/startup-error.log`（仅命令行导入会话失败时生成）。macOS DMG 应用无需解压运行时；若无法启动，查看“控制台”中 `BUCT SmartClass` 日志并用 `codesign --verify --verbose=2 "/Applications/BUCT SmartClass.app"` 检查应用是否完整。
+当前 Windows 安装版启动时不需解压整套运行时，绿色版也直接从解压目录运行；首次初始化数据库可能需要几秒，但有 30 秒初始化超时。若旧 portable 首次释放运行时超过 1 分钟，应换安装包或绿色 ZIP。若当前版本无窗口，记录启动器错误框中的路径/退出码，并检查 `userData/data/startup-error.log`（命令行导入会话失败时生成）。macOS 无法启动时，查看“控制台”日志并用 `codesign --verify --verbose=2 "/Applications/BUCT SmartClass.app"` 检查应用完整性。
 
 ### 报错包含 `(electron) 'safeStorage.*' is deprecated`
 
@@ -197,7 +197,7 @@ CLI 的 `.smartclass/session.json` 过期或不是本账号的当前会话。先
 
 ### 提示“ffmpeg 合并失败”/“找不到 ffmpeg”/“多段合并与时长校验不可用”
 
-- 确认使用的是官方桌面包：macOS arm64 v0.4.1 应包含 `Contents/Resources/media-tools/ffmpeg` 与 `ffprobe`（9.1）；Windows v0.4.0 便携版已内置 FFmpeg 6.1.1。源码开发请分别使用 `npm run dist:mac` 或 `npm run dist` 构建。
+- 确认使用的是官方桌面包：macOS arm64 应包含 `Contents/Resources/media-tools/ffmpeg` 与 `ffprobe`（9.1）；Windows 安装包/绿色 ZIP 内置 FFmpeg 6.1.1 与 FFprobe。源码开发请分别使用 `npm run dist:mac` 或 `npm run dist` 构建。
 - CLI 则需要 PATH 中有 `ffmpeg`/`ffprobe`（`BUCT_FFMPEG_PATH`/`BUCT_FFPROBE_PATH` 仅对桌面端生效）。
 - 分段文件仍在 `parts/`，不会丢失；可点击“继续”重试，或查看任务错误/本地日志中的 FFmpeg 信息。
 - 某些录播各段流参数不完全一致，CLI 可尝试 `--reencode`。桌面端当前合并使用无损 `-c copy`，失败时保留分段；可先保留分段并用 FFmpeg 手动处理，或在桌面端重新下载。
@@ -283,11 +283,11 @@ macOS / Linux 的 `./sc` 优先顺序为 `BUCT_SMARTCLASS_PYTHON` > `uv`（存�
 | 仓库 `.smartclass/` | 清除 CLI 会话、二维码与列表缓存 |
 | `%USERPROFILE%\.agents\skills\buct-smartclass` | 卸载 Agent Skill |
 
-Windows 的 `userData` 通常位于 `%APPDATA%\BUCT SmartClass`，macOS 位于 `~/Library/Application Support/BUCT SmartClass`。Windows 便携版内部临时解压目录与 `%TEMP%` 中的运行时缓存由系统/应用退出清理，不含用户下载文件。CLI 通过 wheel 安装时，数据位于平台用户数据目录（Windows `%LOCALAPPDATA%\BUCTSmartClass`、macOS `~/Library/Application Support/BUCTSmartClass`、Linux `$XDG_DATA_HOME/BUCTSmartClass` 或 `~/.local/share/BUCTSmartClass`）。
+Windows 安装版的 `userData` 当前通常位于 `%APPDATA%\buct-smartclass-desktop`，绿色版位于同目录 `userdata`；macOS 位于 `~/Library/Application Support/BUCT SmartClass`。旧 portable 的 `%TEMP%` 运行时缓存由系统/应用退出清理，不含用户下载文件。CLI 通过 wheel 安装时，数据位于平台用户数据目录（Windows `%LOCALAPPDATA%\BUCTSmartClass`、macOS `~/Library/Application Support/BUCTSmartClass`、Linux `$XDG_DATA_HOME/BUCTSmartClass` 或 `~/.local/share/BUCTSmartClass`）。
 
 ### 提交 Issue 前需要附什么？
 
-- 操作系统与芯片（macOS arm64 / Windows x64）、应用版本（v0.4.1；Windows 公开版仍为 v0.4.0）、使用入口（桌面端 / CLI / Skill）。
+- 操作系统与芯片（macOS arm64 / Windows x64）、应用版本（v0.5.0）、发行形态（setup / 绿色 ZIP / 旧 portable）与使用入口（桌面端 / CLI / Skill）。
 - 复现步骤、预期与实际结果、错误文字。
 - **必须打码**：姓名、学号、账号 ID、课程链接中的私有参数、Cookie、WebVPN ticket、密码、短信验证码、二维码、任何 `session.json` / `webvpn.json` / `webvpn.bin` 内容、真实课堂截图。
 

@@ -2,7 +2,9 @@
 
 const path = require('node:path');
 const fs = require('node:fs');
-const { spawnSync } = require('node:child_process');
+const fsp = require('node:fs/promises');
+const { execFile } = require('node:child_process');
+const { promisify } = require('node:util');
 const {
   app,
   BrowserWindow,
@@ -13,6 +15,7 @@ const {
   shell,
   nativeTheme,
   screen,
+  nativeImage,
 } = require('electron');
 const QRCode = require('qrcode');
 const {
@@ -23,6 +26,8 @@ const {
   publicInfo,
   sanitizeCourse,
   WebVpnAuthRequired,
+  rawRequest,
+  DEFAULT_BASE_URL,
 } = require('./src/core');
 const { JsonStore, SecureJsonStore, CredentialStore } = require('./src/store');
 const { DownloadManager, resolveBinary } = require('./src/download-manager');
@@ -30,8 +35,10 @@ const { WebVpnManager } = require('./src/webvpn');
 const { MediaLibrary, sanitizeCourseSnapshot } = require('./src/media-library');
 const { groupCourses } = require('./src/aggregation');
 const { LocalMediaServer } = require('./src/media-server');
-const { ProgressivePlaybackService } = require('./src/progressive-stream');
 const { SummaryService } = require('./src/summarize');
+const { createContentRepository } = require('./src/content-repository');
+const { UnifiedMediaCacheService } = require('./src/media-cache-service');
+const { ScreenshotService } = require('./src/screenshot-service');
 const { version: APP_VERSION } = require('./package.json');
 
 const APP_NAME = 'BUCT 智慧课堂录播下载器';
@@ -45,7 +52,33 @@ function argValue(name) {
 const dataDirOverride = argValue('--data-dir') || process.env.BUCT_APP_DATA_DIR;
 if (dataDirOverride) app.setPath('userData', path.resolve(dataDirOverride));
 
+// Windows 安装版快捷方式写入了 electron-builder 的 appId（见 package.json build.appId）作为 AUMID；
+// 核心进程与快捷方式指向的是两个不同的可执行文件（启动器 + BUCT-SmartClass-Electron.exe），
+// 必须显式使用相同值，任务栏才会把窗口与固定的快捷方式合并。
+if (process.platform === 'win32') app.setAppUserModelId('cn.edu.buct.smartclass.desktop');
+
+// 由 Windows 原生启动器拉起时，启动器被结束（安装器/卸载器按进程名清理，只会结束
+// BUCT-SmartClass.exe）后应用应同步正常退出，避免核心进程残留并占用安装目录里的文件。
+function watchLauncher(rawPid) {
+  const pid = Number.parseInt(rawPid || '', 10);
+  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return;
+  const timer = setInterval(() => {
+    let alive = true;
+    try {
+      process.kill(pid, 0);
+    } catch {
+      alive = false;
+    }
+    if (!alive) {
+      clearInterval(timer);
+      app.quit();
+    }
+  }, 1000);
+  timer.unref();
+}
+
 let mainWindow = null;
+let setupComplete = false;
 let credentials = null;
 let favoritesStore = null;
 let settingsStore = null;
@@ -54,12 +87,25 @@ let manager = null;
 let cacheManager = null;
 let mediaLibrary = null;
 let mediaServer = null;
-let progressive = null;
+let contentRepository = null;
+let mediaEngine = null;
+let screenshotService = null;
+let favoriteCourses = [];
 let summaryService = null;
 let loginState = null;
 let startupError = null;
 const summaryJobs = new Set();
 let mediaUpdateTimer = null;
+let runtimeCapabilities = null;
+let mediaServerPromise = null;
+let sessionValidationPromise = null;
+let sessionValidationScheduled = false;
+const engineFillJobs = new Map();
+let engineFillUpdateTimer = null;
+let quitFinalizing = false;
+let routeFallbackBusy = false;
+let lastRouteFallbackAt = 0;
+const execFileAsync = promisify(execFile);
 
 function send(channel, payload) {
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, payload);
@@ -143,19 +189,421 @@ function ensureDownloadDir(dir = settingsStore.get().downloadDir) {
   return dir;
 }
 
-function binaryAvailable(kind) {
+async function binaryAvailableAsync(kind) {
   try {
     const binary = resolveBinary(kind);
     if (path.isAbsolute(binary)) fs.accessSync(binary, fs.constants.X_OK);
-    const result = spawnSync(binary, ['-version'], {
-      stdio: 'ignore',
-      windowsHide: true,
+    await execFileAsync(binary, ['-version'], {
       timeout: 10000,
+      windowsHide: true,
+      maxBuffer: 1024 * 1024,
     });
-    return !result.error && result.status === 0;
+    return true;
   } catch {
     return false;
   }
+}
+
+async function probeRuntime() {
+  const [ffmpeg, ffprobe] = await Promise.all([
+    binaryAvailableAsync('ffmpeg'),
+    binaryAvailableAsync('ffprobe'),
+  ]);
+  runtimeCapabilities = { ffmpegAvailable: ffmpeg && ffprobe, ffmpeg, ffprobe };
+  send('runtime:capabilities', runtimeCapabilities);
+  return runtimeCapabilities;
+}
+
+async function directRouteReachable() {
+  try {
+    const response = await rawRequest(`${DEFAULT_BASE_URL}/`, {
+      method: 'HEAD',
+      timeout: 6000,
+      maxBytes: 1024,
+    });
+    return Number(response.statusCode) > 0 && Number(response.statusCode) < 500;
+  } catch {
+    return false;
+  }
+}
+
+async function recoverMediaRoute({ error } = {}) {
+  if (routeFallbackBusy || Date.now() - lastRouteFallbackAt < 15000) return false;
+  routeFallbackBusy = true;
+  try {
+    if (webVpnEnabled()) {
+      if (!(await directRouteReachable())) return false;
+      settingsStore.set({ ...settingsStore.get(), webvpnEnabled: false });
+      lastRouteFallbackAt = Date.now();
+      send('route:changed', {
+        route: 'direct',
+        message: 'WebVPN 传输失败，已自动切换到校园直连。',
+        webVpn: webVpnInfo(),
+      });
+      return true;
+    }
+    const check = await webvpn.validateSaved();
+    if (check.state !== 'valid') return false;
+    settingsStore.set({ ...settingsStore.get(), webvpnEnabled: true });
+    lastRouteFallbackAt = Date.now();
+    send('route:changed', {
+      route: 'webvpn',
+      message: `校园直连不可用，已自动切换到 WebVPN（${error?.message ? '网络错误' : '传输失败'}）。`,
+      webVpn: webVpnInfo(),
+    });
+    return true;
+  } catch {
+    return false;
+  } finally {
+    routeFallbackBusy = false;
+  }
+}
+
+async function validateStoredSession() {
+  if (sessionValidationPromise) return sessionValidationPromise;
+  sessionValidationPromise = (async () => {
+    const stored = credentials.load();
+    if (!stored || !stored.cookieHeader) return null;
+    try {
+      const client = createClient(stored.cookieHeader);
+      await client.syncClock();
+      const user = await client.whoami();
+      if (!user) {
+        credentials.clear();
+        send('session:validated', { user: null, expired: true });
+        return null;
+      }
+      credentials.save(client.getCookieHeader(), user);
+      send('session:validated', { user, expired: false });
+      return user;
+    } catch (error) {
+      if (error instanceof SessionExpired) {
+        credentials.clear();
+        send('session:validated', { user: null, expired: true });
+        return null;
+      }
+      return stored.user || null;
+    }
+  })();
+  try {
+    return await sessionValidationPromise;
+  } finally {
+    sessionValidationPromise = null;
+  }
+}
+
+function getSummaryService() {
+  if (!summaryService) {
+    summaryService = new SummaryService({
+      dataDir: path.join(app.getPath('userData'), 'data'),
+      ffmpegPath: resolveBinary('ffmpeg'),
+      ffprobePath: resolveBinary('ffprobe'),
+      getApiKey: () => readEncryptedSetting(path.join(app.getPath('userData'), 'data', 'summary-key.bin')),
+      setApiKey: (value) => writeEncryptedSetting(path.join(app.getPath('userData'), 'data', 'summary-key.bin'), value),
+      repository: contentRepository,
+      localAsrCli: process.env.BUCT_WHISPER_CLI || path.join(
+        app.getPath('userData'), 'ai-tools', 'whisper', process.platform === 'win32' ? 'whisper-cli.exe' : 'whisper-cli',
+      ),
+      localAsrModel: process.env.BUCT_WHISPER_MODEL || path.join(app.getPath('userData'), 'models', 'ggml-small.bin'),
+    });
+  }
+  return summaryService;
+}
+
+async function ensureMediaInfrastructure() {
+  if (mediaServer && mediaEngine) return true;
+  if (!mediaServerPromise) {
+    mediaServerPromise = (async () => {
+      const server = new LocalMediaServer({
+        getSource: (newId) => mediaLibrary.getPlayableSource(newId, manager.list(), cacheManager.list()),
+      });
+      await server.start();
+      const engine = new UnifiedMediaCacheService({
+        cacheRoot: path.join(app.getPath('userData'), 'media-cache-v2'),
+        repository: contentRepository,
+        createClient: () => createClient(),
+        chunkSize: 2 * 1024 * 1024,
+        concurrency: 2,
+        maxConcurrency: 4,
+        lookaheadChunks: 6,
+        onTransportFailure: recoverMediaRoute,
+      });
+      await engine.init();
+      engine.setMediaServer(server);
+      server.setStreamHandler((req, res, parsed) => engine.handleRequest(req, res, parsed));
+      engine.on('refreshed', () => scheduleMediaUpdate());
+      engine.store.on('chunk', (record) => {
+        const job = engineFillJobs.get(record.assetKey);
+        if (!job) return;
+        job.downloadedBytes += Number(record.bytes) || 0;
+        const elapsedSec = Math.max(0.2, (Date.now() - job.startedAt) / 1000);
+        job.speed = job.downloadedBytes / elapsedSec;
+        job.eta = job.speed > 0 && job.totalBytes > job.downloadedBytes
+          ? (job.totalBytes - job.downloadedBytes) / job.speed
+          : 0;
+        scheduleEngineFillUpdate();
+      });
+      mediaServer = server;
+      mediaEngine = engine;
+      startupError = null;
+      return true;
+    })().catch((error) => {
+      mediaServer = null;
+      mediaEngine = null;
+      startupError = `本地媒体服务启动失败：${error.message}`;
+      throw error;
+    }).finally(() => {
+      mediaServerPromise = null;
+    });
+  }
+  return mediaServerPromise;
+}
+
+async function reloadFavoriteCourses() {
+  const rows = await contentRepository.listFavorites('course');
+  const legacy = Array.isArray(favoritesStore?.get()) ? favoritesStore.get() : [];
+  const legacyById = new Map(legacy.map((item) => [String(item.NewID || item.newId || item.id || item), item]));
+  const ids = rows.map((row) => row.scopeId);
+  const courses = await contentRepository.getCourseMap(ids);
+  favoriteCourses = rows.map((row) => ({
+    ...(legacyById.get(row.scopeId) || {}),
+    ...(courses[row.scopeId] || {}),
+    NewID: row.scopeId,
+    FavoritedAt: row.createdAt,
+  }));
+  return favoriteCourses;
+}
+
+function mergeEngineAssets(items, assets) {
+  const merged = [...items];
+  const byId = new Map(merged.map((item) => [String(item.newId), item]));
+  for (const asset of assets || []) {
+    if (!asset || asset.state === 'removed') continue;
+    const id = String(asset.lectureId || '');
+    if (!id) continue;
+    let item = byId.get(id);
+    if (!item) {
+      if (asset.state !== 'complete' && !asset.pinned && !asset.exportedPath) continue;
+      const course = mediaLibrary.getCourse(id) || {};
+      item = {
+        id,
+        newId: id,
+        title: course.Title || asset.title || '未命名录播',
+        courseName: course.CourseName || '',
+        teacher: course.Teachers || '',
+        startTime: course.StartTime || '',
+        duration: Number(course.Duration) || Number(asset.duration) || 0,
+        cover: course.Cover || '',
+        course,
+        filePath: asset.exportedPath || null,
+        size: Number(asset.totalBytes) || 0,
+        mode: asset.mode || 'auto',
+        taskId: asset.assetKey,
+        local: false,
+        cached: true,
+        localSize: 0,
+        cacheSize: Number(asset.totalBytes) || 0,
+        localTaskId: null,
+        cacheTaskId: asset.assetKey,
+        assetKey: asset.assetKey,
+        sources: [],
+        tags: mediaLibrary.getTags(id),
+        favorite: favoriteCourses.some((entry) => String(entry.NewID) === id),
+        position: mediaLibrary.getPlayback(id).position,
+        completed: mediaLibrary.getPlayback(id).completed,
+        playbackRate: mediaLibrary.getPlayback(id).playbackRate,
+        lastPlayedAt: mediaLibrary.getPlayback(id).lastPlayedAt,
+        completedAt: asset.updatedAt || null,
+      };
+      byId.set(id, item);
+      merged.push(item);
+    }
+    item.cached = true;
+    item.cacheSize = Math.max(Number(item.cacheSize) || 0, Number(asset.totalBytes) || 0);
+    item.assetKey = asset.assetKey;
+    item.cacheTaskId = asset.assetKey;
+    item.sources = Array.isArray(item.sources) ? item.sources : [];
+    if (!item.sources.some((source) => source.assetKey === asset.assetKey)) {
+      item.sources.push({
+        source: 'engine',
+        assetKey: asset.assetKey,
+        size: Number(asset.totalBytes) || 0,
+        mode: asset.mode || 'auto',
+        completedAt: asset.updatedAt || null,
+      });
+    }
+  }
+  return merged.sort((a, b) => String(b.lastPlayedAt || b.startTime || '').localeCompare(String(a.lastPlayedAt || a.startTime || '')));
+}
+
+function engineFillTaskList() {
+  return [...engineFillJobs.values()].map((job) => ({
+    id: job.assetKey,
+    newId: job.lectureId,
+    title: job.title || '录播',
+    mode: job.mode || 'auto',
+    trackLabel: { auto: '主画面', VGA: '课件录屏优先', all: '全部机位' }[job.mode] || job.mode,
+    outDir: '',
+    state: job.state,
+    progress: {
+      overall: job.totalBytes > 0 ? Math.min(1, job.downloadedBytes / job.totalBytes) : 0,
+      downloaded: job.downloadedBytes,
+      total: job.totalBytes,
+      speed: job.speed || 0,
+      eta: job.eta || null,
+      currentName: '分块缓存',
+    },
+    files: job.exportedPath ? [job.exportedPath] : [],
+    primary: job.exportedPath || null,
+    error: job.error || null,
+    warning: null,
+    assetKey: job.assetKey,
+  }));
+}
+
+function scheduleEngineFillUpdate(force = false) {
+  if (!force && engineFillUpdateTimer) return;
+  const flush = () => {
+    engineFillUpdateTimer = null;
+    send('media:cacheUpdate', [...engineFillTaskList(), ...cacheManager.list()]);
+    scheduleMediaUpdate();
+  };
+  if (force) flush();
+  else engineFillUpdateTimer = setTimeout(flush, 250);
+}
+
+function startEngineFill(assetKey, metadata = {}) {
+  if (!mediaEngine) throw new Error('媒体引擎尚未就绪。');
+  const existing = engineFillJobs.get(assetKey);
+  if (existing && existing.state === 'downloading') return existing;
+  if (existing && existing.state === 'completed') return existing;
+  const job = existing || {
+    assetKey,
+    lectureId: String(metadata.lectureId || ''),
+    title: metadata.title || '录播',
+    mode: metadata.mode || 'auto',
+    downloadedBytes: 0,
+    totalBytes: Number(metadata.totalBytes) || 0,
+    exportedPath: metadata.exportedPath || null,
+  };
+  Object.assign(job, {
+    ...metadata,
+    state: 'downloading',
+    error: null,
+    startedAt: Date.now(),
+    speed: 0,
+    eta: null,
+  });
+  engineFillJobs.set(assetKey, job);
+  scheduleEngineFillUpdate(true);
+  Promise.resolve()
+    .then(() => mediaEngine.fill(assetKey, { priority: 2 }))
+    .then(async (result) => {
+      job.state = 'completed';
+      job.downloadedBytes = Number(result.totalBytes) || job.downloadedBytes;
+      job.totalBytes = Number(result.totalBytes) || job.totalBytes;
+      job.contentDigest = result.contentDigest;
+      scheduleEngineFillUpdate(true);
+      scheduleMediaUpdate();
+    })
+    .catch((error) => {
+      if (error?.code === 'TASK_CANCELLED') job.state = 'paused';
+      else {
+        job.state = 'failed';
+        job.error = error?.message || String(error);
+        if (error?.code === 'AUTH_REQUIRED' || /登录|会话/.test(job.error)) send('auth:required', job.error);
+        if (error?.code === 'WEBVPN_AUTH_REQUIRED') send('webvpn:required', job.error);
+      }
+      scheduleEngineFillUpdate(true);
+      scheduleMediaUpdate();
+    });
+  return job;
+}
+
+function screenshotRoot() {
+  return path.join(app.getPath('userData'), 'data', 'screenshots');
+}
+
+function isInsideDirectory(root, target) {
+  const relative = path.relative(path.resolve(root), path.resolve(String(target || '')));
+  return Boolean(relative) && !relative.startsWith('..') && !path.isAbsolute(relative);
+}
+
+function screenshotPayload(row, { includeThumbnail = true } = {}) {
+  if (!row) return null;
+  const result = { ...row };
+  if (!includeThumbnail || !row.filePath || !fs.existsSync(row.filePath)) return result;
+  try {
+    const image = nativeImage.createFromPath(row.filePath);
+    if (image.isEmpty()) return result;
+    const size = image.getSize();
+    result.width = result.width || size.width;
+    result.height = result.height || size.height;
+    const thumb = size.width > 480 ? image.resize({ width: 480 }) : image;
+    result.thumbnail = `data:image/jpeg;base64,${thumb.toJPEG(78).toString('base64')}`;
+  } catch {
+    // A missing/broken screenshot should not break the whole notes panel.
+  }
+  return result;
+}
+
+function screenshotDataUrl(row) {
+  if (!row?.filePath || !fs.existsSync(row.filePath)) throw new Error('截图文件不存在。');
+  const image = nativeImage.createFromPath(row.filePath);
+  if (image.isEmpty()) throw new Error('截图文件损坏，无法读取。');
+  return image.toDataURL();
+}
+
+async function resolveScreenshotInput({ newId, assetKey = null, positionMs = 0 }) {
+  const id = String(newId || '');
+  if (!id) throw new Error('缺少录播 NewID。');
+  let asset = assetKey ? await contentRepository.getMediaAsset(String(assetKey)) : null;
+  if (!asset) {
+    const local = mediaLibrary.getPlayableSource(id, manager.list(), cacheManager.list());
+    if (local?.filePath && fs.existsSync(local.filePath)) {
+      return {
+        input: local.filePath,
+        assetKey: local.mode || 'default',
+        positionMs: Math.max(0, Math.round(Number(positionMs) || 0)),
+        lectureId: id,
+      };
+    }
+    await ensureMediaInfrastructure();
+    const assets = await contentRepository.listMediaAssets();
+    asset = assets
+      .filter((item) => String(item.lectureId) === id && item.state !== 'removed')
+      .sort((a, b) => {
+        const score = (item) => (item.state === 'complete' ? 2 : 0) + (item.pinned ? 1 : 0);
+        return score(b) - score(a);
+      })[0];
+  }
+  if (!asset) throw new Error('这条录播还没有可截图的媒体，请先播放、下载或缓存。');
+  await ensureMediaInfrastructure();
+  if (asset.exportedPath && fs.existsSync(asset.exportedPath)) {
+    return {
+      input: asset.exportedPath,
+      assetKey: asset.assetKey,
+      positionMs: Math.max(0, Math.round(Number(positionMs) || 0)),
+      lectureId: id,
+    };
+  }
+  const manifest = await mediaEngine.openAsset(asset.assetKey);
+  let remaining = Math.max(0, Number(positionMs) || 0);
+  let part = manifest.parts[0];
+  for (const candidate of manifest.parts) {
+    part = candidate;
+    const durationMs = (Number(candidate.duration) || 0) * 1000;
+    if (durationMs <= 0 || remaining < durationMs) break;
+    remaining -= durationMs;
+  }
+  if (!part?.url) throw new Error('当前媒体没有可用的画面分段。');
+  return {
+    input: part.url,
+    assetKey: asset.assetKey,
+    positionMs: Math.max(0, Math.round(Number(positionMs) || 0)),
+    partPositionMs: Math.max(0, Math.round(remaining)),
+    lectureId: id,
+  };
 }
 
 async function importCliSession(filePath) {
@@ -184,6 +632,7 @@ function configureApplicationMenu() {
 }
 
 function createWindow() {
+  if (mainWindow && !mainWindow.isDestroyed()) return mainWindow;
   nativeTheme.themeSource = 'light';
   const { width: workWidth, height: workHeight } = screen.getPrimaryDisplay().workAreaSize;
   const minWidth = Math.min(1120, workWidth);
@@ -215,19 +664,38 @@ function createWindow() {
     if (!url.startsWith('file:')) event.preventDefault();
   });
   mainWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  mainWindow.webContents.once('did-finish-load', () => {
+    probeRuntime().catch(() => {});
+  });
   if (process.env.BUCT_DEVTOOLS === '1' || cliArgs.includes('--devtools')) {
     mainWindow.webContents.openDevTools({ mode: 'detach' });
   }
   mainWindow.on('closed', () => {
     mainWindow = null;
   });
+  return mainWindow;
 }
 
-function mediaListPayload() {
+function revealMainWindow() {
+  // setup() 尚未完成时不能加载渲染层：它会立即调用尚未注册的 IPC。
+  // 初次启动完成 setup 后会统一建窗，因此重复双击只需等待，不得另建窗口。
+  if (!setupComplete) return;
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    createWindow();
+    return;
+  }
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  if (!mainWindow.isVisible()) mainWindow.show();
+  mainWindow.focus();
+}
+
+async function mediaListPayload() {
   const tasks = manager.list();
-  const cacheTasks = cacheManager.list();
+  const cacheTasks = [...engineFillTaskList(), ...cacheManager.list()];
+  const assets = await contentRepository.listMediaAssets();
+  const items = mergeEngineAssets(mediaLibrary.listMedia(tasks, cacheTasks), assets);
   return {
-    items: mediaLibrary.listMedia(tasks, cacheTasks),
+    items,
     cacheTasks,
     tags: mediaLibrary.getTagsMap(),
     allTags: mediaLibrary.getAllTags(),
@@ -264,55 +732,23 @@ function localPlaybackPayload(newId) {
   };
 }
 
-function ensureCacheTask(course, mode) {
-  const newId = String(course.NewID);
-  const tasks = cacheManager.list().filter((task) => String(task.newId) === newId && task.mode === mode);
-  const completed = tasks.find((task) => task.state === 'completed' && task.primary && fs.existsSync(task.primary));
-  if (completed) return { task: completed, completed: true, created: false };
-  let task = tasks.find((item) => ['queued', 'downloading', 'merging'].includes(item.state))
-    || tasks.find((item) => ['paused', 'failed'].includes(item.state));
-  if (task) {
-    if (['paused', 'failed'].includes(task.state)) cacheManager.resume(task.id);
-    return { task, completed: false, created: false };
-  }
-  const snapshot = mediaLibrary.recordCourse(course);
-  const id = cacheManager.enqueue({
-    newId,
-    title: String(course.Title || '录播'),
-    teacher: String(course.Teachers || ''),
-    mode,
-    outDir: mediaLibrary.cacheDir,
-    course: snapshot,
-  });
-  task = cacheManager.list().find((item) => item.id === id) || null;
-  return { task, completed: false, created: true };
-}
-
 function registerIpc() {
   handle('app:bootstrap', async () => {
-    let user = null;
-    if (credentials.load()) {
-      try {
-        const client = createClient();
-        await client.syncClock();
-        user = await client.whoami();
-        if (!user) {
-          credentials.clear();
-          client.cookies.clear();
-        } else {
-          credentials.save(client.getCookieHeader(), user);
-        }
-      } catch (error) {
-        if (error instanceof SessionExpired) credentials.clear();
-        user = null;
-      }
+    // Never block first paint on the network or on FFmpeg process startup.
+    // The cached identity lets the local library render immediately; session
+    // validation and executable probing finish in parallel and report back.
+    const stored = credentials.load();
+    if (stored && !sessionValidationScheduled) {
+      sessionValidationScheduled = true;
+      setTimeout(() => { validateStoredSession().catch(() => {}); }, 150);
     }
-    const ffmpegAvailable = binaryAvailable('ffmpeg') && binaryAvailable('ffprobe');
     return {
       appName: APP_NAME,
       version: APP_VERSION,
-      user,
-      favorites: favoritesStore.get(),
+      user: stored?.user || null,
+      sessionVerified: false,
+      favorites: favoriteCourses,
+      courses: mediaLibrary.getCatalog(),
       downloads: manager.list(),
       settings: {
         downloadDir: settingsStore.get().downloadDir,
@@ -322,7 +758,7 @@ function registerIpc() {
         mediaCacheDir: mediaLibrary ? mediaLibrary.cacheDir : '',
       },
       webvpn: webVpnInfo(),
-      ffmpegAvailable,
+      ffmpegAvailable: runtimeCapabilities ? runtimeCapabilities.ffmpegAvailable : null,
       secureStorageAvailable: safeStorage.isEncryptionAvailable(),
       platform: process.platform,
       startupError,
@@ -457,9 +893,12 @@ function registerIpc() {
       const items = await client.getMyVideos({ sort, order: 1 });
       credentials.save(client.getCookieHeader(), credentials.load()?.user || null);
       mediaLibrary.setCatalog(items);
+      await mediaLibrary.flush();
       return items;
     } catch (error) {
       if (error instanceof SessionExpired) credentials.clear();
+      const cached = mediaLibrary.getCatalog();
+      if (!(error instanceof SessionExpired) && cached.length) return cached;
       throw error;
     }
   });
@@ -492,23 +931,15 @@ function registerIpc() {
     }
   });
 
-  handle('favorites:list', async () => favoritesStore.get());
+  handle('favorites:list', async () => favoriteCourses);
 
   handle('favorites:toggle', async (course) => {
-    const list = favoritesStore.get();
-    const id = String(course.NewID || '');
+    const id = String(course?.NewID || '');
     if (!id) throw new Error('课程缺少 NewID。');
-    const index = list.findIndex((item) => String(item.NewID) === id);
-    let added;
-    if (index >= 0) {
-      list.splice(index, 1);
-      added = false;
-    } else {
-      list.unshift({ ...sanitizeCourse(course), FavoritedAt: new Date().toISOString() });
-      added = true;
-    }
-    favoritesStore.set(list);
-    return { favorites: list, added };
+    await contentRepository.upsertCourse(sanitizeCourse(course));
+    const result = await contentRepository.toggleFavorite({ scopeType: 'course', scopeId: id });
+    const favorites = await reloadFavoriteCourses();
+    return { favorites, added: result.favorite };
   });
 
   handle('settings:get', async () => ({
@@ -567,6 +998,22 @@ function registerIpc() {
   handle('downloads:resume', async (id) => manager.resume(id));
   handle('downloads:remove', async (id) => manager.remove(id));
 
+  handle('downloads:playbackSource', async ({ id } = {}) => {
+    const task = manager.list().find((item) => item.id === String(id || ''));
+    if (!task) throw new Error('找不到下载任务。');
+    if (task.state === 'completed') {
+      const playback = localPlaybackPayload(task.newId);
+      if (playback) return { local: true, playback };
+    }
+    if (!task.assetKey) {
+      throw new Error('这个下载任务还没有开始分块取流，请先开始或继续下载后再播放。');
+    }
+    await ensureMediaInfrastructure();
+    if (!mediaEngine) throw new Error('本地媒体服务尚未就绪，请重启应用后再试。');
+    const stream = await mediaEngine.openAsset(task.assetKey);
+    return { local: false, stream, assetKey: task.assetKey };
+  });
+
   handle('downloads:openFile', async (id) => {
     const task = [...manager.list(), ...cacheManager.list()].find((item) => item.id === id);
     if (!task) throw new Error('找不到下载任务。');
@@ -605,31 +1052,113 @@ function registerIpc() {
 
   handle('media:playbackSource', async ({ newId } = {}) => {
     const playback = localPlaybackPayload(newId);
-    if (!playback) throw new Error('还没有可播放的本地文件，请先下载或缓存这条录播。');
-    return playback;
+    if (playback) return playback;
+    await ensureMediaInfrastructure();
+    const assets = await contentRepository.listMediaAssets();
+    const asset = assets
+      .filter((item) => String(item.lectureId) === String(newId) && item.state !== 'removed')
+      .sort((a, b) => {
+        const aScore = (a.state === 'complete' ? 2 : 0) + (a.pinned ? 1 : 0);
+        const bScore = (b.state === 'complete' ? 2 : 0) + (b.pinned ? 1 : 0);
+        return bScore - aScore || String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
+      })[0];
+    if (!asset) throw new Error('还没有可播放的本地文件，请先下载或缓存这条录播。');
+    const manifest = await mediaEngine.openAsset(asset.assetKey);
+    return {
+      mode: 'stream',
+      streamId: manifest.streamId,
+      assetKey: manifest.assetKey,
+      duration: manifest.duration,
+      parts: manifest.parts,
+      caching: false,
+      cacheTaskId: null,
+    };
   });
 
-  handle('media:playbackUpdate', async (patch = {}) => mediaLibrary.updatePlayback(patch));
+  handle('media:playbackUpdate', async (patch = {}) => {
+    const result = mediaLibrary.updatePlayback(patch);
+    await mediaLibrary.flush();
+    return result;
+  });
 
   handle('media:tagAdd', async ({ newId, tag } = {}) => {
     const tags = mediaLibrary.addTag(newId, tag);
+    await mediaLibrary.flush();
     scheduleMediaUpdate();
     return { newId: String(newId), tags, allTags: mediaLibrary.getAllTags() };
   });
 
   handle('media:tagRemove', async ({ newId, tag } = {}) => {
     const tags = mediaLibrary.removeTag(newId, tag);
+    await mediaLibrary.flush();
     scheduleMediaUpdate();
     return { newId: String(newId), tags, allTags: mediaLibrary.getAllTags() };
   });
 
+  handle('notes:list', async ({ newId } = {}) => contentRepository.listNotes(String(newId || '')));
+  handle('notes:create', async ({ newId, assetKey = 'default', positionMs = 0, body = '', draft = true } = {}) => (
+    contentRepository.createNote({ lectureId: String(newId || ''), assetKey, positionMs, body, draft })
+  ));
+  handle('notes:update', async ({ id, patch = {} } = {}) => contentRepository.updateNote(String(id || ''), patch));
+  handle('notes:delete', async ({ id } = {}) => contentRepository.deleteNote(String(id || '')));
+
+  handle('screenshots:list', async ({ newId } = {}) => {
+    const rows = await contentRepository.listScreenshots(String(newId || ''));
+    return rows.map((row) => screenshotPayload(row));
+  });
+
+  handle('screenshots:capture', async ({ newId, assetKey = null, positionMs = 0, noteId = null } = {}) => {
+    if (!screenshotService) throw new Error('截图服务尚未就绪。');
+    const resolved = await resolveScreenshotInput({ newId, assetKey, positionMs });
+    const captured = await screenshotService.capture({
+      lectureId: resolved.lectureId,
+      assetKey: resolved.assetKey,
+      positionMs: resolved.partPositionMs != null ? resolved.partPositionMs : resolved.positionMs,
+      input: resolved.input,
+    });
+    const row = await contentRepository.addScreenshot({
+      lectureId: resolved.lectureId,
+      assetKey: resolved.assetKey,
+      positionMs: resolved.positionMs,
+      filePath: captured.filePath,
+      noteId,
+    });
+    return screenshotPayload(row);
+  });
+
+  handle('screenshots:read', async ({ id } = {}) => {
+    const row = await contentRepository.getScreenshot(String(id || ''));
+    if (!row) throw new Error('找不到这张截图。');
+    return screenshotDataUrl(row);
+  });
+
+  handle('screenshots:delete', async ({ id } = {}) => {
+    const row = await contentRepository.getScreenshot(String(id || ''));
+    if (!row) return false;
+    await contentRepository.deleteScreenshot(row.id);
+    if (row.filePath && isInsideDirectory(screenshotRoot(), row.filePath)) {
+      await fsp.rm(row.filePath, { force: true }).catch(() => {});
+    }
+    return true;
+  });
+
+  handle('screenshots:reveal', async ({ id } = {}) => {
+    const row = await contentRepository.getScreenshot(String(id || ''));
+    if (row && fs.existsSync(row.filePath)) {
+      shell.showItemInFolder(row.filePath);
+      return true;
+    }
+    throw new Error('截图文件不存在。');
+  });
+
   handle('courses:grouped', async () => {
     const tasks = manager.list();
-    const cacheTasks = cacheManager.list();
-    const media = mediaLibrary.listMedia(tasks, cacheTasks);
+    const cacheTasks = [...engineFillTaskList(), ...cacheManager.list()];
+    const assets = await contentRepository.listMediaAssets();
+    const media = mergeEngineAssets(mediaLibrary.listMedia(tasks, cacheTasks), assets);
     const groups = groupCourses(mediaLibrary.getCatalog(), {
       media,
-      favorites: favoritesStore.get(),
+      favorites: favoriteCourses,
       tags: mediaLibrary.getTagsMap(),
     });
     return {
@@ -641,18 +1170,63 @@ function registerIpc() {
   });
 
   handle('media:cacheEnqueue', async ({ course, mode = 'auto' } = {}) => {
-    if (!credentials.load()) throw new SessionExpired();
     if (!course || !course.NewID) throw new Error('缺少课程信息。');
     if (!['auto', 'VGA', 'all'].includes(mode)) throw new Error('无效的缓存轨道。');
-    const ensured = ensureCacheTask(course, mode);
+    await ensureMediaInfrastructure();
+    mediaLibrary.recordCourse(course);
+    const existing = await mediaEngine.findExisting({ lectureId: String(course.NewID), mode });
+    if (existing && existing.state === 'complete') {
+      return { id: existing.assetKey, completed: true };
+    }
+    const manifest = await mediaEngine.open({ lectureId: String(course.NewID), mode });
+    const asset = await contentRepository.getMediaAsset(manifest.assetKey);
+    if (asset?.state === 'complete') return { id: manifest.assetKey, completed: true };
+    startEngineFill(manifest.assetKey, {
+      lectureId: String(course.NewID),
+      title: course.Title,
+      mode,
+      totalBytes: asset?.totalBytes || manifest.parts.reduce((sum, part) => sum + (part.size || 0), 0),
+    });
     scheduleMediaUpdate();
-    return { id: ensured.task ? ensured.task.id : null, completed: ensured.completed };
+    return { id: manifest.assetKey, completed: false };
   });
 
-  handle('media:cachePause', async (id) => cacheManager.pause(id));
-  handle('media:cacheResume', async (id) => cacheManager.resume(id));
+  handle('media:cachePause', async (id) => {
+    const engineJob = engineFillJobs.get(String(id || ''));
+    if (engineJob) {
+      if (engineJob.state !== 'downloading') return false;
+      await ensureMediaInfrastructure();
+      mediaEngine.pauseAsset(engineJob.assetKey);
+      return true;
+    }
+    return cacheManager.pause(id);
+  });
+  handle('media:cacheResume', async (id) => {
+    const engineJob = engineFillJobs.get(String(id || ''));
+    if (engineJob) {
+      startEngineFill(engineJob.assetKey, {
+        lectureId: engineJob.lectureId,
+        title: engineJob.title,
+        mode: engineJob.mode,
+        totalBytes: engineJob.totalBytes,
+      });
+      return true;
+    }
+    return cacheManager.resume(id);
+  });
 
   handle('media:cacheRemove', async (id) => {
+    const engineAsset = await contentRepository.getMediaAsset(String(id || ''));
+    if (engineAsset) {
+      await ensureMediaInfrastructure();
+      if (engineFillJobs.has(engineAsset.assetKey) && engineFillJobs.get(engineAsset.assetKey).state === 'downloading') {
+        throw new Error('分块缓存仍在进行，请先等待或暂停后再移除。');
+      }
+      const removed = await mediaEngine.removeAsset(engineAsset.assetKey);
+      engineFillJobs.delete(engineAsset.assetKey);
+      scheduleMediaUpdate();
+      return removed;
+    }
     const task = cacheManager.list().find((item) => item.id === id);
     if (!task) return false;
     if (['downloading', 'merging'].includes(task.state)) throw new Error('缓存任务仍在进行，请先暂停后再移除。');
@@ -664,30 +1238,33 @@ function registerIpc() {
   });
 
   handle('media:progressiveStart', async ({ course, mode = 'auto' } = {}) => {
-    if (!progressive) throw new Error('本地流媒体服务尚未就绪，请重启应用后再试。');
-    if (!credentials.load()) throw new SessionExpired();
+    await ensureMediaInfrastructure();
+    if (!mediaEngine) throw new Error('本地流媒体服务尚未就绪，请重启应用后再试。');
     if (!course || !course.NewID) throw new Error('缺少课程信息。');
     const normalizedMode = ['auto', 'VGA', 'all'].includes(mode) ? mode : 'auto';
     const shouldCache = Boolean(settingsStore.get().progressivePlayback);
     mediaLibrary.recordCourse(course);
     const local = localPlaybackPayload(course.NewID);
     if (local) return { local: true, playback: local };
-    let ensured = null;
-    if (shouldCache) {
-      ensured = ensureCacheTask(course, normalizedMode);
-      if (ensured.completed) {
-        const cachedLocal = localPlaybackPayload(course.NewID);
-        if (cachedLocal) return { local: true, playback: cachedLocal };
-      }
-    }
     try {
-      const stream = await progressive.start({ newId: String(course.NewID), mode: normalizedMode });
+      const stream = await mediaEngine.open({ lectureId: String(course.NewID), mode: normalizedMode });
+      const asset = await contentRepository.getMediaAsset(stream.assetKey);
+      const alreadyComplete = asset?.state === 'complete';
+      if (shouldCache && !alreadyComplete) {
+        startEngineFill(stream.assetKey, {
+          lectureId: String(course.NewID),
+          title: course.Title,
+          mode: normalizedMode,
+          totalBytes: asset?.totalBytes || stream.parts.reduce((sum, part) => sum + (part.size || 0), 0),
+        });
+      }
       scheduleMediaUpdate();
       return {
         local: false,
         stream,
-        cacheTaskId: ensured && ensured.task ? ensured.task.id : null,
-        caching: shouldCache,
+        assetKey: stream.assetKey,
+        cacheTaskId: shouldCache && !alreadyComplete ? stream.assetKey : null,
+        caching: shouldCache && !alreadyComplete,
         course: mediaLibrary.getCourse(course.NewID),
       };
     } catch (error) {
@@ -696,29 +1273,76 @@ function registerIpc() {
     }
   });
 
-  handle('media:progressiveRefresh', async ({ streamId } = {}) => progressive.refresh(streamId));
+  handle('media:progressiveRefresh', async ({ streamId } = {}) => {
+    await ensureMediaInfrastructure();
+    return mediaEngine.refreshStream(streamId);
+  });
 
-  handle('summary:get', async ({ newId } = {}) => summaryService.getCached(newId));
-  handle('summary:settings', async () => summaryService.getSettings());
-  handle('summary:saveSettings', async (patch = {}) => summaryService.saveSettings(patch));
-  handle('summary:models', async () => summaryService.listModels());
-  handle('summary:clear', async ({ newId } = {}) => summaryService.clearCache(newId || null));
+  handle('summary:get', async ({ newId } = {}) => getSummaryService().getCached(newId));
+  handle('summary:evidence', async ({ newId, evidenceId } = {}) => {
+    const id = String(evidenceId || '');
+    if (!/^F\d{3,}$/.test(id)) throw new Error('不支持该证据类型。');
+    const filePath = getSummaryService().getEvidencePath(String(newId || ''), id);
+    if (!filePath) throw new Error('找不到该摘要依据的画面，可能需要重新生成摘要。');
+    const image = nativeImage.createFromPath(filePath);
+    if (image.isEmpty()) throw new Error('摘要依据画面已损坏。');
+    return image.toDataURL();
+  });
+  handle('summary:settings', async () => getSummaryService().getSettings());
+  handle('summary:saveSettings', async (patch = {}) => getSummaryService().saveSettings(patch));
+  handle('summary:models', async () => getSummaryService().listModels());
+  handle('summary:clear', async ({ newId } = {}) => getSummaryService().clearCache(newId || null));
 
-  handle('summary:generate', async ({ newId, force = false } = {}) => {
+  handle('summary:generate', async ({ newId, force = false, assetKey = null } = {}) => {
     const id = String(newId || '');
     if (!id) throw new Error('缺少录播 NewID。');
     if (summaryJobs.has(id)) throw new Error('这条录播正在生成摘要，请稍候。');
-    const source = mediaLibrary.getPlayableSource(id, manager.list(), cacheManager.list());
-    if (!source) throw new Error('请先下载或缓存这条录播，再生成 AI 摘要。');
+    let source = mediaLibrary.getPlayableSource(id, manager.list(), cacheManager.list());
+    let inputFingerprint = '';
+    if (!source) {
+      await ensureMediaInfrastructure();
+      const assets = await contentRepository.listMediaAssets();
+      const requested = assetKey ? assets.find((item) => item.assetKey === String(assetKey)) : null;
+      const asset = (requested && String(requested.lectureId) === id && requested.state === 'complete' ? requested : null)
+        || assets
+          .filter((item) => String(item.lectureId) === id && item.state === 'complete')
+        .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')))[0];
+      if (!asset) throw new Error('请先下载或完成缓存这条录播，再生成 AI 摘要。');
+      if (asset.exportedPath && fs.existsSync(asset.exportedPath)) {
+        const course = mediaLibrary.getCourse(id) || {};
+        source = {
+          filePath: asset.exportedPath,
+          title: course.Title || asset.title || '录播',
+          courseName: course.CourseName || '',
+          teacher: course.Teachers || '',
+          duration: Number(asset.duration) || 0,
+        };
+      } else {
+        const manifest = await mediaEngine.openAsset(asset.assetKey);
+        if (manifest.parts.length !== 1) {
+          throw new Error('这条录播由多个分段组成；请先下载完整成片，再生成 AI 摘要。');
+        }
+        const course = mediaLibrary.getCourse(id) || {};
+        source = {
+          filePath: manifest.parts[0].url,
+          title: course.Title || asset.title || '录播',
+          courseName: course.CourseName || '',
+          teacher: course.Teachers || '',
+          duration: Number(asset.duration) || manifest.duration || 0,
+        };
+        inputFingerprint = `engine:${asset.assetKey}:${asset.contentDigest || asset.updatedAt}`;
+      }
+    }
     if (summaryJobs.size >= 2) throw new Error('同时最多生成两条摘要，请等待当前任务完成。');
     summaryJobs.add(id);
-    const job = summaryService.generate({
+    const job = getSummaryService().generate({
       newId: id,
       filePath: source.filePath,
       title: source.title,
       courseName: source.courseName,
       teacher: source.teacher,
       duration: source.duration,
+      inputFingerprint,
       force: Boolean(force),
       onProgress: (event) => send('summary:update', event),
     });
@@ -740,7 +1364,7 @@ function registerIpc() {
     return { started: true };
   });
 
-  handle('summary:cancel', async ({ newId } = {}) => summaryService.cancel(newId));
+  handle('summary:cancel', async ({ newId } = {}) => getSummaryService().cancel(newId));
 
   handle('app:openExternal', async (url) => {
     if (!/^https?:\/\//i.test(String(url || ''))) throw new Error('不支持的链接。');
@@ -752,6 +1376,7 @@ function registerIpc() {
 async function setup() {
   const dataPath = path.join(app.getPath('userData'), 'data');
   fs.mkdirSync(dataPath, { recursive: true });
+  contentRepository = await createContentRepository({ dataDir: dataPath });
   credentials = new CredentialStore(dataPath, safeStorage);
   favoritesStore = new JsonStore(path.join(dataPath, 'favorites.json'), () => []);
   settingsStore = new JsonStore(path.join(dataPath, 'settings.json'), () => ({
@@ -786,12 +1411,24 @@ async function setup() {
   mediaLibrary = new MediaLibrary({
     dataDir: dataPath,
     cacheDir: path.join(app.getPath('userData'), 'media-cache'),
-    getFavorites: () => favoritesStore.get(),
+    getFavorites: () => favoriteCourses,
+    repository: contentRepository,
   });
+  await mediaLibrary.hydrate();
+  await reloadFavoriteCourses();
+  screenshotService = new ScreenshotService({
+    dataDir: path.join(app.getPath('userData'), 'data'),
+    ffmpegPath: resolveBinary('ffmpeg'),
+  });
+  await screenshotService.init();
   manager = new DownloadManager({
     storePath: path.join(dataPath, 'downloads.json'),
     getCookieHeader: storedCookie,
     getWebVpn: () => (webVpnEnabled() ? webvpn : null),
+    getEngine: async () => {
+      await ensureMediaInfrastructure();
+      return mediaEngine;
+    },
   });
   cacheManager = new DownloadManager({
     storePath: path.join(dataPath, 'cache-tasks.json'),
@@ -810,29 +1447,6 @@ async function setup() {
   });
   cacheManager.on('auth-required', (message) => send('auth:required', message));
   cacheManager.on('webvpn-required', (message) => send('webvpn:required', message));
-
-  try {
-    mediaServer = new LocalMediaServer({
-      getSource: (newId) => mediaLibrary.getPlayableSource(newId, manager.list(), cacheManager.list()),
-    });
-    await mediaServer.start();
-    progressive = new ProgressivePlaybackService({
-      server: mediaServer,
-      createClient: () => createClient(),
-    });
-  } catch (error) {
-    mediaServer = null;
-    progressive = null;
-    startupError = `本地媒体服务启动失败：${error.message}`;
-    console.error(`[BUCT] ${startupError}`);
-  }
-  summaryService = new SummaryService({
-    dataDir: dataPath,
-    ffmpegPath: resolveBinary('ffmpeg'),
-    ffprobePath: resolveBinary('ffprobe'),
-    getApiKey: () => readEncryptedSetting(path.join(dataPath, 'summary-key.bin')),
-    setApiKey: (value) => writeEncryptedSetting(path.join(dataPath, 'summary-key.bin'), value),
-  });
 
   const importFile = argValue('--import-session') || process.env.BUCT_IMPORT_SESSION;
   if (importFile && fs.existsSync(importFile)) {
@@ -860,28 +1474,78 @@ async function setup() {
   }
 }
 
-const gotLock = app.requestSingleInstanceLock();
-if (!gotLock) {
+// requestSingleInstanceLock() 在两种情况下都返回 false：确有另一实例在运行（对方窗口会被唤起），
+// 或数据目录的锁文件暂时无法创建（Chromium 日志 "Lock file can not be created"，常见于安全软件
+// 正在扫描新建文件，或上次异常退出留下的进程仍持有锁）。后者通常几秒内自愈，而静默退出会让
+// 用户以为“双击没反应”，所以先重试，再给出明确提示。lockfile 由持有者以 delete-on-close 方式
+// 打开，进程退出即消失，因此它存在就说明确有另一实例。
+function acquireSingleInstanceLock() {
+  const userDataDir = app.getPath('userData');
+  try {
+    // app.setPath('userData', ...) 不会主动创建目录；Chromium 的单实例锁又早于 setup()。
+    // 首次启动必须先创建并验证该目录，否则只会在 Chromium 日志里留下 lockfile 错误。
+    fs.mkdirSync(userDataDir, { recursive: true });
+    fs.accessSync(userDataDir, fs.constants.W_OK);
+  } catch (error) {
+    try {
+      dialog.showErrorBox(
+        'BUCT SmartClass 启动失败',
+        `无法创建或写入数据目录：\n${userDataDir}\n\n${error.message}\n\n` +
+          '安装版请选择当前用户可写的安装位置；绿色版请完整解压到当前用户可写的目录，不要直接在 ZIP 内运行。'
+      );
+    } catch { /* ignore */ }
+    return null;
+  }
+
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    if (app.requestSingleInstanceLock()) return true;
+    if (fs.existsSync(path.join(userDataDir, 'lockfile'))) return false;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500);
+  }
+  try {
+    dialog.showErrorBox(
+      'BUCT SmartClass 启动失败',
+      `无法锁定数据目录：\n${userDataDir}\n\n` +
+        '可能是安全软件正在扫描该目录，或上次退出后仍有进程占用它。请稍后重试；若反复出现，请检查安全软件拦截记录，不要关闭系统安全防护。'
+    );
+  } catch { /* ignore */ }
+  return null;
+}
+
+const gotLock = acquireSingleInstanceLock();
+if (gotLock === null) {
+  // 数据目录/锁失败不是“第二个实例已唤起”，必须以失败退出，避免双击看似无反应。
+  app.exit(1);
+} else if (!gotLock) {
   app.quit();
 } else {
   app.on('second-instance', () => {
     if (!app.isReady()) return;
-    if (!mainWindow || mainWindow.isDestroyed()) {
-      createWindow();
-      return;
-    }
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    mainWindow.focus();
+    revealMainWindow();
   });
 
-  app.on('before-quit', () => {
+  app.on('before-quit', (event) => {
+    if (quitFinalizing) return;
+    quitFinalizing = true;
+    event.preventDefault();
     const active = manager && manager.activeTask();
     if (active) manager.pause(active.id);
     const activeCache = cacheManager && cacheManager.activeTask();
     if (activeCache) cacheManager.pause(activeCache.id);
-    if (progressive) progressive.stop();
-    if (mediaServer) mediaServer.stop().catch(() => {});
+    if (mediaEngine) mediaEngine.dispose();
+    Promise.resolve()
+      .then(() => mediaLibrary?.flush())
+      .catch(() => {})
+      .then(() => contentRepository?.close())
+      .catch(() => {})
+      .then(() => Promise.race([
+        mediaServer ? mediaServer.stop() : Promise.resolve(),
+        new Promise((resolve) => setTimeout(resolve, 1000)),
+      ]))
+      .catch(() => {})
+      .finally(() => app.quit());
   });
+  watchLauncher(process.env.BUCT_LAUNCHER_PID);
 
   app.on('certificate-error', (event, _webContents, url, _error, _certificate, callback) => {
     try {
@@ -898,16 +1562,23 @@ if (!gotLock) {
   });
 
   app.whenReady().then(async () => {
-    configureApplicationMenu();
-    if (process.platform === 'darwin' && !app.isPackaged) {
-      app.dock.setIcon(path.join(__dirname, 'assets', 'icon.png'));
+    try {
+      configureApplicationMenu();
+      if (process.platform === 'darwin' && !app.isPackaged) {
+        app.dock.setIcon(path.join(__dirname, 'assets', 'icon.png'));
+      }
+      await setup();
+      registerIpc();
+      setupComplete = true;
+      createWindow();
+      app.on('activate', revealMainWindow);
+    } catch (error) {
+      console.error('[BUCT] 启动初始化失败：', error);
+      try {
+        dialog.showErrorBox('BUCT SmartClass 启动失败', `本地数据存储或运行环境初始化失败：\n${error.message}\n\n请确认系统已更新并重试；若问题持续，请保留此信息反馈。`);
+      } catch { /* ignore */ }
+      app.exit(1);
     }
-    await setup();
-    registerIpc();
-    createWindow();
-    app.on('activate', () => {
-      if (BrowserWindow.getAllWindows().length === 0) createWindow();
-    });
   });
 
   app.on('window-all-closed', () => {

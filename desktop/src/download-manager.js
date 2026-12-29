@@ -47,7 +47,13 @@ function runProbe(binary, args, timeoutMs = 30000) {
   return new Promise((resolve) => {
     let stdout = '';
     let stderr = '';
-    const child = spawn(binary, args, { windowsHide: true });
+    let child;
+    try {
+      child = spawn(binary, args, { windowsHide: true });
+    } catch (error) {
+      resolve({ code: -1, stdout: '', stderr: error.message || String(error) });
+      return;
+    }
     let done = false;
     const finish = (value) => {
       if (done) return;
@@ -87,11 +93,12 @@ async function ffprobeDuration(filePath) {
 }
 
 class DownloadManager extends EventEmitter {
-  constructor({ storePath, getCookieHeader, getWebVpn = () => null }) {
+  constructor({ storePath, getCookieHeader, getWebVpn = () => null, getEngine = null }) {
     super();
     this.storePath = storePath;
     this.getCookieHeader = getCookieHeader;
     this.getWebVpn = getWebVpn;
+    this.getEngine = getEngine;
     this.tasks = this._load();
     this.activeId = null;
     this.control = null;
@@ -186,6 +193,8 @@ class DownloadManager extends EventEmitter {
       error: null,
       errorCode: null,
       warning: null,
+      engineVersion: 2,
+      assetKey: null,
     };
     this.tasks.unshift(task);
     this._save();
@@ -260,6 +269,13 @@ class DownloadManager extends EventEmitter {
         if (this.control.child) this.control.child.kill();
       } catch {
         // ignore
+      }
+      try {
+        if (task.engineVersion === 2 && task.assetKey && this.control.engine) {
+          this.control.engine.pauseAsset(task.assetKey);
+        }
+      } catch {
+        // pauseAsset is best-effort; the task flag still prevents a new pump.
       }
       return true;
     }
@@ -510,6 +526,199 @@ class DownloadManager extends EventEmitter {
   }
 
   async _runTask(task) {
+    if (task.engineVersion === 2 && typeof this.getEngine === 'function') {
+      return this._runTaskV2(task);
+    }
+    return this._runTaskLegacy(task);
+  }
+
+  async _runTaskV2(task) {
+    try {
+      task.state = 'downloading';
+      task.error = null;
+      task.errorCode = null;
+      task.warning = null;
+      task.updatedAt = new Date().toISOString();
+      const engine = await this.getEngine();
+      if (!engine) throw new SmartClassError('统一媒体引擎尚未就绪，请稍后重试。');
+      this.control.engine = engine;
+      const stream = await engine.open({ lectureId: String(task.newId), mode: task.mode });
+      task.assetKey = stream.assetKey;
+      task.title = String(stream.title || task.title);
+      task.duration = Number(stream.duration) || task.duration || null;
+      const asset = await engine.getAssetInfo(stream.assetKey);
+      const parts = Array.isArray(asset.parts) ? asset.parts : [];
+      if (!parts.length) throw new SmartClassError('这条录播没有可下载的视频分段。');
+      const totalExpected = Number(asset.totalBytes) || parts.reduce((sum, part) => sum + (Number(part.size) || 0), 0);
+      const workDir = path.join(task.outDir, safeFilename(`${task.title}__${String(task.newId).slice(0, 8)}`));
+      fs.mkdirSync(workDir, { recursive: true });
+      task.workDir = workDir;
+      fs.writeFileSync(path.join(workDir, 'video.json'), JSON.stringify({
+        newId: String(task.newId),
+        title: task.title,
+        mode: task.mode,
+        resolvedAt: new Date().toISOString(),
+        parts: parts.map((part) => ({
+          index: part.index,
+          segmentIndex: part.segmentIndex,
+          trackName: part.trackName,
+          size: part.size,
+          duration: part.duration,
+        })),
+      }, null, 2), 'utf8');
+
+      const downloadedAtStart = await engine.getCompletedBytes(stream.assetKey);
+      let downloaded = downloadedAtStart;
+      let lastAt = Date.now();
+      let lastBytes = downloaded;
+      let lastUiAt = 0;
+      let smoothedSpeed = 0;
+      this._setProgress(task, {
+        overall: totalExpected > 0 ? Math.min(1, downloaded / totalExpected) : 0,
+        currentFile: 1,
+        totalFiles: parts.length,
+        downloaded,
+        total: totalExpected,
+        speed: 0,
+        eta: null,
+        currentName: '分块下载',
+      });
+      this._emitChanged(true);
+
+      const onChunk = (record) => {
+        if (!record || record.assetKey !== stream.assetKey) return;
+        if (this.isPauseRequested(task.id)) return;
+        downloaded += Number(record.bytes) || 0;
+        const now = Date.now();
+        if (now - lastUiAt < 180) return;
+        const elapsed = Math.max(0.001, (now - lastAt) / 1000);
+        const instant = Math.max(0, downloaded - lastBytes) / elapsed;
+        smoothedSpeed = smoothedSpeed > 0 ? smoothedSpeed * 0.65 + instant * 0.35 : instant;
+        lastAt = now;
+        lastBytes = downloaded;
+        lastUiAt = now;
+        this._setProgress(task, {
+          overall: totalExpected > 0 ? Math.min(1, downloaded / totalExpected) : 0,
+          downloaded,
+          total: totalExpected,
+          speed: smoothedSpeed,
+          eta: smoothedSpeed > 0 && totalExpected > downloaded ? (totalExpected - downloaded) / smoothedSpeed : 0,
+          currentName: '分块下载',
+        });
+      };
+      engine.on('chunk', onChunk);
+      try {
+        await engine.fill(stream.assetKey, { priority: 2 });
+      } catch (error) {
+        if (this.isPauseRequested(task.id) || error?.code === 'TASK_CANCELLED') throw new PauseRequested();
+        throw new SmartClassError(`分块下载失败：${error.message}`);
+      } finally {
+        engine.off('chunk', onChunk);
+      }
+      if (this.isPauseRequested(task.id)) throw new PauseRequested();
+
+      const actualBytes = await engine.getCompletedBytes(stream.assetKey);
+      task.state = 'merging';
+      this._setProgress(task, {
+        overall: 1,
+        downloaded: actualBytes,
+        total: totalExpected || actualBytes,
+        speed: 0,
+        eta: 0,
+        currentName: '正在导出文件',
+      });
+      this._emitChanged(true);
+
+      let outputs;
+      let finalDuration = null;
+      if (parts.length === 1) {
+        const destination = path.join(workDir, `${safeFilename(task.title)}.mp4`);
+        await engine.exportPart(stream.assetKey, 0, destination, { overwrite: true });
+        outputs = [destination];
+        finalDuration = await ffprobeDuration(destination) || task.duration;
+      } else {
+        const partsDir = path.join(workDir, 'parts');
+        fs.mkdirSync(partsDir, { recursive: true });
+        const downloadedParts = [];
+        for (let index = 0; index < parts.length; index += 1) {
+          if (this.isPauseRequested(task.id)) throw new PauseRequested();
+          const part = parts[index];
+          const destination = path.join(
+            partsDir,
+            `seg${String(part.segmentIndex || index + 1).padStart(2, '0')}_${part.trackName || 'Video1'}.mp4`,
+          );
+          await engine.exportPart(stream.assetKey, part.index, destination, { overwrite: true });
+          downloadedParts.push({
+            segment: { index: part.segmentIndex || index + 1, duration: part.duration },
+            track: { name: part.trackName || 'Video1' },
+            path: destination,
+          });
+        }
+        if (task.mode === 'all') {
+          outputs = downloadedParts.map((item) => item.path);
+          finalDuration = task.duration;
+        } else {
+          if (this.isPauseRequested(task.id)) throw new PauseRequested();
+          this._setProgress(task, { currentName: '正在合并分段' });
+          this._emitChanged(true);
+          const merged = await this._processMerge(task, workDir, downloadedParts, parts, resolveBinary('ffmpeg'));
+          finalDuration = await ffprobeDuration(merged);
+          const expectedDuration = parts.reduce((sum, part) => sum + (Number(part.duration) || 0), 0);
+          const deviation = finalDuration != null && expectedDuration > 0 ? Math.abs(finalDuration - expectedDuration) : 0;
+          if (finalDuration != null && expectedDuration > 0 && deviation > Math.max(10, expectedDuration * 0.03)) {
+            task.warning = `合并后时长 ${humanDuration(finalDuration)} 与分段总时长偏差较大，分段已保留，请检查成片。`;
+            outputs = [merged, ...downloadedParts.map((item) => item.path)];
+          } else {
+            outputs = [merged];
+            for (const item of downloadedParts) fs.rmSync(item.path, { force: true });
+            try { fs.rmdirSync(partsDir); } catch { /* ignore */ }
+          }
+        }
+      }
+
+      const totalSize = outputs.filter((file) => fs.existsSync(file)).reduce((sum, file) => sum + fs.statSync(file).size, 0);
+      task.files = outputs;
+      task.primary = outputs[0];
+      task.size = totalSize;
+      task.duration = finalDuration ?? task.duration;
+      task.state = 'completed';
+      task.error = null;
+      task.errorCode = null;
+      task.completedAt = new Date().toISOString();
+      task.updatedAt = task.completedAt;
+      task.progress = { ...(task.progress || {}), overall: 1, speed: 0, eta: 0, downloaded: totalSize, total: totalSize };
+      this._save();
+      this._emitChanged(true);
+    } catch (error) {
+      if (error instanceof PauseRequested || this.isPauseRequested(task.id)) {
+        if (task.state !== 'queued') task.state = 'paused';
+        task.error = null;
+        task.errorCode = null;
+        if (task.progress) {
+          task.progress.speed = 0;
+          task.progress.eta = null;
+        }
+        task.updatedAt = new Date().toISOString();
+        this._save();
+        this._emitChanged(true);
+        return;
+      }
+      task.state = 'failed';
+      task.error = error.message || String(error);
+      task.errorCode = error instanceof SessionExpired ? 'AUTH_REQUIRED' : (error.code || null);
+      if (task.progress) {
+        task.progress.speed = 0;
+        task.progress.eta = null;
+      }
+      task.updatedAt = new Date().toISOString();
+      this._save();
+      this._emitChanged(true);
+      if (task.errorCode === 'AUTH_REQUIRED') this.emit('auth-required', task.error);
+      else if (task.errorCode === 'WEBVPN_AUTH_REQUIRED') this.emit('webvpn-required', task.error);
+    }
+  }
+
+  async _runTaskLegacy(task) {
     try {
       task.state = 'downloading';
       task.error = null;

@@ -8,7 +8,7 @@
 ## 1. 提交 Issue 前
 
 1. 搜索现有 Issues，避免重复。
-2. 确认使用最新 Release（当前 v0.4.1；Windows 公开下载仍为 v0.4.0 便携版）；旧版本问题可能已修复。
+2. 确认使用最新 Release（公开版本与 Windows 资产以 Releases 页面为准；当前源码的新 Windows 安装包/绿色 ZIP 可能尚未随标签发布）；旧版本问题可能已修复。
 3. 准备好最小复现信息：系统版本、入口（桌面端 / CLI / Skill）、操作步骤、实际与预期结果、完整报错文字。
 4. **先脱敏**：删除姓名、学号、账号 ID、Cookie、二维码、`session.json`、带有个人信息的截图。请不要把 `session.json` 或二维码内容贴进 Issue。
 
@@ -27,7 +27,7 @@ cd buct-smartclass
 # 建立锁定 Python 环境并运行 CLI 离线测试
 uv sync --locked
 uv run --frozen python -m unittest discover -s tests -v
-uv run --frozen buct-smartclass --version     # BUCT SmartClass CLI 0.4.1
+uv run --frozen buct-smartclass --version     # BUCT SmartClass CLI 0.5.0
 ./sc --version                                # POSIX 启动器（BUCT_SMARTCLASS_PYTHON > uv > python3/python）
 
 # Electron 桌面端测试
@@ -54,7 +54,7 @@ npm start
 - 保持 `smartclass.py` 仅依赖标准库；新增 Python 运行时依赖需先讨论，并同步更新 `pyproject.toml`、`uv.lock`、Skill 与发布说明。
 - 不破坏 Agent Skill 依赖的输出标记（如 `[产物]`、`[校验]`）与退出码语义。
 - 文件名清理在 Node/Python 两侧都按 UTF-8 字节截断（普通 120、完整合并名 240）；桌面端凭据必须走系统安全存储并失败关闭，不得新增明文/Base64 回退。
-- macOS 相关变更需保持 ad-hoc 未公证说明与 Gatekeeper 分版本指引一致；Windows 0.4.1 在线下载不存在，文档链接继续指向 v0.4.0。
+- macOS 相关变更需保持签名/公证说明与 Gatekeeper 分版本指引一致；Windows 安装包、绿色 ZIP 与实际签名状态以当前 Release 资产为准，不再固定指向旧 v0.4.0 portable。
 
 ## 4. 测试与验证要求
 

@@ -1,0 +1,424 @@
+name: Release
+
+# 版本标签是唯一发布入口。PR 和 main 的测试在 ci.yml，不在此工作流。
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing release tag, for example v0.5.0'
+        required: false
+        default: ''
+        type: string
+      publish:
+        description: 'Publish the verified assets to GitHub Release'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref_name }}-${{ inputs.tag || '' }}
+  cancel-in-progress: false
+
+jobs:
+  meta:
+    name: Validate version and release notes
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      windows_signing: ${{ steps.meta.outputs.windows_signing }}
+      macos_signing: ${{ steps.meta.outputs.macos_signing }}
+      signing: ${{ steps.meta.outputs.signing }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Validate tag, versions and notes
+        id: meta
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          WIN_CERT: ${{ secrets.WINDOWS_CERTIFICATE_PFX_BASE64 }}
+          WIN_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+          MAC_CERT: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
+          MAC_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          if [ -n "$INPUT_TAG" ]; then TAG="$INPUT_TAG"; else TAG="${GITHUB_REF_NAME}"; fi
+          node scripts/release-preflight.mjs --tag "$TAG" --require-installer --notes-out "$RUNNER_TEMP/release-notes.md" --json > "$RUNNER_TEMP/preflight.json"
+          node - "$RUNNER_TEMP/preflight.json" "$RUNNER_TEMP/meta.env" <<'NODE'
+          const fs = require('node:fs');
+          const manifest = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+          fs.writeFileSync(process.argv[3], `version=${manifest.version}\ntag=${manifest.tag}\nprerelease=${Boolean(manifest.semverPrerelease)}\n`);
+          NODE
+          cat "$RUNNER_TEMP/meta.env" >> "$GITHUB_OUTPUT"
+          WINDOWS_SIGNING=false
+          if [ -n "$WIN_CERT" ] && [ -n "$WIN_PASSWORD" ]; then WINDOWS_SIGNING=true; fi
+          MACOS_SIGNING=false
+          if [ -n "$MAC_CERT" ] && [ -n "$MAC_PASSWORD" ] && [ -n "$APPLE_ID" ] \
+            && [ -n "$APPLE_PASSWORD" ] && [ -n "$APPLE_TEAM" ]; then MACOS_SIGNING=true; fi
+          SIGNING=false
+          if [ "$WINDOWS_SIGNING" = true ] && [ "$MACOS_SIGNING" = true ]; then SIGNING=true; fi
+          {
+            echo "windows_signing=$WINDOWS_SIGNING"
+            echo "macos_signing=$MACOS_SIGNING"
+            echo "signing=$SIGNING"
+          } >> "$GITHUB_OUTPUT"
+          cp "$RUNNER_TEMP/release-notes.md" release-notes.md
+          echo "Windows signing available: $WINDOWS_SIGNING"
+          echo "macOS signing available: $MACOS_SIGNING"
+
+      - name: Upload release notes
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-notes
+          path: release-notes.md
+          retention-days: 3
+
+  windows:
+    name: Windows x64 installer and green ZIP
+    needs: meta
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.meta.outputs.tag }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: npm ci
+
+      - name: Test, build installer and green ZIP
+        shell: pwsh
+        env:
+          CSC_LINK: ${{ secrets.WINDOWS_CERTIFICATE_PFX_BASE64 }}
+          CSC_KEY_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+          REQUIRE_WINDOWS_SIGNATURE: ${{ needs.meta.outputs.windows_signing }}
+        run: |
+          $buildArgs = @('-SkipInstall')
+          if ($env:REQUIRE_WINDOWS_SIGNATURE -eq 'true') { $buildArgs += '-RequireSignature' }
+          & scripts/build-windows-release.ps1 @buildArgs
+          if ($LASTEXITCODE -ne 0) { throw "Windows 构建失败（退出码 $LASTEXITCODE）" }
+
+      - name: Verify install, shortcuts, startup and uninstall
+        shell: pwsh
+        env:
+          REQUIRE_WINDOWS_SIGNATURE: ${{ needs.meta.outputs.windows_signing }}
+        run: |
+          $verifyArgs = @(
+            '-InstallerPath', "release/BUCT-SmartClass-${{ needs.meta.outputs.version }}-win-x64-setup.exe",
+            '-WorkDir', "$env:RUNNER_TEMP/buct-installer-e2e"
+          )
+          if ($env:REQUIRE_WINDOWS_SIGNATURE -eq 'true') { $verifyArgs += '-RequireSignature' }
+          & scripts/verify-windows-installer.ps1 @verifyArgs
+          if (-not $?) { throw 'Windows 安装生命周期验收失败' }
+
+      - name: Verify Authenticode signatures
+        if: needs.meta.outputs.windows_signing == 'true'
+        shell: pwsh
+        run: |
+          $version = '${{ needs.meta.outputs.version }}'
+          $files = @(
+            "release/BUCT-SmartClass-$version-win-x64-setup.exe",
+            'release/win-unpacked/BUCT-SmartClass.exe',
+            'release/win-unpacked/BUCT-SmartClass-Electron.exe',
+            "desktop/build/windows-green/BUCT-SmartClass-$version-win-x64/BUCT-SmartClass.exe",
+            "desktop/build/windows-green/BUCT-SmartClass-$version-win-x64/BUCT-SmartClass-Electron.exe"
+          )
+          foreach ($file in $files) {
+            $signature = Get-AuthenticodeSignature -LiteralPath $file
+            if ($signature.Status -ne 'Valid') { throw "签名无效：$file ($($signature.Status))" }
+            Write-Host "签名有效：$file"
+          }
+
+      - name: Upload Windows assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-release
+          path: |
+            release/BUCT-SmartClass-${{ needs.meta.outputs.version }}-win-x64-setup.exe
+            release/BUCT-SmartClass-${{ needs.meta.outputs.version }}-win-x64-setup.exe.sha256
+            release/BUCT-SmartClass-${{ needs.meta.outputs.version }}-win-x64.zip
+            release/BUCT-SmartClass-${{ needs.meta.outputs.version }}-win-x64.zip.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+  macos:
+    name: macOS arm64 DMG and ZIP
+    needs: meta
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.meta.outputs.tag }}
+
+      - name: Verify runner architecture
+        shell: bash
+        run: |
+          arch="$(uname -m)"
+          echo "macOS runner architecture: $arch"
+          if [ "$arch" != "arm64" ]; then
+            echo "::error::当前 macOS 构建需要 arm64 runner，实际为 $arch"
+            exit 1
+          fi
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: npm ci
+
+      - name: Import Developer ID certificate and configure notarization
+        if: needs.meta.outputs.macos_signing == 'true'
+        shell: bash
+        env:
+          MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          CERT="$RUNNER_TEMP/developer-id.p12"
+          KEYCHAIN="$RUNNER_TEMP/build-signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(openssl rand -hex 24)"
+          echo "$MACOS_CERTIFICATE_P12_BASE64" | base64 --decode > "$CERT"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security import "$CERT" -P "$MACOS_CERTIFICATE_PASSWORD" -A -k "$KEYCHAIN"
+          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | sed -e 's/[" ]//g')
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          echo "CSC_LINK=$CERT" >> "$GITHUB_ENV"
+          echo "CSC_KEY_PASSWORD=$MACOS_CERTIFICATE_PASSWORD" >> "$GITHUB_ENV"
+          echo "APPLE_ID=$APPLE_ID" >> "$GITHUB_ENV"
+          echo "APPLE_APP_SPECIFIC_PASSWORD=$APPLE_APP_SPECIFIC_PASSWORD" >> "$GITHUB_ENV"
+          echo "APPLE_TEAM_ID=$APPLE_TEAM_ID" >> "$GITHUB_ENV"
+          node - <<'NODE'
+          const fs = require('node:fs');
+          const file = 'desktop/package.json';
+          const pkg = JSON.parse(fs.readFileSync(file, 'utf8'));
+          delete pkg.build.mac.identity;
+          pkg.build.mac.hardenedRuntime = true;
+          pkg.build.mac.notarize = true;
+          fs.writeFileSync(file, `${JSON.stringify(pkg, null, 2)}\n`);
+          NODE
+
+      - name: Build, sign and notarize when secrets are configured
+        working-directory: desktop
+        run: npm run dist:mac
+
+      - name: Verify signed and notarized application
+        if: needs.meta.outputs.macos_signing == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          app="release/mac-arm64/BUCT SmartClass.app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          spctl --assess --type execute --verbose=2 "$app"
+          xcrun stapler validate "$app"
+          xcrun stapler validate release/BUCT-SmartClass-${{ needs.meta.outputs.version }}-macOS-arm64.dmg
+
+      - name: Generate macOS checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          version='${{ needs.meta.outputs.version }}'
+          shasum -a 256 \
+            "release/BUCT-SmartClass-${version}-macOS-arm64.dmg" \
+            "release/BUCT-SmartClass-${version}-macOS-arm64.zip" \
+            > "release/BUCT-SmartClass-${version}-macOS-SHA256SUMS.txt"
+
+      - name: Upload macOS assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-release
+          path: |
+            release/BUCT-SmartClass-${{ needs.meta.outputs.version }}-macOS-arm64.dmg
+            release/BUCT-SmartClass-${{ needs.meta.outputs.version }}-macOS-arm64.zip
+            release/BUCT-SmartClass-${{ needs.meta.outputs.version }}-macOS-SHA256SUMS.txt
+            desktop/build/macos-arm64/SOURCE-OFFER.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  python:
+    name: Python wheel and sdist
+    needs: meta
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.meta.outputs.tag }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version-file: '.python-version'
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          version: '0.13.13'
+          enable-cache: true
+          cache-dependency-glob: 'uv.lock'
+
+      - name: Test and build
+        run: |
+          set -euo pipefail
+          uv sync --locked
+          uv run --frozen python -m unittest discover -s tests -v
+          uv build --out-dir release
+
+      - name: Upload Python distributions
+        uses: actions/upload-artifact@v4
+        with:
+          name: python-release
+          path: |
+            release/*.whl
+            release/*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Verify all assets and publish GitHub Release
+    needs: [meta, windows, macos, python]
+    if: (github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && inputs.publish)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout release metadata
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.meta.outputs.tag }}
+
+      - name: Download all built assets
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Combine checksums and verify expected artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          version='${{ needs.meta.outputs.version }}'
+          cp LICENSE dist/LICENSE
+          cp THIRD_PARTY_NOTICES.md dist/THIRD_PARTY_NOTICES.md
+          cp third_party/licenses/ffmpeg-GPL-3.0.txt dist/ffmpeg-GPL-3.0.txt
+          if [ -f dist/SOURCE-OFFER.txt ]; then
+            mv dist/SOURCE-OFFER.txt "dist/BUCT-SmartClass-${version}-FFmpeg-SOURCE-OFFER.txt"
+          fi
+          for file in \
+            "dist/BUCT-SmartClass-${version}-win-x64-setup.exe" \
+            "dist/BUCT-SmartClass-${version}-win-x64-setup.exe.sha256" \
+            "dist/BUCT-SmartClass-${version}-win-x64.zip" \
+            "dist/BUCT-SmartClass-${version}-win-x64.zip.sha256" \
+            "dist/BUCT-SmartClass-${version}-macOS-arm64.dmg" \
+            "dist/BUCT-SmartClass-${version}-macOS-arm64.zip" \
+            "dist/BUCT-SmartClass-${version}-macOS-SHA256SUMS.txt" \
+            "dist/BUCT-SmartClass-${version}-FFmpeg-SOURCE-OFFER.txt" \
+            "dist/LICENSE" \
+            "dist/THIRD_PARTY_NOTICES.md" \
+            "dist/ffmpeg-GPL-3.0.txt" \
+            "dist/buct_smartclass-${version}-py3-none-any.whl" \
+            "dist/buct_smartclass-${version}.tar.gz"; do
+            test -s "$file" || { echo "缺少发布资产：$file"; exit 1; }
+          done
+          (
+            cd dist
+            find . -maxdepth 1 -type f ! -name 'release-notes.md' ! -name 'SHA256SUMS.txt' ! -name '*.sha256' ! -name '*-SHA256SUMS.txt' -printf '%f\n' \
+              | sort | xargs -r sha256sum > SHA256SUMS.txt
+          )
+          cat dist/SHA256SUMS.txt
+
+      - name: Prepare release body
+        shell: bash
+        env:
+          TAG: ${{ needs.meta.outputs.tag }}
+          WINDOWS_SIGNED: ${{ needs.meta.outputs.windows_signing }}
+          MACOS_SIGNED: ${{ needs.meta.outputs.macos_signing }}
+        run: |
+          set -euo pipefail
+          {
+            if [ "$WINDOWS_SIGNED" != "true" ] || [ "$MACOS_SIGNED" != "true" ]; then
+              echo '> **含未签名平台的预发布版本**：请先核对 SHA256SUMS.txt，再决定是否安装。'
+              if [ "$WINDOWS_SIGNED" != "true" ]; then
+                echo '> - Windows 未配置可信 Authenticode 证书：SmartScreen 可能显示“未知发布者”。'
+              fi
+              if [ "$MACOS_SIGNED" != "true" ]; then
+                echo '> - macOS 未配置 Developer ID/公证：Gatekeeper 可能拦截。'
+              fi
+              echo
+            fi
+            cat dist/release-notes.md
+          } > final-notes.md
+
+      - name: Upload verified assets to a draft and publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.meta.outputs.tag }}
+          VERSION: ${{ needs.meta.outputs.version }}
+          SIGNED: ${{ needs.meta.outputs.signing }}
+          TAG_PRERELEASE: ${{ needs.meta.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          target="$(git rev-list -n 1 "$TAG")"
+          title="BUCT SmartClass $TAG"
+          if [ "$SIGNED" != "true" ]; then title="$title（含未签名平台预发布）"; fi
+          mapfile -t files < <(find dist -maxdepth 1 -type f ! -name 'release-notes.md' | sort)
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${files[@]}" --clobber
+          else
+            gh release create "$TAG" "${files[@]}" --draft --target "$target" --title "$title" --notes-file final-notes.md
+          fi
+          expected="${#files[@]}"
+          actual="$(gh release view "$TAG" --json assets --jq '.assets | length')"
+          if [ "$actual" -lt "$expected" ]; then
+            echo "Release 资产不完整：$actual/$expected" >&2
+            exit 1
+          fi
+          prerelease="$TAG_PRERELEASE"
+          if [ "$SIGNED" != "true" ]; then prerelease=true; fi
+          args=(--title "$title" --notes-file final-notes.md --draft=false)
+          if [ "$prerelease" = "true" ]; then args+=(--prerelease); else args+=(--latest); fi
+          gh release edit "$TAG" "${args[@]}"
+          gh release view "$TAG" --json url,isDraft,isPrerelease,assets --jq '{url,isDraft,isPrerelease,assets:[.assets[]|{name,size}]}'

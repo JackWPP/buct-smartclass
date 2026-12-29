@@ -6,8 +6,9 @@
 
 | 版本 | 支持状态 |
 |---|---|
-| v0.4.x（v0.4.1 macOS arm64 / 跨平台 CLI；Windows 公开版 v0.4.0） | ✅ 接收安全报告与修复 |
-| v0.3.x | ⚠️ 仅关键安全修复 |
+| v0.5.x | ✅ 接收安全报告与修复 |
+| v0.4.x | ⚠️ 仅关键安全修复 |
+| v0.3.x | ❌ 不再维护 |
 | 更早版本 / 未发布分支 | ❌ 不保证 |
 
 ## 报告安全问题
@@ -48,7 +49,7 @@
 - 桌面端 Cookie 与 WebVPN 凭据用 Electron `safeStorage`（Windows DPAPI / macOS Keychain）加密；安全存储不可用时失败关闭，不写入 `plain:` Base64，旧版明文凭据不会被加载。仍请保护好本机账户与 `userData/data/session.bin`、`webvpn.bin`（Windows `%APPDATA%\BUCT SmartClass\data`，macOS `~/Library/Application Support/BUCT SmartClass/data`）。
 - CLI 的 `.smartclass/session.json` 是明文凭据（wheel 安装时为平台用户数据目录），仅保存在你本机；不要提交、分享或贴入日志。
 - 便携版 / 源码不包含任何作者或用户的真实 Cookie、账号或课程数据。
-- 公开仓库的 Release 二进制：Windows 仍为未签名的 v0.4.0 便携版；macOS v0.4.1 为 **ad-hoc 签名、未公证**（不是 Developer ID 签名）。请从本仓库 Releases 下载并核对 SHA-256 校验文件（macOS：`BUCT-SmartClass-0.4.1-SHA256SUMS.txt`）；macOS 首次打开需要按 Gatekeeper 指引放行，不要全局关闭 Gatekeeper。
+- 公开仓库的旧 Release 二进制：Windows v0.4.0 便携版未签名；macOS v0.4.1 为 **ad-hoc 签名、未公证**（不是 Developer ID 签名）。当前源码已支持配置可信 Windows Authenticode 证书并完整验签，但实际 Release 状态以页面“签名/预发布”说明为准。请只从本仓库 Releases 下载并核对 SHA-256；macOS 首次打开按 Gatekeeper 指引放行，不要全局关闭 Gatekeeper，Windows 也不要安装陌生自签根证书。
 
 ## 依赖与许可证
 

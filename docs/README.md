@@ -2,7 +2,7 @@
 
 欢迎使用 **BUCT 智慧课堂 · Classroom Recast**。项目提供三种互补的使用方式：面向普通用户的 Electron 桌面端、面向自动化的 Python CLI，以及让 AI Agent 端到端执行流程的 Agent Skill。
 
-> 当前公开版本：**v0.4.1**（macOS 13+ Apple Silicon 桌面端 DMG/ZIP + 跨平台 CLI/uv 打包；Windows 公开下载仍为 v0.4.0 便携版） · macOS 运行态与菜单/快捷键适配、长中文文件名修复、Keychain 失败关闭、随包 GPLv3 FFmpeg/FFprobe 9.1 与 uv/hatchling 构建 · 许可证：[MIT + NO CLAUDE（MITNC-1.0）](../LICENSE)
+> 当前版本：**v0.5.0**。Windows 默认提供安装包与绿色 ZIP，macOS 提供 Apple Silicon DMG/ZIP，CLI 提供 wheel/sdist；实际签名与预发布状态以 Release 页面为准。启动、签名与发布流程见 [Windows 专项说明](windows-startup.md)。许可证：[MIT + NO CLAUDE（MITNC-1.0）](../LICENSE)
 
 ## 我是新用户，从这里开始
 
@@ -15,7 +15,7 @@
 | 用本地播放器、课程聚合、缓存、标签与 AI 摘要 | [播放器、课程聚合与 AI 视频总结](video-summary.md) |
 | 遇到报错或想找某个设置 | [常见问题与故障排查](troubleshooting.md) |
 | 了解代码如何组织、数据存在哪里 | [技术架构](architecture.md) |
-| 从源码运行、测试、打包和发版 | [开发与发布指南](development.md) |
+| 从源码运行、测试、打包和发版 | [开发与发布指南](development.md) · [Windows 启动与签名](windows-startup.md) |
 | 弄清 MITNC 许可证能做什么、不能做什么 | [许可证说明](license.md) |
 
 ## 按使用方式查阅
@@ -41,11 +41,13 @@
 ## 维护者与贡献者
 
 - [开发与发布指南](development.md)：uv/Python 与 Node 环境、测试、Electron Windows/macOS 打包、macOS 媒体工具合规门、Skill 安装器、发布检查清单。
+- [Windows 启动、发布与签名说明](windows-startup.md)：安装包/绿色 ZIP、UAC 与沙箱、实际启动验收、Authenticode 证书与验签边界。
+- [发布流程](releasing.md)：标签、CI/Release 工作流、平台独立签名状态与资产发布。
 - [技术架构](architecture.md)：Electron 主进程/渲染进程、Node 下载内核、Python CLI、IPC 与本地存储、安全边界。
 - [播放器、课程聚合与 AI 视频总结](video-summary.md)：新增媒体库/流媒体/摘要架构、Magpie 接入与 LLM/Agent 视频总结调研。
 - [常见问题与故障排查](troubleshooting.md)：登录过期、二维码、下载中断、合并失败、权限与缓存。
 - [贡献指南](../CONTRIBUTING.md) 与 [安全策略](../SECURITY.md)：提交 Issue/PR 前请阅读。
-- [版本记录](../CHANGELOG.md)：v0.4.1 macOS/uv 发布与历史版本记录。
+- [版本记录](../CHANGELOG.md)：v0.5.0 与历史版本记录。
 - [许可证说明](license.md) 与 [第三方组件声明](../THIRD_PARTY_NOTICES.md)。
 
 ## 目录速览
@@ -60,6 +62,8 @@ docs/
 ├── architecture.md           # 架构与安全设计
 ├── video-summary.md          # 播放器、课程聚合、AI 摘要与调研
 ├── development.md            # 开发、测试、构建与发布
+├── releasing.md              # 标签、签名与 Release 工作流
+├── windows-startup.md        # Windows 启动、验收与 Authenticode
 ├── troubleshooting.md        # FAQ 与故障排查
 ├── license.md                # MITNC 许可证说明
 └── assets/                   # README/文档使用的脱敏演示截图

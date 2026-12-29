@@ -74,7 +74,7 @@
       <div class="sidebar-footer">
         <span class="status-dot" id="sidebarDot"></span>
         <span id="sidebarStatus">正在检查本地会话…</span>
-        <span class="version" id="appVersion">v0.4.1</span>
+        <span class="version" id="appVersion">v0.5.0</span>
       </div>
     </aside>
 
@@ -403,6 +403,23 @@
                   </div>
                   <div class="player-cache-row" id="playerCacheRow"></div>
                 </section>
+                <section class="notes-card" id="notesCard">
+                  <div class="notes-head">
+                    <div>
+                      <span class="soft-badge">STUDY NOTES</span>
+                      <h3>课堂笔记与截图</h3>
+                      <p>草稿会自动保存在本机；截图取自视频源画面，不上传。</p>
+                    </div>
+                    <button class="ghost-btn" id="captureShotBtn" type="button">截取当前画面</button>
+                  </div>
+                  <div class="note-composer">
+                    <span class="note-time" id="noteComposerTime">00:00</span>
+                    <textarea id="noteDraft" rows="2" maxlength="10000" placeholder="记下这一刻的重点，之后可点击时间回到视频位置…"></textarea>
+                    <button class="primary-btn small" id="addNoteBtn" type="button">记一条</button>
+                  </div>
+                  <div class="screenshot-strip" id="screenshotStrip"></div>
+                  <div class="notes-list" id="notesList"></div>
+                </section>
                 <section class="summary-card" id="summaryCard">
                   <div class="summary-head">
                     <div>
@@ -437,6 +454,19 @@
     <div id="drawerBackdrop" class="drawer-backdrop hidden" aria-hidden="true">
       <aside class="drawer" id="detailDrawer" role="dialog" aria-modal="true" aria-label="录播详情"></aside>
     </div>
+    <div id="screenshotBackdrop" class="vpn-backdrop hidden" aria-hidden="true">
+      <section class="screenshot-modal" role="dialog" aria-modal="true" aria-label="截图预览">
+        <div class="screenshot-modal-bar">
+          <span id="screenshotModalCaption">课堂截图</span>
+          <div>
+            <button class="ghost-btn danger" id="deleteScreenshotBtn" type="button">删除截图</button>
+            <button class="ghost-btn" id="revealScreenshotBtn" type="button">在文件夹中显示</button>
+            <button class="round-btn" id="closeScreenshotBtn" type="button" aria-label="关闭">×</button>
+          </div>
+        </div>
+        <img id="screenshotFull" alt="课堂截图">
+      </section>
+    </div>
     <div id="webvpnBackdrop" class="vpn-backdrop hidden" aria-hidden="true">
       <section class="vpn-modal" id="webvpnModal" role="dialog" aria-modal="true" aria-labelledby="webvpnDialogTitle">
         <div id="webvpnModalBody"></div>
@@ -469,7 +499,7 @@
           <div class="form-row">
             <label>
               <span>语音转写模型（可选）</span>
-              <input id="summaryTranscribeModel" type="text" placeholder="留空则仅分析关键帧">
+              <input id="summaryTranscribeModel" type="text" placeholder="留空自动尝试本地 Whisper；也可填 local 或服务模型名">
             </label>
             <label>
               <span>最多关键帧</span>
