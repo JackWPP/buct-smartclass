@@ -25,7 +25,7 @@ test('truncated vision batches split and cache individual frames without duplica
   service._chat = async (messages, options) => {
     const count = messages[1].content.filter((part) => part.type === 'image_url').length;
     sizes.push(count);
-    if (count > 1 || options.maxTokens < 3000) {
+    if (count > 1 || options.attempt === 1) {
       const error = new Error('truncated');
       error.code = 'AI_OUTPUT_TRUNCATED';
       throw error;

@@ -32,23 +32,23 @@ function normalizeStudySummary(raw = {}, fallbackText = '') {
   const keyPointItems = rawPoints.map((item) => ({
     text: text(typeof item === 'object' ? item.text : item),
     evidence: evidenceIds(typeof item === 'object' ? item.evidence : []),
-  })).filter((item) => item.text).slice(0, 80);
+  })).filter((item) => item.text).slice(0, 160);
   const sections = (Array.isArray(source.sections) ? source.sections : []).filter((item) => item && typeof item === 'object').map((item) => ({
     title: text(item.title) || '课堂片段',
     summary: text(item.summary),
     evidence: evidenceIds(item.evidence),
     start: text(item.start),
     end: text(item.end),
-  })).filter((item) => item.summary).slice(0, 80);
+  })).filter((item) => item.summary).slice(0, 160);
   const terms = (Array.isArray(source.terms) ? source.terms : []).filter((item) => item && typeof item === 'object').map((item) => ({
     term: text(item.term), explanation: text(item.explanation), evidence: evidenceIds(item.evidence),
-  })).filter((item) => item.term && item.explanation).slice(0, 60);
+  })).filter((item) => item.term && item.explanation).slice(0, 120);
   const rawQuestions = Array.isArray(source.questionItems) ? source.questionItems : (Array.isArray(source.questions) ? source.questions : []);
   const questionItems = rawQuestions.map((item) => ({
     question: text(typeof item === 'object' ? item.question : item),
     answer: text(typeof item === 'object' ? item.answer : ''),
     evidence: evidenceIds(typeof item === 'object' ? item.evidence : []),
-  })).filter((item) => item.question).slice(0, 40);
+  })).filter((item) => item.question).slice(0, 160);
   return {
     overview: text(source.overview) || text(fallbackText).slice(0, 1600) || '模型未返回课程概览。',
     keyPointItems,
@@ -58,6 +58,10 @@ function normalizeStudySummary(raw = {}, fallbackText = '') {
     questionItems,
     questions: questionItems.map((item) => item.question),
     limitations: text(source.limitations),
+    degraded: Boolean(source.degraded),
+    degradedNodes: Math.max(0, Number(source.degradedNodes) || 0),
+    fallbackKind: text(source.fallbackKind),
+    recoveredFromTruncation: Boolean(source.recoveredFromTruncation),
   };
 }
 
@@ -138,6 +142,32 @@ function createTranscriptChunks(segments, { targetMs = 7 * 60 * 1000, maxChars =
   }));
 }
 
+function buildStudyMapInput({ chunk, notes = [], evidence = [], context = {} }) {
+  const chunkIds = new Set(chunk.segments.map((item) => item.id));
+  const relevant = evidence.filter((item) => chunkIds.has(item.id) || (item.endMs >= chunk.startMs && item.startMs <= chunk.endMs));
+  const frameIds = new Set(relevant.filter((item) => item.kind !== 'transcript').map((item) => item.id));
+  return {
+    task: 'map',
+    course: { title: context.title || '', courseName: context.courseName || '', teacher: context.teacher || '' },
+    chunk: { id: chunk.id, startMs: chunk.startMs, endMs: chunk.endMs },
+    courseOutline: (context.outline || []).map((item) => ({ id: item.id, startMs: item.startMs, endMs: item.endMs, preview: item.preview || '' })),
+    transcript: chunk.segments.map((item) => ({ id: item.id, startMs: item.startMs, endMs: item.endMs, text: item.text })),
+    evidence: relevant.map((item) => ({
+      id: item.id,
+      kind: item.kind,
+      startMs: item.startMs,
+      endMs: item.endMs,
+      ...(item.kind === 'transcript' ? {} : { label: item.label || '' }),
+    })),
+    visualNotes: notes.filter((note) => (String(note).match(/F\d{3,}/g) || []).some((id) => frameIds.has(id))),
+    instructions: [
+      '只整理本块，courseOutline 仅用于定位，未出现在本块的后续内容不能作为本块结论。',
+      '根据真实知识推进组织章节，保留定义、适用条件、法条/公式、推理步骤、例题和易错点，不为了凑数拆分或合并主题。',
+      '课程大纲、章节和自测题必须引用本块真实证据编号；ASR 不确定之处放入 limitations，不借常识补写。',
+    ],
+  };
+}
+
 function mergeStudyMaps(maps) {
   const merged = normalizeStudySummary({});
   for (const map of maps || []) {
@@ -149,6 +179,10 @@ function mergeStudyMaps(maps) {
   }
   merged.keyPoints = merged.keyPointItems.map((item) => item.text);
   merged.questions = merged.questionItems.map((item) => item.question);
+  merged.degraded = (maps || []).some((item) => item?.degraded);
+  merged.degradedNodes = (maps || []).reduce((sum, item) => sum + (item?.degraded ? Math.max(1, Number(item.degradedNodes) || 0) : 0), 0);
+  merged.fallbackKind = (maps || []).map((item) => item?.fallbackKind).find(Boolean) || '';
+  merged.recoveredFromTruncation = (maps || []).some((item) => item?.recoveredFromTruncation);
   return merged;
 }
 
@@ -233,6 +267,7 @@ module.exports = {
   normalizeStudySummary,
   validateStudyEvidence,
   createTranscriptChunks,
+  buildStudyMapInput,
   mergeStudyMaps,
   buildMindmap,
   mindmapToMarkdown,

@@ -85,6 +85,8 @@ node scripts/ci-static-check.mjs
 node scripts/verify-player-e2e.mjs --port 9228 --new-id <真实课程 NewID>
 # 公开录播可免登录验证真实双轨、跨段截图与在线视觉摘要（会调用已配置的模型）
 node scripts/verify-player-e2e.mjs --port 9228 --public-id <公开课程 NewID> --study
+# 复用当前课程成果做只读笔记/思维导图/证据验收，不重新生成
+node scripts/verify-player-e2e.mjs --port 9228 --public-id <公开课程 NewID> --study-read-only
 # 登录事件等待与课程发现
 node scripts/verify-player-e2e.mjs --port 9228 --inspect-only --wait-auth
 
@@ -118,9 +120,11 @@ node scripts/verify-tinyasr-ui.mjs
 node scripts/verify-download-speed.mjs
 ```
 
-长课脚本打开默认公开课程，执行转写与完整复习生成，复用已完成的音频分块、关键帧和画面笔记。`BUCT_ASR_PROVIDER` 支持 `deepseek`、`deepseek-aligned`、`tinyasr`、`tinyasr-aligned` 和 `sensevoice`，`BUCT_ASR_COURSE_ID` 可替换课程，`BUCT_ASR_OUTPUT_DIR` 可修改报告目录。`BUCT_READ_ONLY=1` 仅读取已有成果，`BUCT_STUDY_QUESTION` 可追加真实原文问答验收。测速脚本验证并行下载、暂停和缺失分块续传，结束时保持暂停，不删除已下载分块；`BUCT_SPEED_COURSE_ID` 可换成另一条未缓存公开课程。
+长课脚本打开默认公开课程，执行转写与完整复习生成，复用已完成的音频分块、关键帧和画面笔记。`BUCT_ASR_PROVIDER` 支持 `deepseek`、`deepseek-aligned`、`tinyasr`、`tinyasr-aligned` 和 `sensevoice`，`BUCT_ASR_COURSE_ID` 可替换课程，`BUCT_ASR_OUTPUT_DIR` 可修改报告目录。`BUCT_READ_ONLY=1` 仅读取已有成果并按真实转写引擎输出报告，`BUCT_STUDY_QUESTION` 可追加真实原文问答验收。超过前 500 条的字幕证据会按原句筛选并高亮，避免只渲染前 500 条导致目标不可见。文本与视觉默认使用 `bailian/deepseek-v4.1-flash-1214`，可通过 `BUCT_STUDY_MODEL` 显式替换；运行生成前会分别测试文本、真实 JPEG 视觉和 ASR。该模型的推理也占用输出 token：真实知识块使用 3967 个推理 token，原 3600 上限会截断，8192 预算实测成功。当前 Map/Reduce 上限分别为 16384/32768；这是允许推理与回答共用的上限，不代表每次都会消耗完。更换模型时应检查返回的 `usage` 与 `finish_reason`。每次生成在课程工作目录写入 `model-metrics.jsonl`，按 `metricsRunId` 区分运行，记录阶段、预算、prompt/completion/reasoning token、调用耗时、JSON mode 和结束原因，不记录请求内容或凭据。真实课程脚本将同一 runId 的指标按阶段汇总，并检查有效章节、自测题、时间戳、degraded 状态与模型身份；`meta.stageTimings` 另行保存 ASR、抽帧、视觉和归并耗时，失败时也保存部分指标。报告的 `manifest` 包含课程与转写哈希、模型/提示词/预算、代码版本和工作区状态；`modelUsage.calls` 保存节点级用量，`mapCache/reduceCache` 区分预计节点、实际网络节点与缓存节点，并提供 p50/p95 延迟。正式质量门禁要求 `fallbackSections=0`、`degradedNodes=0`、`unresolvedTruncated=0`。`study-reduce/<nodeId>.json` 按有序子结果、模型、提示词和预算分别缓存归并节点，只有完整或明确标记 degraded 的结果才能写入，不能将截断结果伪装成成功。内容较多时先尝试正常归并，不按固定章节数预压缩；真实截断或证据无效才进入 degraded 回退。健康的输入触发降级后允许一次提高预算的恢复（Reduce 32768、最终 Reduce 65536），仍失败时仅对不超过 4 个子节点的小组拆分恢复，并以 `retryCount` 防止无限重试；恢复结果标记 `recoveredFromTruncation`，不能恢复的降级不会被判为完整通过。只读历史结果没有这些指标时会在报告中标记，不能视为新 harness 已验收。测速脚本验证并行下载、暂停和缺失分块续传，结束时保持暂停，不删除已下载分块；`BUCT_SPEED_COURSE_ID` 可换成另一条未缓存公开课程。
 
 `verify-tinyasr.mjs` 在隔离 Electron 窗口中用官方 WASM 对比单/双线程速度，`verify-tinyasr-ui.mjs` 使用真实公开课程打开播放器设置，检查 TinyASR 模型状态和真实控件点击。模型发布文件为 `.tzf.gz` / `silero_vad.onnx.gz`：先校验压缩包，再限制解压大小并校验模型本体；配套 VAD 与 SenseVoice 的 VAD 分开存放。模型及运行时来源、固定版本与摘要见 `THIRD_PARTY_NOTICES.md`。
+
+本地引擎在课程工作目录共享 `shared-audio/pcm16-16k-mono.wav`。FFmpeg 先写入 `*.part.wav`，确认非空后原子改名，中断不会留下可被误用的正式音频。同一课程切换 TinyASR、SenseVoice 或云端分块时直接复用已完成的音频，避免重复读取整课视频；清理该课程工作目录会一并移除共享音频。原始转写缓存不随文本/视觉模型改变，旧缓存按课程目录和真实 ASR 引擎迁移；只有校订模式的输出随校订模型变化。
 
 ## 3. 运行 CLI 与测试
 

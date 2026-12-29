@@ -93,3 +93,32 @@ test('gateway handles JSON fallback, truncation and DeepSeek ASR multipart contr
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+
+test('usage instrumentation includes reasoning, budget and latency without request contents', async () => {
+  const records = [];
+  let finishReason = 'stop';
+  const gateway = new ModelGateway({
+    getApiKey: () => 'not-to-be-recorded',
+    onUsage: (record) => records.push(record),
+    fetchImpl: async () => new Response(JSON.stringify({
+      choices: [{ message: { content: '{"overview":"ok"}' }, finish_reason: finishReason }],
+      usage: { prompt_tokens: 12, completion_tokens: 90, total_tokens: 102, completion_tokens_details: { reasoning_tokens: 50 } },
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+  });
+  const config = { provider: 'magpie', baseUrl: 'http://127.0.0.1:3425/v1', model: 'bailian/deepseek-v4.1-flash-1214' };
+  const result = await gateway.chat(config, {
+    messages: [{ role: 'user', content: 'PRIVATE_TRANSCRIPT' }], phase: 'map', maxTokens: 8192,
+  });
+  assert.equal(result.text, '{"overview":"ok"}');
+  finishReason = 'length';
+  await assert.rejects(gateway.chat(config, { messages: [{ role: 'user', content: 'PRIVATE_TRANSCRIPT' }], phase: 'reduce' }), (error) => error.code === 'AI_OUTPUT_TRUNCATED');
+  assert.equal(records.length, 2);
+  assert.equal(records[0].phase, 'map');
+  assert.equal(records[0].maxTokens, 8192);
+  assert.equal(records[0].usage.completion_tokens_details.reasoning_tokens, 50);
+  assert.equal(records[0].finishReason, 'stop');
+  assert.equal(records[1].finishReason, 'length');
+  assert.ok(records.every((record) => record.elapsedMs >= 0));
+  assert.doesNotMatch(JSON.stringify(records), /PRIVATE_TRANSCRIPT|not-to-be-recorded/);
+});

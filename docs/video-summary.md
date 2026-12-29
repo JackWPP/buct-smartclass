@@ -53,8 +53,10 @@
 
 ```text
 Base URL: http://127.0.0.1:3425/v1
-模型: auto/qwen4-max（可由用户在“AI 摘要设置”中修改）
+模型: bailian/deepseek-v4.1-flash-1214（可由用户在“AI 摘要设置”中修改）
 ```
+
+当前默认通过 Magpie 使用百炼 `bailian/deepseek-v4.1-flash-1214`，文本与真实 JPEG 视觉连通均已实测；旧的 Qwen4 默认配置自动迁移到此模型。
 
 2026-12-29 开发验证时，Magpie 网关暴露 20 个模型，其中 `auto/qwen4-max`、`auto/qwen3.8-flash`、`auto/kimi-k3.1-pro` 等支持 `text,image,video` 输入，可直接接受关键帧图片。`/v1/audio/transcriptions` 端点存在，但当时 Magpie 未配置转写模型，返回 404 并提示需在提供方编辑器中启用转写模型。因此：
 
@@ -312,3 +314,56 @@ chunks / text / reason
 - `tinyasr` 可直接本地初转；`tinyasr-aligned` 复用本地时间轴，由 DeepSeek 按原 ID 校订术语。实测本地初转可能把“成立要件”误识别为“存量要件”，术语校订仍有价值。
 - 模型发布文件实际为 `zh.tzf.gz`，配套 `silero_vad.onnx.gz` 与 SenseVoice 的 VAD 不同。下载器校验压缩包字节数及 SHA-256，限制解压后的文件大小，再校验模型本体；镜像使用同一组固定校验值。
 - `scripts/verify-tinyasr.mjs` 保存官方 WASM 对比数据，`verify-tinyasr-ui.mjs` 通过真实公开课程和实际控件点击验收模型设置。界面截图与测试输出仅保存在 Git 忽略的 `artifacts/`。
+
+完整 89 分 58 秒公开课程的 TinyASR 转写得到 834 个句段、24,956 个字符，第一句从 10.64 秒开始，最后一句到 5395.44 秒，时间戳无倒置。完整在线学习链路首轮约 9 分 45 秒，包含音频提取、转写、画面与模型整理。实际点击搜索后的 T600，播放器到达 3980.84 秒并进入第二个 `segId` 对应的分段。两段包含重复讲解，但属于不同 `segId`，因此按原始媒体保留。
+
+首轮长课也暴露了跨引擎总结缓存冲突：旧缓存只绑定画面笔记，导致 DeepSeek 的映射被 TinyASR 复用。现已将完整转写、画面笔记和提示词内容纳入缓存指纹，按块限制输出长度，并让缺少有效章节证据的结果回退到原文、保留有依据的回退自测题。有效知识块可继续复用，不重复请求全部模型结果。
+
+### 9.8 百炼 DeepSeek V4.1 Flash 1214 专项优化
+
+当前文本、视觉和校订默认统一使用 `bailian/deepseek-v4.1-flash-1214`，经本机 Magpie 路由到百炼。模型网关返回 `ownedBy=bailian`，输入模态为 `text,image`。文本连通和真实 JPEG 视觉连通均已分别通过，旧 Qwen4 默认配置自动迁移。
+
+针对长课输出截断，直接读取网关的 `usage` 和 `completion_tokens_details.reasoning_tokens` 后确认：短请求 454 个输出 token 中有 272 个推理 token；真实第一块在 8192 上限下使用 3967 个推理 token、5766 个总输出 token，约 33 秒生成 3 个有效章节和 2 道自测题。原 3600 上限连推理都不够，不能只用预计答案长度设置预算。
+
+当前 Map/Reduce 输出上限分别为 16384/32768，章节和知识点按内容组织，真实证据与时间校验是硬约束，回退内容明确标记 degraded。上限包含推理与回答，实际用量通过 `model-metrics.jsonl` 按 runId、阶段和模型记录。
+
+完整 TinyASR + 百炼 1214 课程已验收：834 个句级时间段、5 个有效章节、10 个知识点、6 道带答案与证据的自测题、5 个思维导图分支，用时约 9 分 9 秒。概览覆盖留置权概述与渊源、优先受偿法理、概念特征、不可分性/物上代位、两次效力和传统债观念；不再出现跨 ASR 句段时间错配或自测题为空。真实播放器中搜索并点击 T600，到达 3980.84 秒并加载第二个分段画面。
+
+同一课程的完整 SenseVoice 验收得到 1460 个句级时间段，覆盖至 5395.712 秒，生成 3 个章节、6 个知识点、4 道自测题和 5 个导图分支。百炼 1214 共调用 19 次，112,651 个输出 token 中 77,412 个为推理 token，答案约 35,239 token，零截断；完整链路约 18 分 32 秒，严格质量门禁通过。
+
+### 9.9 上下文工程与可恢复检查点
+
+每个 Map 输入是结构化 JSON，而不是重复拼接的文本：
+
+- `task / course / chunk`：本阶段任务、课程身份、知识块 ID 和真实起止时间。
+- `courseOutline`：全课知识块的时间定位与短预览，只用于定位，不能拿来补写本块没有的内容。
+- `transcript`：本块原句的 `id / startMs / endMs / text`，原句只传一次。
+- `evidence`：允许引用的真实证据编号、类型和时间；修复 JSON 时也传递白名单。
+- `visualNotes`：只与本块时间重叠的画面笔记，不混入其他章节画面。
+- `instructions`：保留定义、条件、法条/公式、推理、例题与易错点，按真实主题组织章节，不用固定数量凑输出。
+
+Reduce 接收 `task / course / courseOutline / input`，其中 `input` 是有序子节点已经整理出的概览、知识点、章节、术语和自测题。提示词指纹同时进入缓存键；预算调整、模型切换或上下文结构变化都不会误用旧结果。Map/Reduce 的节点 ID、尝试次数和输入配置与实际 token、耗时一起记录，便于单独迭代困难块。内容较多时先尝试正常归并，不按固定章节数预压缩，真实截断才降级。
+
+真实课程报告以 `manifest` 固定课程、转写哈希、模型、提示词、预算、代码版本和是否未提交工作区。`modelUsage.calls` 记录每个节点的预算、输入/推理/答案 token、尝试与延迟，聚合 p50/p95 延迟和截断率；`mapCache/reduceCache` 区分网络节点和缓存节点。`metricsRunId` 关联阶段耗时与调用，历史报告缺少这些字段时不视为新 harness 已验收。
+
+`study-map.json` 与 `study-reduce/<nodeId>.json` 使用临时文件原子替换。归并键包含有序子结果、模型、提示词与预算，支持中途恢复和换模型隔离。原文回退仍可供学习，但有 `degraded/degradedNodes/fallbackKind` 标记，正式质量门禁要求回退章节和 degraded 节点为零。
+
+调研核对的实际实现：
+
+- [BiliNote RequestChunker / UniversalGPT](https://github.com/JefferyHcool/BiliNote/blob/master/backend/app/gpt/request_chunker.py)：按内容大小切块、签名化 Map/Merge 检查点和原子恢复。
+- [Open Notebook transformation](https://github.com/lfnovo/open-notebook/blob/main/open_notebook/graphs/transformation.py)：检查 `finish_reason`，截断结果不得保存为完整结果，已完成 transformation 幂等跳过。
+- [BiliSum pipeline / ASR benchmark](https://github.com/lycohana/BiliSum/blob/master/packages/core/src/video_sum_core/pipeline/real.py)：分阶段 token 用量、句段覆盖、模型加载/识别耗时和 RTF。
+- [VideoRAG LongerVideos 与对比评审](https://github.com/HKUDS/VideoRAG/tree/main/VideoRAG-algorithm)：固定视频问题集，以及正序/逆序的回答评审，避免顺序偏差。
+
+推理 token 的口径参考 [OpenAI Reasoning](https://platform.openai.com/docs/guides/reasoning) 与 [DeepSeek Thinking Mode](https://api-docs.deepseek.com/guides/thinking_mode)：预算包含推理和答案，未上报推理明细时保留 `null`，不把未知当作 0；`answerTokens = completionTokens - reasoningTokens`。
+
+### 9.10 最终整课与恢复验收
+
+最新百炼 1214 + TinyASR 结果为 **14 个有效章节、35 个知识点、32 道带答案与证据的自测题、5 个思维导图分支**，没有降级节点、无效章节、无效自测题或倒置时间戳。一个 Reduce 组首次截断后，单独提高预算恢复成功，最终 `recoveredFromTruncation=true`、`degraded=false`。
+
+- 恢复运行时 14 个 Map 全部命中缓存，恢复归并约 161 秒；阶段记录、调用记录和检查点位于 `model-metrics.jsonl`、`study-map.json`、`study-reduce/<nodeId>.json`。
+- 真实播放器通过双视角、150% 缩放、全屏、字幕证据和图片证据验收。超过前 500 条的字幕证据会按原句筛选并高亮，不再出现目标不可见。
+- 问答返回真实原句及可跳转证据；若模型不能提供可信回答，则明确以原文摘录形式返回，不伪造引用。
+- 通过 `sc study export` 导出带 36 张证据图与播放器截图的 Markdown；`verify-player-e2e.mjs --study-read-only` 验证同一结果，避免用不同 ASR 配置重新生成。
+
+上述固定课程与检查点用于后续 A/B 迭代。模型、提示词、预算和代码版本保存在 harness 的 `manifest` 中；没有人工金标时 `goldVersion=null`，不把“请求成功”当作内容质量证明。原始 ASR 缓存与文本模型解耦，只有校订结果随校订模型变化；旧转写按课程目录和真实 ASR 引擎迁移，不会因切换模型而重新识别整课。

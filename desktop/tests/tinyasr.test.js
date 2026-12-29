@@ -102,3 +102,75 @@ test('TinyASR transcription caches segment timestamps', async () => {
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+
+test('local ASR providers share one audio extraction cache', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'buct-shared-audio-'));
+  const inputPath = path.join(root, 'lesson.mp4');
+  fs.writeFileSync(inputPath, 'video');
+  let extractionCalls = 0;
+  const inputs = [];
+  const sidecar = { transcribe: async (input) => { inputs.push(input); return { segments: [{ startMs: 0, endMs: 1000, text: '课堂原文。' }] }; } };
+  const service = new TranscriptionService({ dataDir: root, ffmpegPath: 'fake', gateway: {}, tinyAsr: sidecar, senseVoice: sidecar });
+  service._extractWholeWav = async (_input, target) => {
+    if (fs.existsSync(target)) return target;
+    extractionCalls += 1;
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, Buffer.alloc(128));
+    return target;
+  };
+  try {
+    const workDir = path.join(root, 'course');
+    await service.transcribe({ inputPath, workDir, config: { provider: 'tinyasr', model: 'tinyasr-zh' }, duration: 1 });
+    await service.transcribe({ inputPath, workDir, config: { provider: 'sensevoice', model: 'sensevoice-small-int8' }, duration: 1 });
+    assert.equal(extractionCalls, 1);
+    assert.equal(inputs[0], inputs[1]);
+    assert.match(inputs[0], /shared-audio[\\/]pcm16-16k-mono\.wav$/);
+    assert.equal(fs.existsSync(inputs[0]), true);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+
+test('text model changes do not invalidate raw ASR, but do invalidate aligned corrections', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'buct-asr-cache-identity-'));
+  const service = new TranscriptionService({ dataDir: root, ffmpegPath: 'fake', gateway: {} });
+  try {
+    const local = (alignmentModel) => service._cacheDir(root, { provider: 'tinyasr', model: 'tinyasr-zh', alignmentModel });
+    const cloud = (alignmentModel) => service._cacheDir(root, { provider: 'deepseek', model: 'deepseek-asr', alignmentModel });
+    const aligned = (alignmentModel) => service._cacheDir(root, { provider: 'tinyasr-aligned', model: 'tinyasr-zh', alignmentModel });
+    assert.equal(local('model-a'), local('model-b'));
+    assert.equal(cloud('model-a'), cloud('model-b'));
+    assert.notEqual(aligned('model-a'), aligned('model-b'));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+
+test('complete legacy raw transcripts migrate without rerunning the ASR engine', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'buct-legacy-asr-'));
+  const inputPath = path.join(root, 'lesson.wav');
+  fs.writeFileSync(inputPath, Buffer.alloc(64));
+  const service = new TranscriptionService({
+    dataDir: root, ffmpegPath: 'fake', gateway: {},
+    tinyAsr: { transcribe: async () => { throw new Error('不应重新识别'); } },
+  });
+  const legacyDir = path.join(root, 'transcription', 'tinyasr-legacy-model');
+  fs.mkdirSync(legacyDir, { recursive: true });
+  fs.writeFileSync(path.join(legacyDir, 'transcript.json'), JSON.stringify({
+    used: true, complete: true, engine: 'tinyasr-zh', model: 'tinyasr-zh',
+    text: '旧课程原文', segments: [{ id: 'T001', startMs: 0, endMs: 1000, text: '旧课程原文' }],
+  }));
+  try {
+    const result = await service.transcribe({
+      inputPath, workDir: root, duration: 1,
+      config: { provider: 'tinyasr', model: 'tinyasr-zh', alignmentModel: 'bailian/deepseek-v4.1-flash-1214' },
+    });
+    assert.equal(result.text, '旧课程原文');
+    assert.equal(fs.existsSync(path.join(service._cacheDir(root, { provider: 'tinyasr', model: 'tinyasr-zh' }), 'transcript.json')), true);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

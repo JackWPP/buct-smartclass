@@ -77,10 +77,10 @@ if (stage === 'asr') {
   service.saveSettings({
     textProvider,
     textBaseUrl: textProvider === 'deepseek' ? 'https://api.deepseek.com' : 'http://127.0.0.1:3425/v1',
-    textModel: option('text-model', textProvider === 'deepseek' ? 'deepseek-flash' : 'auto/qwen4-max'),
+    textModel: option('text-model', textProvider === 'deepseek' ? 'deepseek-flash' : 'bailian/deepseek-v4.1-flash-1214'),
     visionProvider: visionProvider === 'none' ? 'magpie' : visionProvider,
     visionBaseUrl: visionProvider === 'deepseek' ? 'https://api.deepseek.com' : 'http://127.0.0.1:3425/v1',
-    visionModel: option('vision-model', visionProvider === 'deepseek' ? 'deepseek-flash' : 'auto/qwen4-max'),
+    visionModel: option('vision-model', visionProvider === 'deepseek' ? 'deepseek-flash' : 'bailian/deepseek-v4.1-flash-1214'),
     visionEnabled: visionProvider !== 'none',
     asrProvider: provider,
     asrBaseUrl: ['deepseek', 'deepseek-aligned'].includes(provider) ? 'https://api.deepseek.com' : 'http://127.0.0.1:3425/v1',

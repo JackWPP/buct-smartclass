@@ -187,11 +187,28 @@ class TranscriptionService {
   }
 
   _cacheDir(workDir, config) {
-    const identity = [config.provider, config.baseUrl || '', config.model || '', config.alignmentModel || '', config.asrVersion || '1'].join('|');
+    const aligned = String(config.provider).endsWith('-aligned');
+    const identity = [
+      config.provider, config.baseUrl || '', config.model || '',
+      aligned ? config.alignmentProvider || '' : '',
+      aligned ? config.alignmentBaseUrl || '' : '',
+      aligned ? config.alignmentModel || '' : '',
+      config.asrVersion || '1',
+    ].join('|');
     const hash = crypto.createHash('sha256').update(identity).digest('hex').slice(0, 12);
     const target = path.join(workDir, 'transcription', `${config.provider}-${hash}`);
     fs.mkdirSync(target, { recursive: true });
     return target;
+  }
+
+  _legacyCacheDirs(workDir, config) {
+    if (String(config.provider).endsWith('-aligned')) return [];
+    const root = path.join(workDir, 'transcription');
+    if (!fs.existsSync(root)) return [];
+    return fs.readdirSync(root, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && entry.name.startsWith(`${config.provider}-`))
+      .slice(0, 16)
+      .map((entry) => path.join(root, entry.name));
   }
 
   _readCached(cacheDir, force) {
@@ -216,13 +233,26 @@ class TranscriptionService {
     try { return JSON.parse(fs.readFileSync(target, 'utf8')); } catch { return null; }
   }
 
+  _sharedAudioPath(cacheDir) {
+    return path.join(path.dirname(path.dirname(cacheDir)), 'shared-audio', 'pcm16-16k-mono.wav');
+  }
+
   async _extractWholeWav(inputPath, target, signal) {
+    if (fs.existsSync(target) && fs.statSync(target).size > 44) return target;
     fs.mkdirSync(path.dirname(target), { recursive: true });
-    await runProcess(this.ffmpegPath, [
-      '-hide_banner', '-loglevel', 'error', '-threads', '1', '-filter_threads', '1', '-y', ...mediaInputArguments(inputPath),
-      '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', target,
-    ], { signal });
-    return target;
+    const partial = `${target}.${process.pid}.part.wav`;
+    try {
+      await runProcess(this.ffmpegPath, [
+        '-hide_banner', '-loglevel', 'error', '-threads', '1', '-filter_threads', '1', '-y', ...mediaInputArguments(inputPath),
+        '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', partial,
+      ], { signal });
+      if (!fs.existsSync(partial) || fs.statSync(partial).size <= 44) throw providerError('音频提取结果为空。', 'ASR_INPUT_EMPTY');
+      fs.renameSync(partial, target);
+      return target;
+    } catch (error) {
+      fs.rmSync(partial, { force: true });
+      throw error;
+    }
   }
 
   async _speechIntervals(inputPath, durationMs, signal) {
@@ -247,7 +277,9 @@ class TranscriptionService {
   }
 
   async _extractCloudChunks(inputPath, cacheDir, durationMs, signal) {
-    const intervals = await this._speechIntervals(inputPath, durationMs, signal);
+    const sharedAudio = this._sharedAudioPath(cacheDir);
+    const sourcePath = fs.existsSync(sharedAudio) ? sharedAudio : inputPath;
+    const intervals = await this._speechIntervals(sourcePath, durationMs, signal);
     const groups = groupSpeechIntervals(intervals, 110000, 4000);
     const audioDir = path.join(cacheDir, 'audio');
     fs.mkdirSync(audioDir, { recursive: true });
@@ -259,7 +291,7 @@ class TranscriptionService {
         await runProcess(this.ffmpegPath, [
           '-hide_banner', '-loglevel', 'error', '-threads', '1', '-filter_threads', '1', '-y',
           '-ss', (group.startMs / 1000).toFixed(3), '-t', ((group.endMs - group.startMs) / 1000).toFixed(3),
-          ...mediaInputArguments(inputPath), '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', target,
+          ...mediaInputArguments(sourcePath), '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', target,
         ], { signal });
       }
       chunks.push({ ...group, path: target });
@@ -271,8 +303,7 @@ class TranscriptionService {
     const tiny = config.localEngine === 'tinyasr';
     const sidecar = tiny ? this._tinyAsrSidecar(config) : this._senseVoiceSidecar(config);
     if (!sidecar) throw providerError(`本地 ${tiny ? 'TinyASR' : 'SenseVoice'} 模型尚未安装，请在 AI 设置中下载模型。`, 'ASR_MODEL_MISSING');
-    const wavPath = path.join(cacheDir, `${tiny ? 'tinyasr' : 'sensevoice'}-input.wav`);
-    if (!fs.existsSync(wavPath)) await this._extractWholeWav(inputPath, wavPath, signal);
+    const wavPath = await this._extractWholeWav(inputPath, this._sharedAudioPath(cacheDir), signal);
     const raw = await sidecar.transcribe(wavPath, {
       signal,
       onProgress: (event) => onProgress?.({ phase: 'audio', progress: 0.16 + 0.24 * (Number(event.progress) || 0), message: `本地 ${tiny ? 'TinyASR' : 'SenseVoice'} 转写中，已处理 ${event.segmentCount || 0} ${tiny ? '字' : '句'}…` }),
@@ -297,8 +328,7 @@ class TranscriptionService {
     if (!this.whisperCli || !fs.existsSync(this.whisperCli) || !this.whisperModel || !fs.existsSync(this.whisperModel)) {
       throw providerError('本地 whisper.cpp 工具或模型尚未配置。', 'ASR_MODEL_MISSING');
     }
-    const wavPath = path.join(cacheDir, 'whisper-input.wav');
-    if (!fs.existsSync(wavPath)) await this._extractWholeWav(inputPath, wavPath, signal);
+    const wavPath = await this._extractWholeWav(inputPath, this._sharedAudioPath(cacheDir), signal);
     const outBase = path.join(cacheDir, 'whisper-result');
     onProgress?.({ phase: 'audio', progress: 0.2, message: '正在用本地 Whisper 转写课堂音频…' });
     await runProcess(this.whisperCli, ['-m', this.whisperModel, '-f', wavPath, '-l', 'zh', '-t', '1', '-oj', '-of', outBase], { signal });
@@ -403,7 +433,9 @@ class TranscriptionService {
             { role: 'system', content: '你是课堂转写校订器。输入包含同一课程的两份转写：带真实句段 ID 和时间的本地转写，以及更准确的云端转写。你的唯一任务是按本地 ID 校订文字，不得增删 ID、合并句段、改变顺序或补充未出现的知识。保留教师原意，修正常见术语、数字和中英文混写，去除无意义语气词。只输出 JSON：{"segments":[{"id":"T001","text":"校订后的原句"}]}' },
             { role: 'user', content: `本地句段：\n${batch.map((item) => `${item.id}: ${item.text}`).join('\n')}\n\n云端参考：\n${cloud.segments.map((item) => `${item.id}: ${item.text}`).join('\n')}` },
           ],
-          maxTokens: 4000,
+          maxTokens: 8192,
+          phase: 'alignment',
+          nodeId: batch.length ? `${batch[0].id}-${batch[batch.length - 1].id}` : '',
           temperature: 0.1,
           json: true,
           signal,
@@ -464,7 +496,20 @@ class TranscriptionService {
     };
     if (normalized.provider === 'none') return normalizeTranscript({ segments: [], engine: 'none', complete: true, reason: '未启用语音转写。' });
     const cacheDir = this._cacheDir(workDir, normalized);
-    const cached = this._readCached(cacheDir, force);
+    let cached = this._readCached(cacheDir, force);
+    for (const legacyDir of cached ? [] : this._legacyCacheDirs(workDir, normalized)) {
+      if (path.resolve(legacyDir) === path.resolve(cacheDir)) continue;
+      cached = this._readCached(legacyDir, force);
+      const expectedEngine = { tinyasr: 'tinyasr-zh', sensevoice: 'sensevoice-small' }[normalized.provider] || normalized.provider;
+      if (cached?.engine !== expectedEngine || (normalized.model && cached.model && cached.model !== normalized.model)) {
+        cached = null;
+        continue;
+      }
+      if (cached) {
+        fs.writeFileSync(path.join(cacheDir, 'transcript.json'), JSON.stringify(cached), 'utf8');
+        break;
+      }
+    }
     if (cached) {
       onProgress?.({ phase: 'audio', progress: 0.4, message: '已复用上次的语音转写。' });
       return cached;

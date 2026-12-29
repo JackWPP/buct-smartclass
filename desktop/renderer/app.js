@@ -3233,8 +3233,10 @@ function openTranscriptEvidence(id) {
   const evidence = state.player.summary.result?.evidence?.find((item) => item.id === id);
   const segment = state.player.summary.result?.transcript?.segments?.find((item) => item.id === id);
   if (!segment && !evidence) return;
-  state.player.transcriptQuery = '';
-  $('#transcriptSearch').value = '';
+  const segments = state.player.summary.result?.transcript?.segments || [];
+  const targetIndex = segments.findIndex((item) => item.id === id);
+  state.player.transcriptQuery = targetIndex >= 500 ? (segment?.text || '') : '';
+  $('#transcriptSearch').value = state.player.transcriptQuery;
   setStudyTab('transcript');
   const seconds = Number(segment?.startMs ?? evidence?.startMs ?? (evidence?.time || 0) * 1000) / 1000;
   seekToOverall(seconds, true);

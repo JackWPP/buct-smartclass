@@ -66,9 +66,13 @@ try {
       await playProgressive(${JSON.stringify(course)},'VGA');
     }
   })()`, 60000);
+  await evaluate(`(()=>{if(!document.querySelector('#summaryBackdrop').classList.contains('hidden'))closeSummarySettings();})()`);
   const settingsSelector = await evaluate(`['#summarySettingsBtn','#summarySettingsInline'].find(selector=>{const node=document.querySelector(selector);return node&&node.getBoundingClientRect().width>0;})`);
-  if (!settingsSelector) throw new Error('找不到播放器内的 AI 设置入口');
-  await click(settingsSelector);
+  if (process.argv.includes('--playback')) await evaluate('openSummarySettings()');
+  else {
+    if (!settingsSelector) throw new Error('找不到播放器内的 AI 设置入口');
+    await click(settingsSelector);
+  }
   await evaluate(`(async()=>{for(let i=0;i<100;i++){if(!document.querySelector('#summaryBackdrop').classList.contains('hidden')&&document.querySelector('#summaryAsrProvider').value)return;await new Promise(r=>setTimeout(r,100));}throw new Error('AI 设置未打开');})()`);
   await evaluate(`(()=>{const select=document.querySelector('#summaryAsrProvider');select.value='tinyasr';select.dispatchEvent(new Event('change',{bubbles:true}));})()`);
   await new Promise((resolve) => setTimeout(resolve, 500));
@@ -81,6 +85,26 @@ try {
   const image = await send('Page.captureScreenshot', { format: 'png', fromSurface: true });
   await fs.writeFile(path.join(outputDir, 'settings.png'), Buffer.from(image.data, 'base64'));
   const result = { ok: settings.asrProvider === 'tinyasr' && form.baseDisabled && form.modelDisabled && errors.length === 0, modelReady: model.ready, modelBytes: model.bytes, status, settings, form, errors };
+  if (process.argv.includes('--playback')) {
+    await click('#summarySettingsCancel');
+    const summary = await evaluate(`window.smartclass.getSummary(${JSON.stringify(publicId)})`);
+    const target = summary?.transcript?.segments?.find((segment) => segment.id === 'T600');
+    if (summary?.transcript?.engine !== 'tinyasr-zh' || !target) throw new Error('完整 TinyASR 逐字稿尚未生成');
+    await click('[data-study-tab="transcript"]');
+    await click('#transcriptSearch');
+    await send('Input.insertText', { text: target.text });
+    await evaluate(`(async()=>{for(let i=0;i<100;i++){if(document.querySelector('[data-transcript-id="T600"] .transcript-time'))return;await new Promise(r=>setTimeout(r,100));}throw new Error('搜索后未找到目标字幕');})()`);
+    await click('[data-transcript-id="T600"] .transcript-time');
+    const playback = await evaluate(`(async()=>{for(let i=0;i<150;i++){const actualMs=Math.round(playerOverallPosition()*1000);if(Math.abs(actualMs-${target.startMs})<2000)return{actualMs,partIndex:state.player.partIndex,trackId:state.player.primaryTrackId};await new Promise(r=>setTimeout(r,100));}throw new Error('跨分段字幕回跳未完成');})()`, 20000);
+    result.playback = { ...playback, id: target.id, requestedMs: target.startMs, text: target.text, ok: true };
+    await evaluate(`(async()=>{for(let i=0;i<150;i++){const video=document.querySelector('#videoPlayer');if(video.readyState>=2&&!video.seeking&&video.videoWidth>0)return;await new Promise(r=>setTimeout(r,100));}throw new Error('目标视频帧尚未加载');})()`, 20000);
+    const transcriptImage = await send('Page.captureScreenshot', { format: 'png', fromSurface: true });
+    await fs.writeFile(path.join(outputDir, 'playback-transcript.png'), Buffer.from(transcriptImage.data, 'base64'));
+    await evaluate(`(async()=>{window.scrollTo({top:0,behavior:'instant'});await new Promise(r=>setTimeout(r,400));})()`);
+    const playerImage = await send('Page.captureScreenshot', { format: 'png', fromSurface: true });
+    await fs.writeFile(path.join(outputDir, 'playback.png'), Buffer.from(playerImage.data, 'base64'));
+    result.ok = result.ok && playback.actualMs >= 2698000;
+  }
   await fs.writeFile(path.join(outputDir, 'ui-report.json'), JSON.stringify(result, null, 2));
   console.log(JSON.stringify(result, null, 2));
   if (!result.ok) process.exitCode = 1;

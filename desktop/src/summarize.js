@@ -13,20 +13,24 @@ const {
   normalizeStudySummary,
   validateStudyEvidence,
   createTranscriptChunks,
+  buildStudyMapInput,
   mergeStudyMaps,
   buildMindmap,
 } = require('./study-document');
 
+const DEFAULT_STUDY_MODEL = 'bailian/deepseek-v4.1-flash-1214';
+const STUDY_BUDGETS = { map: 16384, reduce: 16384, final: 32768, vision: 8192, qa: 8192 };
+
 const DEFAULT_SETTINGS = {
   baseUrl: 'http://127.0.0.1:3425/v1',
-  chatModel: 'auto/qwen4-max',
+  chatModel: DEFAULT_STUDY_MODEL,
   transcribeModel: '',
   textProvider: 'magpie',
   textBaseUrl: 'http://127.0.0.1:3425/v1',
-  textModel: 'auto/qwen4-max',
+  textModel: DEFAULT_STUDY_MODEL,
   visionProvider: 'magpie',
   visionBaseUrl: 'http://127.0.0.1:3425/v1',
-  visionModel: 'auto/qwen4-max',
+  visionModel: DEFAULT_STUDY_MODEL,
   visionEnabled: true,
   sceneDetect: true,
   asrProvider: 'sensevoice',
@@ -265,6 +269,35 @@ async function runWhisperCli(cliPath, args, signal, timeoutMs = 60 * 60 * 1000) 
   });
 }
 
+function recoverableAiOutput(error) {
+  return ['AI_OUTPUT_TRUNCATED', 'AI_OUTPUT_INVALID'].includes(error?.code);
+}
+
+function fallbackStudyChunk(chunk, reason) {
+  const groups = [];
+  const groupSize = Math.max(1, Math.ceil(chunk.segments.length / 3));
+  for (let index = 0; index < chunk.segments.length; index += groupSize) groups.push(chunk.segments.slice(index, index + groupSize));
+  return {
+    overview: chunk.segments[0]?.text.slice(0, 240) || '本块保留原始转写。',
+    keyPointItems: chunk.segments.slice(0, 6).map((segment) => ({ text: truncate(segment.text, 180), evidence: [segment.id] })),
+    sections: groups.map((segments) => ({
+      title: `原始转写 ${formatTimestamp(segments[0].start)}–${formatTimestamp(segments[segments.length - 1].end)}`,
+      summary: segments.map((segment) => segment.text).join('\n'),
+      evidence: segments.map((segment) => segment.id),
+    })),
+    terms: [], questionItems: [], limitations: reason,
+    degraded: true,
+    degradedNodes: 1,
+    fallbackKind: 'raw-transcript',
+  };
+}
+
+function writeJsonAtomic(filePath, value) {
+  const temporary = `${filePath}.${process.pid}.tmp`;
+  fs.writeFileSync(temporary, JSON.stringify(value), { encoding: 'utf8', mode: 0o600 });
+  fs.renameSync(temporary, filePath);
+}
+
 function compactStudyMerge(maps) {
   const merged = mergeStudyMaps(maps);
   const sections = [...merged.sections].sort((a, b) => Number(a.startMs || 0) - Number(b.startMs || 0));
@@ -299,14 +332,24 @@ function compactStudyMerge(maps) {
   merged.keyPointItems = dedupe(merged.keyPointItems, 'text').slice(0, 12);
   merged.keyPoints = merged.keyPointItems.map((item) => item.text);
   merged.questionItems = dedupe(merged.questionItems, 'question').slice(0, 6);
+  if (!merged.questionItems.length) {
+    merged.questionItems = merged.keyPointItems.slice(0, 6).map((item, index) => ({
+      question: `请复述第 ${index + 1} 个知识要点及其课程依据。`,
+      answer: item.text,
+      evidence: item.evidence,
+    }));
+  }
   merged.questions = merged.questionItems.map((item) => item.question);
   merged.terms = dedupe(merged.terms, 'term').slice(0, 16);
-  merged.overview = maps.map((item) => item.overview).find((text) => text && !text.startsWith('模型未返回'))
-    || `本课程按 ${grouped.length} 个时间段整理转写与画面笔记，详细内容见章节和逐字稿。`;
+  merged.overview = maps.length === 1
+    ? maps[0].overview || '本课程已整理为带原文依据的复习笔记。'
+    : `本课程按 ${grouped.length} 个复习章节整理，覆盖 ${sections.length} 个已核验的转写或画面片段。请结合章节与原文复习。`;
   merged.limitations = [...new Set([
     ...maps.map((item) => item.limitations).filter(Boolean),
     '内容较多，已按时间合并相关片段。',
   ])].join('；');
+  merged.degraded = true;
+  merged.fallbackKind = 'reduce-fallback';
   return merged;
 }
 
@@ -343,8 +386,10 @@ class SummaryService {
     this.settings = this._loadSettings();
     this.cache = this._loadCache();
     this.jobs = new Map();
+    this.usageContext = null;
     this.gateway = new ModelGateway({
       getApiKey: (_provider, config) => this.getApiKey(config.capability || 'text'),
+      onUsage: (record) => this._recordModelUsage(record),
     });
     this.transcription = new TranscriptionService({
       dataDir: this.dataDir,
@@ -354,6 +399,33 @@ class SummaryService {
       whisperCli: this.localAsrCli,
       whisperModel: this.localAsrModel,
     });
+  }
+
+  _recordModelUsage(record) {
+    if (!this.usageContext) return;
+    const usage = record.usage || {};
+    const entry = {
+      runId: this.usageContext.runId,
+      timestamp: new Date().toISOString(),
+      phase: record.phase || record.capability || 'other',
+      nodeId: record.nodeId || '',
+      parentNodeId: record.parentNodeId || '',
+      attempt: Math.max(1, Number(record.attempt) || 1),
+      provider: record.provider,
+      model: record.model,
+      maxTokens: record.maxTokens,
+      elapsedMs: Number(record.elapsedMs) || 0,
+      finishReason: record.finishReason,
+      promptTokens: Number(usage.prompt_tokens) || 0,
+      completionTokens: Number(usage.completion_tokens) || 0,
+      reasoningTokens: usage.completion_tokens_details?.reasoning_tokens == null ? null : Number(usage.completion_tokens_details.reasoning_tokens) || 0,
+      answerTokens: usage.completion_tokens_details?.reasoning_tokens == null ? null : Math.max(0, (Number(usage.completion_tokens) || 0) - (Number(usage.completion_tokens_details.reasoning_tokens) || 0)),
+      totalTokens: Number(usage.total_tokens) || 0,
+      jsonMode: Boolean(record.jsonMode),
+    };
+    try {
+      fs.appendFileSync(this.usageContext.filePath, `${JSON.stringify(entry)}\n`, 'utf8');
+    } catch {}
   }
 
   _loadSettings() {
@@ -366,6 +438,9 @@ class SummaryService {
         if (!source.textModel) merged.textModel = merged.chatModel;
         if (!source.visionBaseUrl) merged.visionBaseUrl = merged.baseUrl;
         if (!source.visionModel) merged.visionModel = merged.chatModel;
+        for (const key of ['chatModel', 'textModel', 'visionModel']) {
+          if (['auto/qwen4-max', 'bailian/qwen4-max'].includes(merged[key])) merged[key] = DEFAULT_STUDY_MODEL;
+        }
         if (!source.asrProvider) {
           const legacyModel = cleanText(merged.transcribeModel);
           if (!legacyModel) merged.asrProvider = 'none';
@@ -446,7 +521,8 @@ class SummaryService {
       frameIntervalSec: this.settings.frameIntervalSec,
       promptVersion: this.settings.promptVersion,
       framePipeline: 'segmented-frames-v1',
-      studyPipeline: 'map-reduce-v3',
+      studyPipeline: 'map-reduce-v5.1',
+      studyPrompt: this._studyPromptFingerprint(),
     });
   }
 
@@ -624,7 +700,20 @@ class SummaryService {
     return { ok: true, message: `模型连接成功（${result.model}）。` };
   }
 
-  async answerQuestion({ newId, question, signal = null } = {}) {
+  async answerQuestion(options = {}) {
+    const entry = this.getExportEntry(options.newId);
+    const previous = this.usageContext;
+    if (entry?.result?.meta?.metricsRunId && entry.workDir) {
+      this.usageContext = { runId: entry.result.meta.metricsRunId, filePath: path.join(entry.workDir, 'model-metrics.jsonl') };
+    }
+    try {
+      return await this._answerQuestion(options);
+    } finally {
+      this.usageContext = previous;
+    }
+  }
+
+  async _answerQuestion({ newId, question, signal = null } = {}) {
     const id = String(newId || '');
     const query = cleanText(question);
     if (!query || query.length > 1000) throw new Error('请输入 1–1000 字的课程问题。');
@@ -688,10 +777,10 @@ class SummaryService {
           { role: 'system', content: '你是课程原文问答助手。只依据给定片段回答，不知道就说不知道。输出 JSON：{"answer":"简明中文回答","evidence":["T001"]}。证据只能使用输入片段中实际支持答案的编号。' },
           { role: 'user', content: `问题：${query}\n\n课程片段：\n${context.map((item) => `${item.id} ${item.text}`).join('\n')}` },
         ],
-        maxTokens: 1200, temperature: 0.1, json: true, signal, timeoutMs: this.settings.timeoutMs,
+        maxTokens: STUDY_BUDGETS.qa, temperature: 0.1, json: true, signal, phase: 'qa', nodeId: id, timeoutMs: this.settings.timeoutMs,
       });
     } catch (error) {
-      if (error.code !== 'AI_OUTPUT_TRUNCATED') throw error;
+      if (!recoverableAiOutput(error)) throw error;
       result = null;
     }
     const parsed = result ? extractJsonObject(result.text) : null;
@@ -708,13 +797,17 @@ class SummaryService {
     return { answer: cleanText(parsed.answer), evidence, sources: context.filter((item) => evidence.includes(item.id)) };
   }
 
-  async _chat(messages, { maxTokens = 2000, signal = null, temperature = 0.2, role = 'vision', json = false } = {}) {
+  async _chat(messages, { maxTokens = 2000, signal = null, temperature = 0.2, role = 'vision', json = false, phase = '', nodeId = '', parentNodeId = '', attempt = 1 } = {}) {
     const result = await this.gateway.chat(this._providerConfig(role), {
       messages,
       maxTokens,
       temperature,
       json,
       signal,
+      phase,
+      nodeId,
+      parentNodeId,
+      attempt,
       timeoutMs: this.settings.timeoutMs,
     });
     return result.text;
@@ -1150,7 +1243,7 @@ class SummaryService {
               ...imageParts,
             ],
           },
-        ], { maxTokens: retry ? 3200 : Math.max(1400, batch.length * 640), signal, temperature: 0.1 });
+        ], { maxTokens: retry ? STUDY_BUDGETS.vision : Math.max(4096, batch.length * 2048), signal, temperature: 0.1, phase: 'vision', nodeId: batch.map((frame) => frame.id).join('-'), attempt: retry ? 2 : 1 });
         if (batch.length === 1) {
           const frame = batch[0];
           partialNotes[frame.id] = `【画面 ${formatTimestamp(frame.time)}｜证据 ${frame.id}】\n${cleanText(response)}`;
@@ -1159,7 +1252,7 @@ class SummaryService {
         }
         return [`【画面 ${formatTimestamp(batch[0].time)} - ${formatTimestamp(batch[batch.length - 1].time)}｜证据 ${batch[0].id}-${batch[batch.length - 1].id}】\n${cleanText(response)}`];
       } catch (error) {
-        if (error.code !== 'AI_OUTPUT_TRUNCATED') throw error;
+        if (!recoverableAiOutput(error)) throw error;
         if (batch.length === 1 && !retry) return describe(batch, true);
         if (batch.length === 1) throw error;
         const middle = Math.ceil(batch.length / 2);
@@ -1188,17 +1281,25 @@ class SummaryService {
   }
 
   async _chatJson(messages, options = {}) {
-    const request = async (input) => this._chat(input, { ...options, role: 'text', json: true });
+    const request = async (input, attempt = options.attempt || 1) => this._chat(input, { ...options, role: 'text', json: true, attempt });
     const raw = await request(messages);
     const parsed = extractJsonObject(raw);
     if (parsed) return { parsed, raw };
     const repaired = await request([
       { role: 'system', content: '你是 JSON 修复器。只返回一个合法 JSON 对象，不要输出解释。保留原文事实和证据编号。' },
-      { role: 'user', content: `请把以下内容修复为符合原任务字段的 JSON 对象：\n${truncate(raw, 16000)}` },
-    ]);
+      { role: 'user', content: `${options.schema || this._studyPrompt(false)}\n允许的证据编号：${(options.evidenceIds || []).slice(0, 80).join('、') || '（无）'}\n请把以下内容修复为符合上述 Schema 的 JSON 对象，保留原文事实，只能使用允许的证据编号：\n${truncate(raw, 16000)}` },
+    ], 2);
     const repairedParsed = extractJsonObject(repaired);
-    if (!repairedParsed) throw new Error('模型连续两次未返回有效的结构化学习文档。');
+    if (!repairedParsed) {
+      const error = new Error('模型连续两次未返回有效的结构化学习文档。');
+      error.code = 'AI_OUTPUT_INVALID';
+      throw error;
+    }
     return { parsed: repairedParsed, raw: repaired };
+  }
+
+  _studyPromptFingerprint() {
+    return crypto.createHash('sha256').update(`${this._studyPrompt(false)}\n${this._studyPrompt(true)}`).digest('hex').slice(0, 16);
   }
 
   _studyPrompt(final = false) {
@@ -1208,80 +1309,121 @@ class SummaryService {
       '输出单个 JSON 对象，字段为 overview、keyPointItems、sections、terms、questionItems、limitations。',
       '结构示例：{"overview":"","keyPointItems":[{"text":"要点","evidence":["T001"]}],"sections":[{"title":"章节","summary":"讲解内容","evidence":["T001"]}],"terms":[{"term":"术语","explanation":"解释","evidence":["T001"]}],"questionItems":[{"question":"问题","answer":"答案","evidence":["T001"]}],"limitations":"信息缺口"}',
       '不要输出 start/end 时间，程序会依据证据计算。保留定义、公式、推理步骤、典型例题和易错点，去除寒暄与重复。',
-      final ? '请全局归并去重，overview 用 3-5 句概括课程主线，sections 按知识推进组织且不超过8个，keyPointItems不超过10个，terms不超过12个，questionItems不超过6道且必须附答案。' : '只整理本块内容，不要概括未提供的其他片段。',
+      final ? '请全局归并去重，按真实知识推进组织章节，不为了凑数拆分或合并主题。overview 说明课程主线；章节保留重要定义、条件、法条/公式、例子和易错点。不同录播分段即使内容重复，也保留各自的时间证据。自测题覆盖关键难点并附答案与证据，数量由内容需要决定。' : '只整理本块内容，不要概括未提供的其他片段。根据实际知识推进决定章节数量，保留定义、适用条件、法条/公式、推理步骤、例题和易错点。优先形成对复习有帮助的要点与自测，不要机械压缩成固定数量。',
     ].join('\n');
   }
 
-  async _mapStudyChunk(chunk, notes, evidence, context, signal, workDir, index, { force = false } = {}) {
+  async _mapStudyChunk(chunk, notes, evidence, context, signal, workDir, index, { force = false, transcriptFingerprint = '' } = {}) {
     const cachePath = path.join(workDir, 'study-map.json');
     let cached = [];
     const textConfig = this._providerConfig('text');
     const notesFingerprint = crypto.createHash('sha256').update(JSON.stringify(notes || [])).digest('hex').slice(0, 16);
-    const cacheKey = `map-reduce-v2|${this.settings.promptVersion}|${textConfig.provider}|${textConfig.baseUrl}|${textConfig.model}|${notesFingerprint}`;
+    const transcriptKey = transcriptFingerprint || crypto.createHash('sha256').update(JSON.stringify([chunk.id, chunk.startMs, chunk.endMs, chunk.text])).digest('hex');
+    const cacheKey = `map-reduce-v5|${this._studyPromptFingerprint()}|${transcriptKey}|${this.settings.promptVersion}|${textConfig.provider}|${textConfig.baseUrl}|${textConfig.model}|${notesFingerprint}`;
     if (!force && fs.existsSync(cachePath)) {
       try {
         const data = JSON.parse(fs.readFileSync(cachePath, 'utf8'));
         if (data.cacheKey === cacheKey && Array.isArray(data.maps)) cached = data.maps;
       } catch { cached = []; }
     }
-    if (cached[index]) return cached[index];
-    const relevantEvidence = evidence.filter((item) => item.endMs >= chunk.startMs && item.startMs <= chunk.endMs);
-    const evidenceLines = relevantEvidence.map((item) => `${item.id} [${formatTimestamp(item.time)}-${formatTimestamp(item.end)}] ${item.label || item.text || ''}`);
+    if (cached[index]?.sections?.length) return cached[index];
+    const mapInput = buildStudyMapInput({ chunk, notes, evidence, context });
     let parsed;
     try {
       ({ parsed } = await this._chatJson([
         { role: 'system', content: this._studyPrompt(false) },
-        { role: 'user', content: [
-          `课程：${context.title || '未命名课程'}；所属课程：${context.courseName || ''}`,
-          `本块证据：\n${evidenceLines.join('\n')}`,
-          `本块转写：\n${chunk.text}`,
-          `相关画面笔记：\n${notes.length ? notes.join('\n') : '（本块没有画面笔记）'}`,
-        ].join('\n\n') },
-      ], { maxTokens: 3600, temperature: 0.1, signal }));
+        { role: 'user', content: JSON.stringify(mapInput) },
+      ], { maxTokens: STUDY_BUDGETS.map, temperature: 0.1, signal, phase: 'map', nodeId: chunk.id, evidenceIds: mapInput.evidence.map((item) => item.id) }));
     } catch (error) {
-      if (error.code !== 'AI_OUTPUT_TRUNCATED') throw error;
-      const groups = [];
-      const groupSize = Math.max(1, Math.ceil(chunk.segments.length / 3));
-      for (let index = 0; index < chunk.segments.length; index += groupSize) {
-        groups.push(chunk.segments.slice(index, index + groupSize));
-      }
-      parsed = {
-        overview: chunk.segments[0]?.text.slice(0, 240) || '本块保留原始转写。',
-        keyPointItems: chunk.segments.slice(0, 6).map((segment) => ({ text: truncate(segment.text, 180), evidence: [segment.id] })),
-        sections: groups.map((segments) => ({
-          title: `原始转写 ${formatTimestamp(segments[0].start)}–${formatTimestamp(segments[segments.length - 1].end)}`,
-          summary: segments.map((segment) => segment.text).join('\n'),
-          evidence: segments.map((segment) => segment.id),
-        })),
-        terms: [], questionItems: [],
-        limitations: '本块模型输出截断，已保留原始转写，未完成二次概括。',
-      };
+      if (!recoverableAiOutput(error)) throw error;
+      parsed = fallbackStudyChunk(chunk, '本块模型输出截断，已保留原始转写，未完成二次概括。');
     }
     const normalized = normalizeStudySummary(parsed);
-    const validated = validateStudyEvidence(normalized, evidence, 0, { strict: true });
+    let validated = validateStudyEvidence(normalized, evidence, 0, { strict: true });
+    if (!validated.sections.length) {
+      const fallback = fallbackStudyChunk(chunk, '模型没有提供带有效证据的章节，已保留原始转写。');
+      validated = validateStudyEvidence(normalizeStudySummary({
+        ...fallback,
+        overview: validated.overview || fallback.overview,
+        keyPointItems: validated.keyPointItems.length ? validated.keyPointItems : fallback.keyPointItems,
+        questionItems: validated.questionItems,
+        terms: validated.terms,
+        limitations: [validated.limitations, fallback.limitations].filter(Boolean).join('；'),
+      }), evidence, 0, { strict: true });
+    }
     delete validated.evidence;
     cached[index] = validated;
-    fs.writeFileSync(cachePath, JSON.stringify({ cacheKey, maps: cached }), 'utf8');
+    writeJsonAtomic(cachePath, { cacheKey, maps: cached });
     return validated;
   }
 
-  async _reduceStudyGroup(maps, context, signal, { final = false } = {}) {
+  async _reduceStudyGroup(maps, context, signal, { final = false, workDir = null, force = false, retry = false, allowSplit = true, fromSplit = false, parentNodeId = '' } = {}) {
+    const cacheKey = crypto.createHash('sha256').update(JSON.stringify({
+      version: 'reduce-v2', final, config: this._providerConfig('text'),
+      prompt: this._studyPrompt(final), budgets: STUDY_BUDGETS, maps,
+    })).digest('hex');
+    const nodeId = `R${cacheKey.slice(0, 12)}`;
+    const cachePath = workDir ? path.join(workDir, 'study-reduce', `${nodeId}.json`) : null;
     const merged = mergeStudyMaps(maps);
-    if (final && merged.sections.length > 16) return compactStudyMerge(maps);
+    if (cachePath && !force && fs.existsSync(cachePath)) {
+      try {
+        const cached = JSON.parse(fs.readFileSync(cachePath, 'utf8'));
+        if (cached.cacheKey === cacheKey && cached.result) {
+          if (!cached.result.degraded) return cached.result;
+          if (!retry) {
+            if (!merged.degraded && cached.retryCount !== 1) {
+              return this._reduceStudyGroup(maps, context, signal, { final, workDir, force: false, retry: true, allowSplit, parentNodeId });
+            }
+            return cached.result;
+          }
+        }
+      } catch {}
+    }
+    const save = (result) => {
+      if (cachePath) {
+        fs.mkdirSync(path.dirname(cachePath), { recursive: true });
+        writeJsonAtomic(cachePath, { cacheKey, nodeId, parentNodeId, retryCount: retry ? 1 : 0, result });
+      }
+      return result;
+    };
+    if (fromSplit && maps.length === 1) return save(normalizeStudySummary(maps[0]));
     try {
       const { parsed } = await this._chatJson([
         { role: 'system', content: this._studyPrompt(final) },
-        { role: 'user', content: `课程：${context.title || '未命名课程'}\n请归并以下已经按块整理的学习笔记，保留真实证据编号并去除重复：\n${JSON.stringify({
-          overview: merged.overview,
-          keyPointItems: merged.keyPointItems,
-          sections: merged.sections,
-          terms: merged.terms,
-          questionItems: merged.questionItems,
-        })}` },
-      ], { maxTokens: final ? 5200 : 4000, temperature: 0.1, signal });
-      return normalizeStudySummary(parsed, final ? '' : merged.overview);
+        { role: 'user', content: JSON.stringify({
+          task: final ? 'final-reduce' : 'reduce',
+          course: { title: context.title || '', courseName: context.courseName || '', teacher: context.teacher || '' },
+          courseOutline: context.outline || [],
+          input: {
+            overview: merged.overview,
+            keyPointItems: merged.keyPointItems,
+            sections: merged.sections,
+            terms: merged.terms,
+            questionItems: merged.questionItems,
+          },
+        }) },
+      ], { maxTokens: retry ? (final ? 65536 : 32768) : (final ? STUDY_BUDGETS.final : STUDY_BUDGETS.reduce), temperature: 0.1, signal, phase: final ? 'reduce-final' : 'reduce', nodeId, parentNodeId, attempt: retry ? 2 : 1, schema: this._studyPrompt(final), evidenceIds: [...new Set(maps.flatMap((map) => [map.sections, map.keyPointItems, map.questionItems, map.terms].flatMap((items) => (items || []).flatMap((item) => item.evidence || []))))] });
+      return save(normalizeStudySummary({
+        ...parsed,
+        degraded: merged.degraded,
+        degradedNodes: merged.degradedNodes,
+        fallbackKind: merged.fallbackKind,
+        recoveredFromTruncation: retry || merged.recoveredFromTruncation,
+      }, final ? '' : merged.overview));
     } catch (error) {
-      if (error.code !== 'AI_OUTPUT_TRUNCATED') throw error;
+      if (!recoverableAiOutput(error)) throw error;
+      if (retry && allowSplit && maps.length >= 2 && maps.length <= 4) {
+        const middle = Math.ceil(maps.length / 2);
+        const children = [];
+        for (const group of [maps.slice(0, middle), maps.slice(middle)]) {
+          children.push(await this._reduceStudyGroup(group, context, signal, {
+            final: false, workDir, force: false, retry: false, allowSplit: false, fromSplit: true, parentNodeId: nodeId,
+          }));
+        }
+        const recovered = mergeStudyMaps(children);
+        recovered.recoveredFromTruncation = true;
+        return save(recovered);
+      }
       const partial = compactStudyMerge(maps);
       partial.overview = maps.map((item) => item.overview).find((text) => text && !text.startsWith('模型未返回'))
         || `本课程按 ${maps.length} 组转写与画面笔记整理，详见各时间段章节。`;
@@ -1289,18 +1431,21 @@ class SummaryService {
         ...maps.map((item) => item.limitations).filter(Boolean),
         '整课归并输出被截断，已保留经证据校验的分块内容。',
       ])].join('；');
-      return partial;
+      return save(partial);
     }
   }
 
   async _synthesizeStudy({ notes, transcript, context, duration, signal, onProgress, evidence = [], workDir, force = false }) {
     const chunks = createTranscriptChunks(transcript.segments || transcript.chunks || []);
     if (!chunks.length) throw new Error('语音转写没有可用于总结的内容。');
+    const outline = chunks.map((chunk) => ({ id: chunk.id, startMs: chunk.startMs, endMs: chunk.endMs, preview: chunk.segments[0]?.text.slice(0, 80) || '' }));
+    context = { ...context, outline };
+    const transcriptFingerprint = crypto.createHash('sha256').update(JSON.stringify(chunks.map((chunk) => [chunk.id, chunk.startMs, chunk.endMs, chunk.text]))).digest('hex');
     const maps = [];
     for (let index = 0; index < chunks.length; index += 1) {
       if (signal?.aborted) throw new Error('已取消生成摘要。');
       onProgress?.({ phase: 'synthesize', progress: 0.82 + 0.1 * index / chunks.length, message: `正在提炼知识块 ${index + 1}/${chunks.length}…` });
-      maps.push(await this._mapStudyChunk(chunks[index], notes, evidence, context, signal, workDir, index, { force }));
+      maps.push(await this._mapStudyChunk(chunks[index], notes, evidence, context, signal, workDir, index, { force, transcriptFingerprint }));
     }
     let level = maps;
     while (level.length > 2) {
@@ -1308,12 +1453,12 @@ class SummaryService {
       for (let index = 0; index < level.length; index += 4) {
         const group = level.slice(index, index + 4);
         onProgress?.({ phase: 'synthesize', progress: 0.93, message: `正在归并课程笔记 ${next.length + 1}/${Math.ceil(level.length / 4)}…` });
-        next.push(await this._reduceStudyGroup(group, context, signal, { final: false }));
+        next.push(await this._reduceStudyGroup(group, context, signal, { final: false, workDir, force }));
       }
       level = next;
     }
     onProgress?.({ phase: 'synthesize', progress: 0.96, message: '正在生成完整复习文档与自测题…' });
-    const reduced = await this._reduceStudyGroup(level, context, signal, { final: true });
+    const reduced = await this._reduceStudyGroup(level, context, signal, { final: true, workDir, force });
     let result = validateStudyEvidence(reduced, evidence, duration, { strict: true });
     if (!result.sections.length) {
       const fallbackMaps = validateStudyEvidence(mergeStudyMaps(maps), evidence, duration, { strict: true });
@@ -1325,9 +1470,12 @@ class SummaryService {
         const ids = chunk.segments.slice(0, 2).map((segment) => segment.id);
         return { title: `课堂片段 ${index + 1}`, summary: point, evidence: ids };
       });
+      result.degraded = true;
+      result.fallbackKind = 'time-fallback';
+      result.degradedNodes = Math.max(result.degradedNodes || 0, chunks.length);
       result = validateStudyEvidence(result, evidence, duration, { strict: true });
     }
-    const limitations = [result.limitations, transcript.complete === false ? transcript.reason : '', this.settings.visionEnabled ? '' : '未启用画面理解，本结果主要依据语音转写。']
+    const limitations = [result.limitations, ...maps.map((item) => item.limitations), transcript.complete === false ? transcript.reason : '', this.settings.visionEnabled ? '' : '未启用画面理解，本结果主要依据语音转写。']
       .map((item) => String(item || '').replace(/[。；;]+$/g, '')).filter(Boolean).join('；');
     result.limitations = limitations;
     result.mindmap = buildMindmap(result, context.title || '课程复习');
@@ -1371,10 +1519,10 @@ class SummaryService {
             `本组最多3个章节、5个知识点、2道自测题，只能使用以下证据：${ids.join('、')}`,
             group.join('\n\n'),
           ].join('\n\n') },
-        ], { maxTokens: 3000, temperature: 0.1, signal });
+        ], { maxTokens: STUDY_BUDGETS.map, temperature: 0.1, signal, phase: 'map' });
         validated = validateStudyEvidence(normalizeStudySummary(parsed), groupEvidence, 0, { strict: true });
       } catch (error) {
-        if (error.code !== 'AI_OUTPUT_TRUNCATED') throw error;
+        if (!recoverableAiOutput(error)) throw error;
         const first = groupEvidence[0];
         const last = groupEvidence[groupEvidence.length - 1];
         validated = validateStudyEvidence({
@@ -1385,6 +1533,9 @@ class SummaryService {
             summary: group.join('\n\n'), evidence: ids,
           }],
           limitations: '本组保留原始画面笔记，未完成二次概括。',
+          degraded: true,
+          degradedNodes: 1,
+          fallbackKind: 'raw-frames',
         }, groupEvidence, 0, { strict: true });
       }
       if (!validated.sections.length) throw new Error('画面分组没有形成有效的课程章节。');
@@ -1401,14 +1552,14 @@ class SummaryService {
         const next = [];
         for (let index = 0; index < level.length; index += 2) {
           onProgress?.({ phase: 'synthesize', progress: 0.93, message: '正在归并分组复习笔记…' });
-          next.push(await this._reduceStudyGroup(level.slice(index, index + 2), context, signal, { final: false }));
+          next.push(await this._reduceStudyGroup(level.slice(index, index + 2), context, signal, { final: false, workDir, force }));
         }
         level = next;
       }
       onProgress?.({ phase: 'synthesize', progress: 0.97, message: '正在合并课程复习文档…' });
-      return await this._reduceStudyGroup(level, context, signal, { final: true });
+      return await this._reduceStudyGroup(level, context, signal, { final: true, workDir, force });
     } catch (error) {
-      if (error.code !== 'AI_OUTPUT_TRUNCATED') throw error;
+      if (!recoverableAiOutput(error)) throw error;
       const partial = compactStudyMerge(maps);
       partial.overview = maps.map((item) => item.overview).find((text) => text && !text.startsWith('模型未返回'))
         || `本课程按 ${maps.length} 组真实画面笔记整理，详细定义、公式与讲解见各时间段章节。`;
@@ -1445,7 +1596,7 @@ class SummaryService {
         { role: 'user', content: user },
       ], { maxTokens: 5200, signal, temperature: 0.15, role: 'text', json: true });
     } catch (error) {
-      if (error.code !== 'AI_OUTPUT_TRUNCATED' || notes.length < 2) throw error;
+      if (!recoverableAiOutput(error) || notes.length < 2) throw error;
       onProgress?.({ phase: 'synthesize', progress: 0.86, message: '整课内容较长，正在分组归并复习笔记…' });
       const reduced = await this._synthesizeVisualGroups({ notes, context, signal, onProgress, evidence, workDir, force });
       const validated = validateStudyEvidence(reduced, evidence, duration, { strict: true });
@@ -1550,19 +1701,25 @@ class SummaryService {
     }
     const configFingerprint = this._configFingerprint();
     const cached = this.cache[id];
-    if (!force && cached && cached.signature === signature && cached.configFingerprint === configFingerprint && cached.result) {
+    if (!force && cached && cached.signature === signature && cached.configFingerprint === configFingerprint && cached.result && !cached.result.meta?.degraded) {
       onProgress?.({ phase: 'cached', progress: 1, message: '已使用本地摘要缓存。' });
       return this.getCached(id);
     }
     if (this.jobs.has(id)) throw new Error('这条录播正在生成摘要，请稍候。');
-    const job = { controller: new AbortController(), startedAt: Date.now() };
+    const job = { controller: new AbortController(), startedAt: Date.now(), phaseEvents: [] };
     this.jobs.set(id, job);
     const abort = () => job.controller.abort();
     signal?.addEventListener('abort', abort, { once: true });
     const safeId = String(id).replace(/[^0-9a-zA-Z_-]/g, '_').slice(0, 60) || 'summary';
     const workKey = `${safeId}-${crypto.createHash('sha256').update(signature).digest('hex').slice(0, 16)}${force ? `-${Date.now()}` : ''}`;
     const workDir = this._workDirFor(workKey);
-    const progress = (patch) => onProgress?.({ newId: id, status: 'running', ...patch });
+    const runId = crypto.randomUUID();
+    this.usageContext = { runId, filePath: path.join(workDir, 'model-metrics.jsonl') };
+    const progress = (patch) => {
+      const phase = patch.phase || 'other';
+      if (job.phaseEvents.at(-1)?.phase !== phase) job.phaseEvents.push({ phase, at: Date.now(), progress: Number(patch.progress) || 0 });
+      onProgress?.({ newId: id, status: 'running', metricsRunId: runId, ...patch });
+    };
     let persistedJob = null;
     if (this.repository) {
       persistedJob = await this.repository.createAiJob({
@@ -1669,7 +1826,18 @@ class SummaryService {
           transcriptUsed: transcript.used,
           transcriptNote: [transcript.reason || '', visionNote].filter(Boolean).join('；'),
           transcriptTimePrecision: transcript.timePrecision || 'chunk',
-          studyPipeline: transcript.used ? 'map-reduce-v3' : 'visual-v2',
+          studyPipeline: transcript.used ? 'map-reduce-v5.1' : 'visual-v2',
+          metricsRunId: runId,
+          degraded: Boolean(summary.degraded),
+          degradedNodes: Number(summary.degradedNodes) || 0,
+          recoveredFromTruncation: Boolean(summary.recoveredFromTruncation),
+          fallbackKind: summary.fallbackKind || '',
+          elapsedMs: Math.max(0, Date.now() - job.startedAt),
+          stageTimings: job.phaseEvents.map((event, index) => ({
+            ...event,
+            elapsedMs: Math.max(0, (job.phaseEvents[index + 1]?.at || Date.now()) - event.at),
+          })),
+          tokenBudgets: { ...STUDY_BUDGETS },
           frameStrategy: /\.ffconcat$/i.test(filePath) ? 'segmented-v1' : 'scene-v1',
           trackId: String(trackId || 'default'),
           mediaInput: isLocalHttp || /\.ffconcat$/i.test(filePath) ? 'online' : 'local',
@@ -1716,6 +1884,7 @@ class SummaryService {
     } finally {
       signal?.removeEventListener('abort', abort);
       this.jobs.delete(id);
+      if (this.usageContext?.runId === runId) this.usageContext = null;
     }
   }
 

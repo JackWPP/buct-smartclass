@@ -14,7 +14,8 @@ const newId = option('--new-id', publicId);
 const inspectOnly = args.includes('--inspect-only');
 const synthetic = args.includes('--synthetic');
 const waitForAuth = args.includes('--wait-auth');
-const withStudy = args.includes('--study');
+const studyReadOnly = args.includes('--study-read-only');
+const withStudy = args.includes('--study') || studyReadOnly;
 const withTags = args.includes('--tags');
 const withPreview = args.includes('--preview');
 const outputDir = path.resolve(option('--output-dir', 'artifacts/player-e2e'));
@@ -272,6 +273,7 @@ const hoverPreview = withPreview ? await (async () => {
 })() : null;
 await evaluate(`seekToOverall(0, false)`);
 await send('Emulation.setDeviceMetricsOverride', { width: 1120, height: 720, deviceScaleFactor: 1.5, mobile: false });
+await evaluate(`document.querySelector('#videoShell')?.scrollIntoView({ block: 'start', behavior: 'instant' })`);
 await new Promise((resolve) => setTimeout(resolve, 300));
 await screenshot('compact-150');
 const compact = await evaluate(`['#fullscreenBtn','#pipBtn','#playbackRateSelect'].map((selector) => {
@@ -305,20 +307,22 @@ const study = withStudy ? await evaluate(`(async () => {
       state: localPlayback?.state || null,
     };
     const backgroundCaching = (media.cacheTasks || []).some((task) => task.newId === id && task.state === 'downloading');
-    await window.smartclass.saveSummarySettings({ asrProvider: 'none', visionEnabled: true });
-    let finish;
-    const completion = new Promise((resolve) => { finish = resolve; });
-    const unsubscribe = window.smartclass.onSummaryUpdate((event) => {
-      if (event.newId === id && ['done', 'error', 'cancelled'].includes(event.status)) finish(event);
-    });
-    try {
-      await window.smartclass.generateSummary(id, false, state.player.assetKey, {
-        trackId: state.player.primaryTrackId, viewSessionId: state.player.viewSessionId,
+    if (!${JSON.stringify(studyReadOnly)}) {
+      await window.smartclass.saveSummarySettings({ asrProvider: 'none', visionEnabled: true });
+      let finish;
+      const completion = new Promise((resolve) => { finish = resolve; });
+      const unsubscribe = window.smartclass.onSummaryUpdate((event) => {
+        if (event.newId === id && ['done', 'error', 'cancelled'].includes(event.status)) finish(event);
       });
-      const event = await completion;
-      if (event.status !== 'done') throw new Error(event.error || event.message || '在线摘要未完成');
-    } finally {
-      unsubscribe();
+      try {
+        await window.smartclass.generateSummary(id, false, state.player.assetKey, {
+          trackId: state.player.primaryTrackId, viewSessionId: state.player.viewSessionId,
+        });
+        const event = await completion;
+        if (event.status !== 'done') throw new Error(event.error || event.message || '在线摘要未完成');
+      } finally {
+        unsubscribe();
+      }
     }
     const result = await window.smartclass.getSummary(id);
     if (!result || !Array.isArray(result.sections)) throw new Error('摘要结果未持久化');
@@ -354,9 +358,26 @@ if (study) {
   await screenshot('study-mindmap');
   await evaluate(`setStudyTab('notes')`);
   await new Promise((resolve) => setTimeout(resolve, 150));
-  const evidenceId = await evaluate(`state.player.summary.result?.sections?.flatMap((section) => section.evidence || []).find((id) => state.player.summary.result.evidence.find((item) => item.id === id)?.time > 2700) || null`);
+  await screenshot('study-notes');
+  const transcriptEvidence = await evaluate(`(() => {
+    const result = state.player.summary.result;
+    const id = result?.sections?.flatMap((section) => section.evidence || []).find((value) => result.transcript?.segments?.findIndex((segment) => segment.id === value) >= 500);
+    return id ? { id, startMs: result.transcript.segments.find((segment) => segment.id === id).startMs, text: result.transcript.segments.find((segment) => segment.id === id).text } : null;
+  })()`);
+  if (transcriptEvidence) {
+    await click(`#summaryResult [data-evidence-id="${transcriptEvidence.id}"]`);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    studyUi.transcriptEvidence = await evaluate(`(() => {
+      const node = document.querySelector('[data-transcript-id="${transcriptEvidence.id}"]');
+      return { found: Boolean(node), active: node?.classList.contains('active') || false, positionMs: Math.round(playerOverallPosition() * 1000), targetMs: ${transcriptEvidence.startMs}, query: state.player.transcriptQuery };
+    })()`);
+    studyUi.transcriptEvidence.ok = studyUi.transcriptEvidence.found && studyUi.transcriptEvidence.active && Math.abs(studyUi.transcriptEvidence.positionMs - transcriptEvidence.startMs) < 2000 && studyUi.transcriptEvidence.query === transcriptEvidence.text;
+    await screenshot('study-transcript-evidence');
+  }
+  const evidenceId = await evaluate(`state.player.summary.result?.sections?.flatMap((section) => section.evidence || []).find((id) => id.startsWith('F') && state.player.summary.result.evidence.find((item) => item.id === id)?.time > 2700) || null`);
+  await evaluate(`setStudyTab('notes')`);
   if (evidenceId) await click(`#summaryResult [data-evidence-id="${evidenceId}"]`);
-  await new Promise((resolve) => setTimeout(resolve, 200));
+  await new Promise((resolve) => setTimeout(resolve, 300));
   studyUi.evidenceOpen = await evaluate(`!document.querySelector('#screenshotBackdrop').classList.contains('hidden') && document.querySelector('#screenshotFull').src.startsWith('data:image/')`);
   await screenshot('study-evidence');
   await evaluate(`closeScreenshot()`);
@@ -384,6 +405,7 @@ const checks = {
     onlineStudyAcrossParts: study.evidence?.some((item) => item.kind === 'frame' && item.time > 2700),
     studyMindmap: studyUi?.mindmapNodes > 0 && studyUi.graphWidth > 0 && Number(/scale\(([^)]+)\)/.exec(studyUi.transform)?.[1]) >= 0.15,
     studyEvidenceOpen: studyUi?.evidenceOpen === true,
+    ...(studyUi?.transcriptEvidence ? { studyTranscriptEvidence: studyUi.transcriptEvidence.ok } : {}),
   } : {}),
 };
 console.log(JSON.stringify({ ok: Object.values(checks).every(Boolean), checks, studyUi, tagCheck, hoverPreview, study, playback, swapped, modeAfterSwap, crossPart: crossPart ? { ...crossPart, preview: crossPart.preview ? '[image]' : null } : null, controls, compact, screenshots: outputDir, exceptions }, null, 2));

@@ -109,10 +109,11 @@ function modelSupports(model, modality) {
 }
 
 class ModelGateway {
-  constructor({ getApiKey = () => '', fetchImpl = fetch, retryLimit = 2 } = {}) {
+  constructor({ getApiKey = () => '', fetchImpl = fetch, retryLimit = 2, onUsage = null } = {}) {
     this.getApiKey = getApiKey;
     this.fetchImpl = fetchImpl;
     this.retryLimit = Math.max(0, Number(retryLimit) || 0);
+    this.onUsage = typeof onUsage === 'function' ? onUsage : null;
   }
 
   _key(config) {
@@ -184,7 +185,12 @@ class ModelGateway {
     json = false,
     signal = null,
     timeoutMs = 180000,
+    phase = '',
+    nodeId = '',
+    parentNodeId = '',
+    attempt = 1,
   }) {
+    const startedAt = Date.now();
     const config = normalizeProviderConfig(rawConfig);
     if (!config.model) throw providerError('请填写用于生成内容的模型。', 'AI_MODEL_REQUIRED');
     if (!Array.isArray(messages) || !messages.length) throw providerError('模型请求缺少消息内容。', 'AI_MESSAGES_REQUIRED');
@@ -221,6 +227,22 @@ class ModelGateway {
     else if (Array.isArray(content)) text = content.map((part) => (typeof part === 'string' ? part : part?.text || '')).join('');
     text = cleanText(text);
     const finishReason = cleanText(choice?.finish_reason || result.payload?.stop_reason);
+    try {
+      this.onUsage?.({
+        provider: config.provider,
+        capability: config.capability,
+        phase: cleanText(phase),
+        nodeId: cleanText(nodeId),
+        parentNodeId: cleanText(parentNodeId),
+        attempt: Math.max(1, Number(attempt) || 1),
+        model: config.model,
+        maxTokens: Math.max(1, Math.round(maxTokens)),
+        elapsedMs: Date.now() - startedAt,
+        finishReason: finishReason || 'unknown',
+        usage: result.payload?.usage || null,
+        jsonMode: usedJsonMode,
+      });
+    } catch {}
     if (['length', 'max_tokens'].includes(finishReason.toLowerCase())) {
       throw providerError('模型输出达到长度上限，结果已截断；请减少单块内容或增大输出限制。', 'AI_OUTPUT_TRUNCATED', { finishReason });
     }

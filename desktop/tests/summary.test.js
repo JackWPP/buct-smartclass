@@ -135,6 +135,7 @@ test('SummaryService extracts frames, calls OpenAI-compatible chat, caches resul
     assert.ok(events.some((event) => event.phase === 'vision'));
     assert.ok(events.some((event) => event.phase === 'synthesize'));
     assert.ok(events.some((event) => event.phase === 'complete'));
+    assert.ok(result.meta.stageTimings.some((stage) => stage.phase === 'frames' && stage.elapsedMs >= 0));
 
     const callsBeforeCache = chatCalls;
     const cached = await service.generate({ newId: 'summary-test', filePath: video, duration: 12 });
