@@ -6,6 +6,7 @@
 
 ### Added
 
+- 新增 macOS arm64 发布工作流，支持手动试构建和按版本标签发布。搭配 `npm run dist:mac` 自动核对 DMG 与 ZIP 内的播放器源码并生成校验文件。
 - **本地播放器与媒体库**：新增顶栏“本地播放器”，自定义视频控制条（进度/缓冲、±10 秒、音量、0.5×–2×、画中画、全屏）、自动续播、同课程播放列表/自动连播、键盘快捷键与离线播放入口；统一索引普通下载与播放缓存，支持收藏同步、标签增删/筛选与缓存队列管理。
 - **直接在线播放 + 播放缓存 + 可选边播边存**：未缓存课程在课程库详情和课程聚合里都显示“直接播放”，点击即通过本机回环带令牌 Range 服务器在线起播，无需先下载；播放器页“边播边存（后台缓存）”为可选开关（默认关闭），开启后播放的同时在后台完成整节缓存与校验，也可按需“仅缓存”或“缓存本节”。支持签名 URL 过期自动刷新一次；关闭边播边存仍可直接在线播放。
 - **课程聚合顶层能力**：按 `CourseName + Teachers` 自动把全部录播归并为课程，展示录播数、总时长、本地化/缓存/收藏/已看完数量、平均学习进度和标签；课程详情可逐节直接播放、仅缓存或打开完整下载选项。
@@ -20,6 +21,7 @@
 
 ### Fixed
 
+- 下载管理中的“播放”改用内置播放器，按选中的下载任务打开对应机位。
 - 修复 Windows 关闭 UAC（`EnableLUA=0`）/管理员令牌下 Electron 沙箱直接以 `0x80000003` 退出、写 `%APPDATA%` 被拒，以及单文件便携版 NSIS 解压到 `%TEMP%` 报 `Error writing temporary file` 的问题：`win.executableName` 改为 `BUCT-SmartClass`；绿色目录改为 `app\` + 根目录原生 **`BUCT-SmartClass.exe` 启动器**（由 `scripts/windows-launcher/Launcher.cs` 编译，双击直接运行；`Start-BUCT-SmartClass.cmd` 作为备用）。启动器仅在 `EnableLUA=0` 时追加 `--no-sandbox` / `ELECTRON_DISABLE_SANDBOX=1`（普通机器保持默认沙箱），并以 `--data-dir` 与 `BUCT_APP_DATA_DIR` 将数据写到同目录 `userdata\`；保留 contextIsolation/no nodeIntegration/CSP。生成绿色 ZIP 与 SHA-256，ZIP 随 Release 工作流上传。
 
 ## [0.4.1] - 2026-12-29

@@ -41,7 +41,7 @@ contextBridge.exposeInMainWorld('smartclass', {
   pauseDownload: (id) => call('downloads:pause', id),
   resumeDownload: (id) => call('downloads:resume', id),
   removeDownload: (id) => call('downloads:remove', id),
-  openDownloadFile: (id) => call('downloads:openFile', id),
+  getDownloadPlaybackSource: (id) => call('downloads:playbackSource', id),
   showDownloadInFolder: (id) => call('downloads:showInFolder', id),
   listMedia: () => call('media:list'),
   getPlaybackSource: (newId) => call('media:playbackSource', { newId }),

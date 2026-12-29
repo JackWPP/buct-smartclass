@@ -243,10 +243,12 @@ function mediaListPayload() {
 }
 
 function localPlaybackPayload(newId) {
-  if (!mediaServer) return null;
-  const source = mediaLibrary.getPlayableSource(String(newId), manager.list(), cacheManager.list());
-  if (!source) return null;
-  const local = mediaServer.registerLocal(source.newId);
+  return playbackForSource(mediaLibrary.getPlayableSource(String(newId), manager.list(), cacheManager.list()));
+}
+
+function playbackForSource(source) {
+  if (!mediaServer || !source) return null;
+  const local = mediaServer.registerLocal(source);
   const duration = Number(source.duration) || Number(local.duration) || 0;
   return {
     mode: 'local',
@@ -567,14 +569,12 @@ function registerIpc() {
   handle('downloads:resume', async (id) => manager.resume(id));
   handle('downloads:remove', async (id) => manager.remove(id));
 
-  handle('downloads:openFile', async (id) => {
-    const task = [...manager.list(), ...cacheManager.list()].find((item) => item.id === id);
-    if (!task) throw new Error('找不到下载任务。');
-    const target = task.primary || (task.files && task.files[0]);
-    if (!target || !fs.existsSync(target)) throw new Error('文件尚未生成或已被移动。');
-    const error = await shell.openPath(target);
-    if (error) throw new Error(error);
-    return true;
+  handle('downloads:playbackSource', async (id) => {
+    if (typeof id !== 'string' || !id) throw new Error('下载任务 ID 无效。');
+    if (!mediaServer) throw new Error('本地媒体服务尚未启动。');
+    const source = mediaLibrary.getDownloadSource(id, manager.list());
+    if (!source) throw new Error('文件尚未生成或已被移动。');
+    return playbackForSource(source);
   });
 
   handle('downloads:showInFolder', async (id) => {
@@ -812,9 +812,7 @@ async function setup() {
   cacheManager.on('webvpn-required', (message) => send('webvpn:required', message));
 
   try {
-    mediaServer = new LocalMediaServer({
-      getSource: (newId) => mediaLibrary.getPlayableSource(newId, manager.list(), cacheManager.list()),
-    });
+    mediaServer = new LocalMediaServer();
     await mediaServer.start();
     progressive = new ProgressivePlaybackService({
       server: mediaServer,
