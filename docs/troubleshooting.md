@@ -112,7 +112,7 @@ npm start
 
 ### macOS 提示“无法打开，因为来自身份不明的开发者 / 无法验证开发者”
 
-v0.5.0 的 macOS arm64 包默认仍为 **ad-hoc 签名、未公证**（除非发布时已配置 Developer ID/公证），Gatekeeper 可能拦截。请先确认 DMG/ZIP 来自本仓库 Release 并核对 `BUCT-SmartClass-0.5.0-macOS-SHA256SUMS.txt`：
+v0.5.0 的 macOS arm64 包默认仍为 **ad-hoc 签名、未公证**（除非维护者本地配置 Developer ID/公证），Gatekeeper 可能拦截。macOS 不再由 GitHub CI/CD 构建，请确认 DMG/ZIP 来自维护者本地正式构建，并核对本地生成的 `BUCT-SmartClass-0.5.0-macOS-SHA256SUMS.txt`：
 
 - **macOS 13 / 14**：在“应用程序”或 DMG 中右键点击 `BUCT SmartClass` →“打开”→ 在弹窗中再次点击“打开”。
 - **macOS 15 及以上**：双击打开被拦截后，进入“系统设置 → 隐私与安全性”，在“已阻止打开”处点击“仍要打开”。

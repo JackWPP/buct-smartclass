@@ -135,7 +135,7 @@ Node 测试使用内置 `node:test`，测试文件随功能增加：`core.test.j
 
 - 首次启动：登录页会自动生成二维码，过期后自动刷新；`等待扫码` → `已扫码，请在手机上确认` → 自动进入课程库。页面版本显示 `v0.5.0`。
 - macOS：窗口完整落在工作区、Dock/Finder 图标非默认 Electron；`Cmd+F` 搜索、`Cmd+W` 关窗后应用仍在 Dock 且可重建、`Cmd+Q` 退出并暂停活动任务、`Cmd+H/M` 正常；系统安全存储不可用或 FFmpeg/FFprobe 检测失败时显示对应 Toast。
-- macOS Gatekeeper：仅对未配置 Developer ID/公证的 ad-hoc 应用，需按系统版本放行（13/14 右键“打开”；15+“系统设置 → 隐私与安全性 → 仍要打开”）；已签名/公证的 Release 不需要手动放行。
+- macOS Gatekeeper：仅对未配置 Developer ID/公证的 ad-hoc 应用，需按系统版本放行（13/14 右键“打开”；15+“系统设置 → 隐私与安全性 → 仍要打开”）；已在本地完成签名/公证的包不需要手动放行。
 - 下载目录指向不可写路径后，启动仍停留在登录页，点击下载目录显示“无法创建或访问下载目录…”。
 - 顶部“导入会话”：选择一个有效 CLI `session.json` 后进入课程库。
 - WebVPN 弹窗：顶部/登录页入口、统一认证与 ticket 导入切换、短信步骤、状态检查、启用/关闭透传、退出；无效 ticket 应显示明确错误且不启用透传。凭据仅在 `webvpn.bin`，不出现于日志/渲染状态。
@@ -179,7 +179,7 @@ npm run dist:win:portable    # 仅兼容用途：需要可写 TEMP 的旧式单�
 
 - PR/main：`.github/workflows/ci.yml` 构建解包目录和 NSIS 安装包，执行 ASAR/布局检查与最终应用实际启动冒烟。
 - 标签发布：`.github/workflows/release.yml`，运行环境为 `windows-latest` + Node.js 24；默认发布安装包、绿色 ZIP 和各自 `.sha256`，不再上传 portable。
-- `workflow_dispatch` 可填写已有标签并只保留 Actions artifacts，勾选 `publish` 后才上传到 Release。Windows 与 macOS 证书状态独立判断，具体 Secrets、验签范围与预发布规则见 [发布流程](releasing.md)。
+- `workflow_dispatch` 可填写已有标签并只保留 Actions artifacts，勾选 `publish` 后才上传到 Release。GitHub 仅运行 Windows + Python，macOS 不再执行 CI/CD；Windows 签名 Secrets、验签范围与预发布规则见 [发布流程](releasing.md)。
 
 ### macOS（v0.5.0，Apple Silicon arm64）
 
@@ -192,7 +192,7 @@ npm run dist:mac    # release/BUCT-SmartClass-0.5.0-macOS-arm64.dmg + .zip
 
 - 两条命令都会先运行 `predist:mac` / `prepack:mac` 的 `sh ../scripts/fetch-mac-media-tools.sh`，作为发布硬门槛。
 - 媒体工具脚本从 Martin Riedl 固定 build `1795207104_9.1` 下载 `ffmpeg.zip` / `ffprobe.zip`，校验固定 SHA-256 后解到被 Git 忽略的 `desktop/build/macos-arm64/`；检查 `-version` 必须含 `--enable-gpl`、`--enable-version3` 且不含 `--enable-nonfree`，`file` 为 arm64，`otool -L` 无非系统动态库；生成 `LICENSE.txt`、`SOURCE-OFFER.txt`、`VERSION.txt`。任一检查失败即非零退出，不回退到 `ffmpeg-static`。
-- `build.mac`：`target` 为 `dmg`+`zip`、`arch: arm64`、`artifactName: BUCT-SmartClass-${version}-macOS-${arch}.${ext}`、`minimumSystemVersion: 13.0`；默认未配置证书时为 `identity: "-"`（ad-hoc）、`hardenedRuntime: false`、`gatekeeperAssess: false`、`notarize: false`，Release 配置 Developer ID 后会启用签名、Hardened Runtime 与公证。不生成 x64/Universal。
+- `build.mac`：`target` 为 `dmg`+`zip`、`arch: arm64`、`artifactName: BUCT-SmartClass-${version}-macOS-${arch}.${ext}`、`minimumSystemVersion: 13.0`；默认未配置证书时为 `identity: "-"`（ad-hoc）、`hardenedRuntime: false`、`gatekeeperAssess: false`、`notarize: false`，维护者可在本地配置 Developer ID、Hardened Runtime 与公证，GitHub 不再处理这些步骤。不生成 x64/Universal。
 - `build.mac.files` 排除 `node_modules/ffmpeg-static` 与 `node_modules/ffprobe-static`；`extraResources` 把 `build/macos-arm64` 中的 `ffmpeg`、`ffprobe`、`LICENSE.txt`、`SOURCE-OFFER.txt`、`VERSION.txt` 复制到 `Contents/Resources/media-tools/`；`binaries` 指定两个媒体工具以纳入签名。
 - 图标复用 `assets/icon.png`（512×512），electron-builder 自动生成 ICNS；若 26.x 未自动生成，用 `sips`/`iconutil` 生成 `assets/icon.icns` 并在 `build.mac.icon` 指向它。
 - `asarUnpack`、许可证 `extraResources`（`LICENSE`、`THIRD_PARTY_NOTICES.md`、`third_party/licenses/`）与 Windows 配置保持。
@@ -293,7 +293,7 @@ Skill 辅助脚本新增/修改后至少执行一次 PowerShell 语法解析（`
    git tag -a v<version> -m "v<version>"
    git push origin v<version>
    ```
-7. 统一 `.github/workflows/release.yml` 汇集并校验 Windows、macOS、Python 和许可证资产，生成 `SHA256SUMS.txt` 后发布。不要再用旧的 `Windows Release` 工作流或手工拼接不同次构建的产物。
+7. 统一 `.github/workflows/release.yml` 汇集并校验 Windows、Python 和通用许可证资产，生成 `SHA256SUMS.txt` 后发布。macOS 不由该工作流构建，使用本地 `npm run dist:mac` 产物单独验收与分发；不要混用不同次构建的产物。
 8. 验证 `gh release view v<version> --json url,isDraft,isPrerelease,assets`：资产完整且非 0，签名状态与 pre-release 标记一致；从 Release 重新下载 Windows setup/ZIP，核对 SHA-256，并在普通交互式 Windows 上补做默认数据目录和快捷方式启动。
 
 ## 9. Git 与发布卫生
@@ -308,7 +308,7 @@ Skill 辅助脚本新增/修改后至少执行一次 PowerShell 语法解析（`
   git grep -n -I -E '<真实姓名>|<学号>|<账号ID>' # 替换成需要检查的字段；应无输出
   ```
   以及测试命令。
-- 发布页与仓库必须保留 `LICENSE`、`THIRD_PARTY_NOTICES.md`、`third_party/licenses/ffmpeg-GPL-3.0.txt`；macOS 发布包还必须保留 `Contents/Resources/media-tools/LICENSE.txt`、`SOURCE-OFFER.txt` 与 `VERSION.txt`，Release 附件包含 `BUCT-SmartClass-0.5.0-FFmpeg-SOURCE-OFFER.txt`。
+- 发布页与仓库必须保留 `LICENSE`、`THIRD_PARTY_NOTICES.md`、`third_party/licenses/ffmpeg-GPL-3.0.txt`；macOS 本地发行包还必须保留 `Contents/Resources/media-tools/LICENSE.txt`、`SOURCE-OFFER.txt` 与 `VERSION.txt`，并由维护者随包提供 `BUCT-SmartClass-0.5.0-FFmpeg-SOURCE-OFFER.txt`，不再进入 Windows-only GitHub Release。
 
 ## 10. 贡献代码的约定
 

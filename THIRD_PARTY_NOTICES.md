@@ -25,7 +25,7 @@ macOS v0.5.0 不采用 `ffmpeg-static` 的 darwin 构建，而由 `scripts/fetch
 - 上游构建脚本：<https://git.martin-riedl.de/ffmpeg/build-script>
 - 源码请求入口：<https://github.com/JackWPP/buct-smartclass/issues>
 - 脚本校验下载 SHA-256、`-version` 中的 `--enable-gpl` 与 `--enable-version3` 且必须不含 `--enable-nonfree`、`file` 为 arm64、`otool -L` 仅依赖系统路径（`/usr/lib/`、`/System/Library/`）；校验失败会中止打包。
-- 随包保存 `Contents/Resources/media-tools/VERSION.txt`（两个二进制的完整 `-version`）、`LICENSE.txt`（GPLv3 文本）与 `SOURCE-OFFER.txt`（固定 URL/SHA、配置、源码与构建脚本、Issue 入口）。GitHub Release 另附 `BUCT-SmartClass-0.5.0-FFmpeg-SOURCE-OFFER.txt`。
+- 随包保存 `Contents/Resources/media-tools/VERSION.txt`（两个二进制的完整 `-version`）、`LICENSE.txt`（GPLv3 文本）与 `SOURCE-OFFER.txt`（固定 URL/SHA、配置、源码与构建脚本、Issue 入口）。macOS 本地发行时另附 `BUCT-SmartClass-0.5.0-FFmpeg-SOURCE-OFFER.txt`；Windows-only GitHub Release 不包含该 macOS 专用文件。
 - macOS 包内 FFmpeg/FFprobe 的实际版本为 **9.1**（GPLv3）；Windows 安装包/绿色版的 6.1.1 版本号不适用于 macOS 包。
 
 ## 发行包合规说明

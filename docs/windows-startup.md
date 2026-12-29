@@ -158,7 +158,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-windows-insta
 [Convert]::ToBase64String([IO.File]::ReadAllBytes('C:\secure\codesign.pfx')) | Set-Clipboard
 ```
 
-工作流将 Windows 与 macOS 签名状态分开判断。只配置 Windows 证书也会执行并验证 Windows 签名，不再要求七个平台的 Secret 全部存在。配置证书后：
+GitHub Release 目前只构建 Windows 与 Python，因此签名门禁只判断 `WINDOWS_*` 两项 Secret；macOS 的签名/公证完全由维护者本地处理，不进入仓库 CI。配置 Windows 证书后：
 
 - electron-builder 使用 SHA-256 和 RFC 3161 时间戳签名；
 - 验证外层安装包，以及安装生命周期中实际落地的卸载器；
@@ -175,7 +175,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-windows-insta
 - 只签外层 setup.exe：安装后的核心和绿色启动器仍可能显示未签名，必须全部覆盖。
 - 让用户关闭 SmartScreen、安装陌生根证书或关闭安全软件：不属于本项目的修复方案。
 
-没有证书时仍可构建和运行，Release 会明确标为“含未签名平台预发布”。此时 SmartScreen 的“未知发布者”是签名信任问题，不等同于启动器崩溃；核对来源与 SHA-256 后是否继续由用户决定。
+没有 Windows 证书时仍可构建和运行，Release 会明确标为“Windows 未签名预发布”。此时 SmartScreen 的“未知发布者”是签名信任问题，不等同于启动器崩溃；核对来源与 SHA-256 后是否继续由用户决定。
 
 ## 6. 故障分类
 
@@ -196,7 +196,7 @@ Agent/CI 启动与普通桌面双击还必须分开判断：某些自动化执�
 | 平台 | 桌面端 | CLI / Agent Skill | 当前边界 |
 |---|---|---|---|
 | Windows 10/11 x64 | NSIS 安装包、绿色 ZIP；原生启动器处理高完整性/UAC 环境 | `sc.cmd` / `python smartclass.py` | 本轮重点验收对象；不声称支持 ARM64 或 32 位 |
-| macOS 13+ Apple Silicon | DMG/ZIP，系统 Keychain、菜单/Dock 与独立媒体工具 | `./sc` / `python3 smartclass.py` | 当前仅 arm64；公开旧构建的签名/公证状态以 Release 为准 |
+| macOS 13+ Apple Silicon | 本地 DMG/ZIP，系统 Keychain、菜单/Dock 与独立媒体工具 | `./sc` / `python3 smartclass.py` | 当前仅 arm64；GitHub 不再运行 macOS CI/CD，构包、签名、公证与发行由维护者本地完成 |
 | macOS/Linux/WSL CLI | 不要求 Electron | `./sc`，优先项目 uv 环境，回退 Python 3.10+ | 核心网络、下载和续传逻辑跨平台；GUI 不承诺 Linux 发行包 |
 
-Windows 原生启动器只在 Windows 打包命令中编译，macOS 继续走独立 `dist:mac` 与媒体工具获取脚本；平台差异不应渗入课程解析、下载和媒体缓存核心。CI/Release 分别构建 Windows 与 macOS，Python 测试和 wheel/sdist 独立验收。新增平台时必须先明确工作区、媒体工具、签名和真实启动验收，不能只改产物扩展名。
+Windows 原生启动器只在 Windows 打包命令中编译，macOS 继续走独立 `dist:mac` 与媒体工具获取脚本；平台差异不应渗入课程解析、下载和媒体缓存核心。GitHub CI/Release 构建 Windows 和 Python，macOS 只保留本地手动构建。新增平台时必须先明确工作区、媒体工具、签名和真实启动验收，不能只改产物扩展名。

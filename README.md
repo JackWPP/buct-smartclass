@@ -43,7 +43,7 @@
 
 | 你是…… | 推荐入口 | 你能得到 |
 |---|---|---|
-| **普通同学 / 不想碰命令行** | **Electron 桌面端** · [Releases](https://github.com/JackWPP/buct-smartclass/releases/tag/v0.5.0)：macOS arm64 DMG/ZIP，Windows 安装包（新流程）/绿色 ZIP | 图形化扫码登录、WebVPN 统一认证/短信 2FA/ticket 导入、搜索、收藏、选轨、下载队列、暂停续传、播放 |
+| **普通同学 / 不想碰命令行** | **Electron 桌面端** · [Releases](https://github.com/JackWPP/buct-smartclass/releases/tag/v0.5.0)：Windows 安装包/绿色 ZIP；macOS 由维护者本地打包 DMG/ZIP | 图形化扫码登录、WebVPN 统一认证/短信 2FA/ticket 导入、搜索、收藏、选轨、下载队列、暂停续传、播放 |
 | **开发者 / 自动化脚本** | **Python CLI** · `sc.cmd`（Win）/ `./sc`（macOS、Linux）/ `smartclass.py` · [CLI 手册](docs/cli.md) | 无需 Node；终端完成扫码、WebVPN、收藏、列表、解析、续传、合并与校验 |
 | **AI Agent 使用者** | **Agent Skill** · `skills/buct-smartclass/` · [Skill 说明](docs/agent-skill.md) | Agent 按标准工作流自动跑完，仅在扫码时请你确认一次 |
 
@@ -121,7 +121,7 @@
 ### 📦 开箱即用的交付
 
 - **Windows 10/11 x64（当前源码）**：默认构建 NSIS 安装包与绿色 ZIP，内置 Electron + FFmpeg + FFprobe；安装后或完整解压后双击 `BUCT-SmartClass.exe`。旧式单文件 portable 不再作为默认发布产物。
-- **macOS Apple Silicon（v0.5.0）**：`BUCT-SmartClass-0.5.0-macOS-arm64.dmg` 与 `.zip`，面向 macOS 13+ arm64；内置 Electron 与 FFmpeg/FFprobe 9.1（GPLv3）。签名/公证状态以 Release 为准；未配置 Developer ID 时为 ad-hoc 签名、未公证，首次打开需按 Gatekeeper 指引放行。
+- **macOS Apple Silicon（v0.5.0）**：通过 `npm run dist:mac` 在本地生成 `BUCT-SmartClass-0.5.0-macOS-arm64.dmg` 与 `.zip`，面向 macOS 13+ arm64；内置 Electron 与 FFmpeg/FFprobe 9.1（GPLv3）。GitHub 不再构建 macOS，签名、公证和分发由维护者本地完成。
 - **Agent Skill**：标准 `SKILL.md` + CLI 参考 + 后台扫码/只读校验脚本 + 幂等安装器；安装到 `~/.agents/skills/buct-smartclass` 即可被发现。
 - **许可证透明**：原创代码/文档采用 MITNC-1.0；第三方组件许可文本随仓库与 Release 分发。
 
@@ -137,14 +137,14 @@
 
 **macOS 13+ Apple Silicon（v0.5.0）**
 
-1. 在 Releases 下载 `BUCT-SmartClass-0.5.0-macOS-arm64.dmg`（或 `.zip`），可用 `shasum -a 256 -c` 核对同页校验文件。
+1. 在 macOS arm64 上执行 `cd desktop && npm ci && npm run dist:mac`，生成 `release/BUCT-SmartClass-0.5.0-macOS-arm64.dmg` 与 `.zip`；GitHub Release 不再提供 macOS 资产。
 2. 打开 DMG，将 `BUCT SmartClass.app` 拖入“应用程序”；首次启动若被 Gatekeeper 拦截：
    - macOS 13 / 14：在“应用程序”中右键点击应用 →“打开”→ 再次确认“打开”。
    - macOS 15 及以上：打开“系统设置 → 隐私与安全性”，在“已阻止打开”处点击“仍要打开”。
 3. 用手机智慧课堂扫码并确认；随后搜索课程 → 点击卡片 → 选下载内容 → 加入下载队列。
 4. 校外/直连受限：点击顶部 **WebVPN**，用统一身份认证或浏览器 ticket 导入完成一次认证。
 
-> macOS 未配置 Developer ID/公证时为 **ad-hoc 签名、未公证**；配置后由 Release 工作流验证签名与公证。请仅从本仓库 Release 下载并核对校验值。Windows 新流程支持在配置可信 Authenticode 证书后自动完整签名；没有证书时会如实标为未签名预发布，详见 [桌面端用户指南](docs/user-guide.md) 与 [Windows 专项说明](docs/windows-startup.md)。
+> macOS 默认未配置 Developer ID/公证时为 **ad-hoc 签名、未公证**；签名、公证与本地校验由维护者负责。Windows 新流程支持在配置可信 Authenticode 证书后自动完整签名；没有证书时会如实标为未签名预发布，详见 [桌面端用户指南](docs/user-guide.md) 与 [Windows 专项说明](docs/windows-startup.md)。
 
 ### 方式 B：从源码运行 / 构建
 
@@ -318,7 +318,7 @@ flowchart LR
 - 桌面端会话与 WebVPN 凭据各自独立；WebVPN 过期时需重新认证/导入 ticket，退出 WebVPN 不会退出智慧课堂账号。
 - 不支持：带播放密码/答题的录播、纯云端点播（无本地分段）、仅提供 `DownFileUrl` 的资源。
 - 仅适配 `buct.smartclass.cn` 当前接口；站点升级可能需要更新 CSRF 或解析逻辑。
-- macOS 仅提供 Apple Silicon（arm64），不提供 Intel/Universal 构建；未配置 Developer ID/公证时为 ad-hoc 签名、未公证。Windows 提供安装包与绿色 ZIP；未配置可信 Authenticode 证书时仍可能提示未知发布者。
+- macOS 仅提供 Apple Silicon（arm64）本地构建，不提供 Intel/Universal 构建，也不再由 GitHub 生成发行资产；默认 ad-hoc 签名、未公证。Windows 提供安装包与绿色 ZIP；未配置可信 Authenticode 证书时仍可能提示未知发布者。
 - macOS 版使用随包的 FFmpeg/FFprobe 9.1 arm64（GPLv3、无 nonfree 配置）；Windows 安装包/绿色版使用 `ffmpeg-static` 的 FFmpeg 6.1.1。两者均不修改媒体二进制。
 - CLI 在源码检出中仍使用仓库 `.smartclass/`；通过 wheel 安装时改用各平台用户数据目录，不写入安装目录。
 

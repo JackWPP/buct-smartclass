@@ -253,7 +253,7 @@ flowchart LR
 | AI 摘要缓存/设置 | `userData/data/summaries.json`、`summary-settings.json` | 中（课堂摘要、模型/端点） | 摘要可能含课堂内容；不含 API Key |
 | AI API Key | `userData/data/summary-key.bin` | 高 | `safeStorage` 加密；可选；仅主进程读取 |
 | 桌面设置 | `userData/data/settings.json` | 低 | 保存目录、`webvpnEnabled`、`progressivePlayback`、`autoplayNext` |
-| Release 二进制 | GitHub Releases | 公开/预发布取决于证书状态 | Windows 当前为安装包 + 绿色 ZIP，可配置 Authenticode；macOS arm64 DMG/ZIP 在未配置 Developer ID/公证时为 ad-hoc 签名、未公证；均内置媒体工具（macOS 为 FFmpeg/FFprobe 9.1，附 `SOURCE-OFFER.txt`） |
+| Release 二进制 | GitHub Releases / macOS 本地发行 | 公开/预发布取决于证书状态 | Windows 当前为安装包 + 绿色 ZIP，可配置 Authenticode；macOS arm64 DMG/ZIP 仅由维护者本地构建，媒体工具附 `SOURCE-OFFER.txt` |
 | CLI 用户数据（wheel） | Windows `%LOCALAPPDATA%\BUCTSmartClass`；macOS `~/Library/Application Support/BUCTSmartClass`；Linux `$XDG_DATA_HOME/BUCTSmartClass` 或 `~/.local/share/BUCTSmartClass` | 中 | 不写入安装目录 |
 
 ## 9. 安全边界与已知限制
@@ -269,7 +269,7 @@ flowchart LR
 - **AI 输出边界**：摘要以 JSON/文本存储，渲染时逐字段 `escapeHtml`，不执行模型输出、不把输出作为指令；AI 调用不提供文件/网络工具。模型与端点由用户配置，默认本机 Magpie。
 - **FFmpeg 参数固定**：通过 `spawn` 参数数组调用，不经过 shell；分段路径由本地文件名生成并转义。
 - **明文缓存**：CLI 会话是明文 JSON，桌面任务/收藏是明文 JSON；请按个人凭据保护，切勿提交或分享。
-- **签名状态**：旧 Windows portable 未签名；当前源码允许配置可信 Authenticode 证书，Release 分别判断 Windows/macOS 签名状态并覆盖安装包、启动器、核心和绿色副本。macOS arm64 未配置 Developer ID/公证时为 ad-hoc 签名、未公证、未启用 Hardened Runtime。没有相应证书时按未签名预发布处理，不把启动故障与 SmartScreen/Gatekeeper 信任提示混为一谈。
+- **签名状态**：旧 Windows portable 未签名；当前源码允许配置可信 Authenticode 证书，Release 分别判断 Windows/macOS 签名状态并覆盖安装包、启动器、核心和绿色副本。macOS arm64 默认 ad-hoc 签名、未公证、未启用 Hardened Runtime，签名/公证改由维护者本地配置与验收。Windows 没有相应证书时按未签名预发布处理，不把启动故障与 SmartScreen/Gatekeeper 信任提示混为一谈。
 - **系统安全存储**：桌面端凭据只写入 `safeStorage` 密文；不可用时失败关闭，不接受旧版 `plain:`/未标记明文文件，也不把凭据暴露给渲染进程。
 - **macOS 媒体工具合规门**：`scripts/fetch-mac-media-tools.sh` 从 Martin Riedl 的固定 build `1795207104_9.1` 下载并校验 SHA-256，要求 configuration 同时含 `--enable-gpl`、`--enable-version3` 且不含 `--enable-nonfree`、arm64、动态库仅系统路径；输出 `LICENSE.txt`、`SOURCE-OFFER.txt`、`VERSION.txt` 随包。不使用 `ffmpeg-static` 的 darwin 构建。
 - **长文件名边界**：Node/Python 两侧对文件名按 UTF-8 字节截断（120/240 上限），不会因字节截断产生无效 UTF-8 或半个代理对。
@@ -302,7 +302,7 @@ Renderer（首屏立即读取 bootstrap 本地快照）
 - **下载与缓存任务**：主进程把引擎填充任务投影为现有 `media:cacheUpdate` 任务结构，支持暂停（取消排队并中止顺序填充）、继续与移除；已完成资源出现在媒体库并可离线播放。新入队的 `DownloadManager` 任务（`engineVersion=2`）改由同一引擎分块取流，完成后用 `exportPart` 写出单段或分段文件，再复用原有 FFmpeg concat 与时长校验；下载进行中可通过 `downloads:playbackSource` 边下边播。升级前已存在的旧任务和分块保留旧实现路径，继续使用 `.part` 断点续传。
 - **笔记与截图**：`notes`/`screenshots` 表只记录时间点、正文与索引；截图文件由主进程调用 FFmpeg 在源视频定位时间点生成 PNG，路径校验限定在 `<userData>/data/screenshots/`。渲染进程只拿令牌/索引和 data URL，不接触任意文件路径。
 - **AI 摘要**：`SummaryService` 现在为每次内容签名建立稳定工作目录，抽帧、转写、画面笔记分别落盘复用；最终章节通过证据编号（`F###`/`T###`）计算并校验时间。摘要任务同时写入 `ai_jobs` 表；本地 whisper.cpp 可执行文件与模型路径可由 `BUCT_WHISPER_CLI`/`BUCT_WHISPER_MODEL` 或用户数据目录约定提供。
-- **发布**：CI 在 PR/main 上跑 Python、桌面单元与 Windows/macOS 构包冒烟；标签发布由统一工作流汇集 Windows 安装包/绿色 ZIP、macOS 安装包和 CLI 包，默认不再发布旧式 portable。详细见 [releasing.md](releasing.md) 与 [windows-startup.md](windows-startup.md)。
+- **发布**：CI 在 PR/main 上跑 Python、Windows/Ubuntu 桌面单元与 Windows 构包冒烟；标签发布由统一工作流汇集 Windows 安装包/绿色 ZIP 和 CLI 包，不再运行 macOS CI/CD。macOS 保留本地构建，详细见 [releasing.md](releasing.md) 与 [windows-startup.md](windows-startup.md)。
 
 - **自动路线恢复**：分块请求在连续网络失败后调用一次轻量 `onTransportFailure` 回调；主进程用 HEAD 探测校园直连，或验证已保存 WebVPN ticket，再切换 `webvpnEnabled`、通知渲染层并刷新媒体签名地址，随后重试原请求。两个方向都受 15 秒冷却保护，避免抖动。
 

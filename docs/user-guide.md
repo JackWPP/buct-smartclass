@@ -26,8 +26,8 @@
 
 **macOS（v0.5.0，Apple Silicon）**
 
-1. 打开 [Releases](https://github.com/JackWPP/buct-smartclass/releases/tag/v0.5.0)，下载 `BUCT-SmartClass-0.5.0-macOS-arm64.dmg`（或 `.zip`）。
-2. 可选：用 Release 中的 `BUCT-SmartClass-0.5.0-macOS-SHA256SUMS.txt` 和 `shasum -a 256 -c` 核对下载完整性。
+1. 在 macOS arm64 上执行 `cd desktop && npm ci && npm run dist:mac`，生成 `release/BUCT-SmartClass-0.5.0-macOS-arm64.dmg` 与 `.zip`；GitHub 不再运行 macOS CI/CD，也不上传这些资产。
+2. 可选：在 `release/` 执行 `shasum -a 256 BUCT-SmartClass-0.5.0-macOS-arm64.dmg BUCT-SmartClass-0.5.0-macOS-arm64.zip > BUCT-SmartClass-0.5.0-macOS-SHA256SUMS.txt`，随后用 `shasum -a 256 -c BUCT-SmartClass-0.5.0-macOS-SHA256SUMS.txt` 核对完整性。
 3. 打开 DMG，将 `BUCT SmartClass.app` 拖入“应用程序”。
 4. 未配置 Developer ID/公证时，程序为 **ad-hoc 签名且未公证**，Gatekeeper 会拦截（已签名/公证的 Release 不需要以下手动放行）：
    - macOS 13 / 14：在“应用程序”中右键点击 `BUCT SmartClass` →“打开”→ 再次确认“打开”。

@@ -28,7 +28,7 @@
 - Windows 默认发布 NSIS 安装包（推荐）与绿色 ZIP，旧式单文件 portable 仅在显式传入 `-IncludePortable` 时构建，不再进入公开 Release；安装包、绿色 ZIP 均生成独立 `.sha256`。
 - Windows x64 发布包只保留 `win32-x64\ffprobe.exe`；`build.files` 与 `win.files` 同时排除构建目录和测试，修复整套自定义 Electron 被重复打入 ASAR 的回归（本次从约 378 MB 降回约 2.55 MB），安装包由约 281 MB 降至约 153 MB。
 - `sc-gui.cmd` 明确作为仓库开发辅助入口，依次尝试 `release\win-unpacked`、版本化绿色目录、旧 portable，最后回退 Electron 开发版；不再声称它优先选择最新便携版。
-- Windows 与 macOS 签名状态独立判断；Windows 配置证书后使用 SHA-256 + RFC 3161 时间戳，并验证安装包、启动器、核心与绿色副本，不再固定 `signExecutable: false`。
+- GitHub CI/Release 仅负责 Windows + Python；macOS 应用与本地 `dist:mac` 脚本保留，但不再运行 macOS CI/CD，不再由 GitHub 上传 DMG/ZIP 或处理 Apple 签名/公证，改由维护者本地验收与分发。Windows 配置证书后使用 SHA-256 + RFC 3161 时间戳，并验证安装包、启动器、核心与绿色副本，不再固定 `signExecutable: false`。
 
 ### Fixed
 

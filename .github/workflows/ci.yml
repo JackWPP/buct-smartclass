@@ -89,7 +89,6 @@ jobs:
       matrix:
         os:
           - windows-latest
-          - macos-latest
           - ubuntu-latest
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
@@ -116,31 +115,6 @@ jobs:
       - name: Run upstream fixture tests
         working-directory: desktop
         run: node --test tests/upstream-fixture.test.js
-
-  macos_arch:
-    name: Detect macOS runner architecture
-    runs-on: macos-latest
-    timeout-minutes: 5
-    outputs:
-      arm64: ${{ steps.arch.outputs.arm64 }}
-    steps:
-      - name: Detect architecture
-        id: arch
-        shell: bash
-        run: |
-          set -euo pipefail
-          arch="$(uname -m)"
-          echo "macOS runner architecture: $arch"
-          if [ "$arch" = "arm64" ]; then
-            echo "arm64=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "arm64=false" >> "$GITHUB_OUTPUT"
-            {
-              echo "### macOS packaging smoke skipped"
-              echo ""
-              echo "The macOS package config and fetch-mac-media-tools.sh require Apple Silicon (arm64), but this runner reports: $arch. The package-macos job is skipped; this is not a passing package result."
-            } >> "$GITHUB_STEP_SUMMARY"
-          fi
 
   package-windows:
     name: Windows unpacked packaging smoke
@@ -234,84 +208,5 @@ jobs:
             artifacts/ci/windows-pack-smoke.txt
             artifacts/ci/windows-startup.json
             artifacts/ci/windows-installer.json
-          if-no-files-found: error
-          retention-days: 7
-
-  package-macos:
-    name: macOS arm64 packaging smoke
-    needs:
-      - desktop-tests
-      - macos_arch
-    # 媒体工具获取脚本与 mac 构包配置只支持 arm64；非 arm64 runner 上整个 job 跳过。
-    if: ${{ success() && needs.macos_arch.outputs.arm64 == 'true' }}
-    runs-on: macos-latest
-    timeout-minutes: 45
-    steps:
-      - name: Confirm arm64 runner
-        shell: bash
-        run: |
-          set -euo pipefail
-          arch="$(uname -m)"
-          if [ "$arch" != "arm64" ]; then
-            echo "::error::package-macos requires an arm64 runner, but this runner reports: $arch"
-            exit 1
-          fi
-          echo "Runner architecture: $arch"
-
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-          cache: npm
-          cache-dependency-path: desktop/package-lock.json
-
-      - name: Install desktop dependencies
-        working-directory: desktop
-        run: npm ci
-
-      # npm 会先执行 prepack:mac（固定版本 FFmpeg/FFprobe 的下载与校验），再生成 arm64 解包目录。
-      - name: Build unpacked macOS app
-        working-directory: desktop
-        run: npm run pack:mac
-
-      - name: Verify macOS app bundle and media tools
-        shell: bash
-        run: |
-          set -euo pipefail
-          app='release/mac-arm64/BUCT SmartClass.app'
-          if [ ! -d "$app" ]; then
-            echo "::error::Expected app bundle was not produced: $app"
-            exit 1
-          fi
-          for tool in ffmpeg ffprobe; do
-            binary="$app/Contents/Resources/media-tools/$tool"
-            if [ ! -f "$binary" ] || [ ! -x "$binary" ]; then
-              echo "::error::Missing or non-executable packaged media tool: $binary"
-              exit 1
-            fi
-            "$binary" -version > /dev/null
-            echo "Verified executable media tool: $binary"
-          done
-          mkdir -p artifacts/ci
-          {
-            echo "app=$app"
-            echo "runner_arch=$(uname -m)"
-            for tool in ffmpeg ffprobe; do
-              binary="$app/Contents/Resources/media-tools/$tool"
-              sha256="$(shasum -a 256 "$binary" | awk '{print $1}')"
-              echo "$tool sha256=$sha256"
-            done
-          } > artifacts/ci/macos-pack-smoke.txt
-          cat artifacts/ci/macos-pack-smoke.txt
-
-      - name: Upload macOS smoke receipt
-        if: success()
-        uses: actions/upload-artifact@v4
-        with:
-          name: macos-pack-smoke
-          path: artifacts/ci/macos-pack-smoke.txt
           if-no-files-found: error
           retention-days: 7

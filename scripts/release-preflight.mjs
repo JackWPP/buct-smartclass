@@ -161,8 +161,6 @@ function buildManifest({ pkg, project, tag, version, notes, sources, requireInst
 
   const baseVars = { version, productName, name: pkg.name || productName, winExecutableName };
   const expand = (template, vars) => safeFilename(expandTemplate(template, vars), 'artifactName');
-  const genericTemplate = firstString(build.artifactName) || '${productName}-${version}.${ext}';
-
   const zipName = safeFilename(`${winExecutableName}-${version}-win-x64.zip`, 'Windows ZIP 文件名');
 
   const installerScriptConfigured = Boolean(
@@ -187,19 +185,12 @@ function buildManifest({ pkg, project, tag, version, notes, sources, requireInst
   const installerTemplate = firstString(build.nsis?.artifactName) || '${winExecutableName}-${version}-win-x64-setup.${ext}';
   const installerName = expand(installerTemplate, { ...baseVars, arch: 'x64', ext: 'exe' });
 
-  const macTemplate = firstString(build.mac?.artifactName, genericTemplate);
-  const dmgName = expand(macTemplate, { ...baseVars, arch: 'arm64', ext: 'dmg' });
-  const macZipName = expand(macTemplate, { ...baseVars, arch: 'arm64', ext: 'zip' });
-
   if (!project.name) throw new Error('pyproject.toml [project].name 缺失，无法推算 Python 资产名');
   const normalizedProjectName = project.name.toLowerCase().replace(/[-_.]+/g, '_');
   const wheelName = safeFilename(`${normalizedProjectName}-${version}-py3-none-any.whl`, 'wheel 文件名');
   const sdistName = safeFilename(`${normalizedProjectName}-${version}.tar.gz`, 'sdist 文件名');
 
-  const sourceOfferName = safeFilename(`${winExecutableName}-${version}-FFmpeg-SOURCE-OFFER.txt`, 'FFmpeg SOURCE-OFFER 文件名');
   const checksumName = 'SHA256SUMS.txt';
-  const macChecksumName = safeFilename(`${winExecutableName}-${version}-macOS-SHA256SUMS.txt`, 'macOS 校验文件名');
-  const sourceOfferPath = 'desktop/build/macos-arm64/SOURCE-OFFER.txt';
 
   const legal = [
     { id: 'license', sourcePath: 'LICENSE', name: 'LICENSE' },
@@ -215,17 +206,12 @@ function buildManifest({ pkg, project, tag, version, notes, sources, requireInst
   const assets = [
     { id: 'windows-installer', platform: 'windows', kind: 'primary', name: installerName, buildPath: `${outputRel}/${installerName}` },
     { id: 'windows-zip', platform: 'windows', kind: 'primary', name: zipName, buildPath: `${outputRel}/${zipName}` },
-    { id: 'macos-dmg', platform: 'macos', kind: 'primary', name: dmgName, buildPath: `${outputRel}/${dmgName}` },
-    { id: 'macos-zip', platform: 'macos', kind: 'primary', name: macZipName, buildPath: `${outputRel}/${macZipName}` },
-    { id: 'macos-checksums', platform: 'macos', kind: 'primary', name: macChecksumName, buildPath: `${outputRel}/${macChecksumName}` },
     { id: 'python-wheel', platform: 'python', kind: 'primary', name: wheelName, buildPath: `${outputRel}/${wheelName}` },
     { id: 'python-sdist', platform: 'python', kind: 'primary', name: sdistName, buildPath: `${outputRel}/${sdistName}` },
-    { id: 'macos-source-offer', platform: 'macos', kind: 'legal', name: sourceOfferName, buildPath: sourceOfferPath },
   ];
   assertUniqueNames([...assets.map((asset) => asset.name), ...legal.map((entry) => entry.name), checksumName]);
 
   const greenDir = `desktop/build/windows-green/${winExecutableName}-${version}-win-x64`;
-  const macAppPath = `${outputRel}/mac-arm64/${productName}.app`;
 
   return {
     tag,
@@ -241,7 +227,6 @@ function buildManifest({ pkg, project, tag, version, notes, sources, requireInst
       buildPath: `${outputRel}/${installerName}`,
     },
     checksumFile: checksumName,
-    macChecksumFile: macChecksumName,
     assets,
     legal,
     windows: {
@@ -252,10 +237,6 @@ function buildManifest({ pkg, project, tag, version, notes, sources, requireInst
       launcherPath: `${greenDir}/${winExecutableName}.exe`,
       packagedExePath: `${greenDir}/${winExecutableName}-Electron.exe`,
       greenMarkerPath: `${greenDir}/.buct-green`,
-    },
-    macos: {
-      appPath: macAppPath,
-      sourceOfferPath,
     },
     warnings,
   };

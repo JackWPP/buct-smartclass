@@ -2,7 +2,7 @@
 
 欢迎使用 **BUCT 智慧课堂 · Classroom Recast**。项目提供三种互补的使用方式：面向普通用户的 Electron 桌面端、面向自动化的 Python CLI，以及让 AI Agent 端到端执行流程的 Agent Skill。
 
-> 当前版本：**v0.5.0**。Windows 默认提供安装包与绿色 ZIP，macOS 提供 Apple Silicon DMG/ZIP，CLI 提供 wheel/sdist；实际签名与预发布状态以 Release 页面为准。启动、签名与发布流程见 [Windows 专项说明](windows-startup.md)。许可证：[MIT + NO CLAUDE（MITNC-1.0）](../LICENSE)
+> 当前版本：**v0.5.0**。GitHub Release 提供 Windows 安装包/绿色 ZIP 与 CLI wheel/sdist；macOS 由维护者本地生成 Apple Silicon DMG/ZIP，不走 GitHub CI/CD。Windows 签名与预发布状态以 Release 页面为准。启动、签名与发布流程见 [Windows 专项说明](windows-startup.md)。许可证：[MIT + NO CLAUDE（MITNC-1.0）](../LICENSE)
 
 ## 我是新用户，从这里开始
 

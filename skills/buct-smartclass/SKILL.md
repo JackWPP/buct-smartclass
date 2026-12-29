@@ -24,7 +24,7 @@ description: "使用本仓库的 BUCT 智慧课堂 CLI（sc.cmd / ./sc / python 
 
 ## 配套桌面 GUI（面向不写命令的用户）
 
-- 用户明确要“打开界面/点几下下载/管理收藏”时，Windows 可运行仓库根的 `sc-gui.cmd`（依次尝试 `release\win-unpacked`、版本化绿色目录、旧 portable，最后启动 `desktop` 的 Electron 开发版）；macOS 13+ Apple Silicon 使用 v0.5.0 的 `BUCT-SmartClass-0.5.0-macOS-arm64.dmg`/`.zip`（未配置 Developer ID/公证时为 ad-hoc 签名、未公证；此时 Gatekeeper 13/14 右键“打开”，15+“系统设置 → 隐私与安全性 → 仍要打开”）。自动化全流程仍用本 Skill 的 CLI 步骤，不依赖 GUI。
+- 用户明确要“打开界面/点几下下载/管理收藏”时，Windows 可运行仓库根的 `sc-gui.cmd`（依次尝试 `release\win-unpacked`、版本化绿色目录、旧 portable，最后启动 `desktop` 的 Electron 开发版）；macOS 13+ Apple Silicon 在本地执行 `cd desktop && npm ci && npm run dist:mac` 生成 v0.5.0 的 DMG/ZIP（GitHub 不再运行 macOS CI/CD；默认 ad-hoc 签名、未公证时，Gatekeeper 13/14 右键“打开”，15+“系统设置 → 隐私与安全性 → 仍要打开”；签名/公证由维护者本地配置）。自动化全流程仍用本 Skill 的 CLI 步骤，不依赖 GUI。
 - Electron 界面提供：扫码登录、导入本 CLI 的 `.smartclass/session.json`、课程搜索、收藏、主画面/课件录屏/全部机位选择、下载队列、暂停/继续、播放与打开文件夹。macOS 支持 `Cmd+F`/`Cmd+W`/`Cmd+Q`（退出时暂停活动任务）等快捷键。
 - 桌面端有自己的运行数据目录（Electron `userData/data`：加密的 `session.bin`、`webvpn.bin`、`favorites.json`、`downloads.json`、`settings.json`；Windows 安装版 `%APPDATA%\buct-smartclass-desktop\data`、绿色版 `userdata\data`，macOS `~/Library/Application Support/BUCT SmartClass/data`，可用 `--data-dir` 覆盖），与仓库 `.smartclass/` 不共享。凭据由 Electron `safeStorage`（Windows DPAPI / macOS Keychain）加密；系统安全存储不可用时拒绝保存（不写明文），旧版 `plain:` 凭据不被接受。界面里“导入会话”读取的是本 CLI 的 `session.json`，不会把它复制到 Git 或日志。桌面端也支持完整 WebVPN：顶部 **WebVPN** 弹窗可完成统一身份认证/短信二次认证或导入浏览器 ticket，认证成功后扫码、列表、解析、下载全链路透传；桌面端与 CLI 的 WebVPN 凭据相互独立。
 - 桌面端改版/打包问题看 `README.md` 的 Desktop 章节与 `docs/windows-startup.md`；CLI 下载、合并与校验的约定仍是本 Skill 的核心。
