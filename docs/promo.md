@@ -1,81 +1,93 @@
-# 分享文案与配图
+# 分享文案与配图 · Paper & Ink
 
-[← 返回文档中心](README.md) · [产品图库](gallery.md)
+[← 返回项目主页](../README.md) · [产品图库](gallery.md)
 
-以下文案可直接复制后按自己的语气调整。发布页：<https://github.com/JackWPP/buct-smartclass/releases/tag/v0.6.0>
+以下文案与当前六页小红书、两张朋友圈图片一一对应。下载与版本信息以 **[最新 Release](https://github.com/JackWPP/buct-smartclass/releases/latest)** 的实际资产和验收说明为准。
 
 ## 小红书 · 六页连载
 
 ### 标题
 
-一学期录播，变成能回跳的复习库
+一天的课，一次学完｜把录播读成自己的知识
 
 ### 正文
 
 ```text
-复习一门长课，最花时间的往往不是理解，而是反复拖进度条、找老师刚刚讲过的那句话。
+复习录播最耗时间的，往往不是理解，而是找课、逐节点、反复拖进度条，再把笔记搬到另一个软件。
 
-所以我们做了 Classroom Recast，把 BUCT 智慧课堂的录播接入一套完整的复习工作流：
+Classroom Recast 把这些步骤放进一个纸墨风学习工作台：
 
-1. 先把上课变得顺手
-教师画面和课件录屏可以切换、聚合、对照，还支持在线播放、WebVPN、倍速、AB 循环和时间点预览。
+1. 一天的课，一组处理
+同一天的三节课自动聚合，可以整天连播，也可以一次加入下载或免下载转写总结。
 
-2. 用 ASR 和总结整理知识
-TinyASR / SenseVoice 在本地完成转写，也可以用 DeepSeek 校订术语。章节、知识点、术语和自测题都会和原句、课件帧建立联系。
+2. 五个页签，把课堂读薄
+AI 导读、笔记与截图、可搜索逐字稿、交互思维导图、自测与问答共享同一条时间轴。原句 T… 和课件帧 F… 都能回跳核对。
 
-3. 为复习收藏、打标签、下载和续传
-喜欢的课可以收藏，难点、重点、待复习可以打标签。普通下载和播放缓存分开管理，暂停后可以继续，进度保存在本地 SQLite。
+3. 队列挂上，明早接着复习
+下载、分块缓存、转写、总结和导出统一编排。支持暂停恢复、失败重试，以及不强制保存整课的 stream-no-cache 在线处理。
 
-4. 让 Agent 组建整门课的知识库
-通过 CLI 的 sc study list / show / export，其他 Agent 可以读取桌面端已经生成的转写、总结、原句、画面证据和复习状态，继续检索、整理和导出，而不需要重新跑一遍完整课程。
+4. 课程离开播放器，进入自己的知识库
+收藏、标签、时间点笔记和课件截图留在本机。CLI 的 sc study list / show / export 可以读取已有学习成果，导出 Markdown、Obsidian、JSON 或完整学习包，交给外部 Agent 继续整理。
 
-真实长课验收中，最终得到 14 个章节、35 个知识点、32 道自测题，零降级节点。
+支持 Windows NSIS 安装包与 Portable EXE；macOS Apple Silicon 由维护者本地构建分发。CLI 支持 Windows / macOS / Linux。
 
-你可以先在线看课，再让播放器生成带证据的复习笔记，最后导出 Markdown / Obsidian / 完整学习包，或者交给 Agent 继续利用。
+这是独立第三方源码可得项目，仅用于本人有权访问的课程。AI 内容要核对课堂原文。MCP 客户端可通过 shell 工具调用 CLI；项目当前不内置 MCP Server。
 
-这是一个独立第三方开源项目，欢迎试用和提建议。
-
-#北化 #智慧课堂 #数据结构 #复习方法 #开源工具 #学习效率 #AI学习
+#北化 #智慧课堂 #复习方法 #学习效率 #AI学习 #知识库 #开源工具
 ```
+
+> “开源工具”是平台话题标签，不改变许可证事实：项目采用带主体 / 用途排除的 MITNC-1.0，并非 OSI 定义的开源许可证。正式发布时可删去该标签，直接使用 `#源码可得`。
 
 ### 六页配图
 
-1. [封面：一学期录播，变成能回跳的复习库](assets/promo/xiaohongshu-01-cover.png)
-2. [双视角：先把上课这件事，变得顺手](assets/promo/xiaohongshu-02-player.png)
-3. [ASR 与总结：让每句话，都长成复习资料](assets/promo/xiaohongshu-03-asr.png)
-4. [复习管理：收藏、标签、下载，把重点留在自己手里](assets/promo/xiaohongshu-04-review.png)
-5. [证据化复习：每个结论，都能回到那一秒](assets/promo/xiaohongshu-05-evidence.png)
-6. [CLI 与 Agent：把一门课，交给 Agent 建成知识库](assets/promo/xiaohongshu-06-agent.png)
+1. [封面：一天的课，一次学完](assets/promo/xiaohongshu-01-cover.png)
+2. [三节连播，把一天读成一条线](assets/promo/xiaohongshu-02-player.png)
+3. [五个页签，把课堂读薄](assets/promo/xiaohongshu-03-asr.png)
+4. [队列挂上，明早接着复习](assets/promo/xiaohongshu-04-review.png)
+5. [思维导图、自测卡与课程问答](assets/promo/xiaohongshu-05-evidence.png)
+6. [CLI + Agent：进入自己的知识库](assets/promo/xiaohongshu-06-agent.png)
 
 ## 微信朋友圈
 
 ### 正文
 
 ```text
-给智慧课堂的录播加了一套复习工作流：Classroom Recast。
+给智慧课堂录播做了一套纸墨风学习工作台：Classroom Recast。
 
-双视角播放教师画面和课件，支持本地 ASR、证据化总结、收藏、标签、下载与断点续传。复习时可以点击原句或课件帧，回到视频对应的那一刻。
+同一天三节课可以一键连播，也能一次加入下载或免下载转写总结。AI 导读、笔记截图、逐字稿、思维导图、自测问答共用时间轴，结论能回到原句和课件帧。
 
-还有 CLI 和 Agent Skill：sc study list / show / export 可以读取桌面端已经生成的转写、总结和证据图，让 Agent 继续组建整门课的知识库，不用重复生成。
+下载、缓存、转写和导出放进统一任务队列；学习成果还能通过 CLI 导出 Markdown / Obsidian / 完整学习包，交给外部 Agent 继续整理。
 
-支持 Markdown / Obsidian / 完整学习包导出，Windows EXE 可直接运行。
-
-独立第三方开源项目，欢迎试用。
+Windows 提供 NSIS 与 Portable 形态，macOS arm64 和 Python CLI 可按 Release 说明获取。独立第三方项目，仅用于有权访问的课程。
 ```
 
 ### 配图顺序
 
-1. [双视角，看清课堂重点](assets/promo/moments-01-player.png)
-2. [结论，都能回到那一秒](assets/promo/moments-02-review.png)
+1. [一天的课，一次学完](assets/promo/moments-01-player.png)
+2. [每个答案，都能回到那一秒](assets/promo/moments-02-review.png)
 
 ## README 横幅
 
-![Classroom Recast 宣传横幅](assets/promo/readme-banner.jpg)
+![Classroom Recast 纸墨风横幅](assets/promo/readme-banner.jpg)
 
-## 素材说明
+横幅为 **1600×800 JPEG**，六页连载为 **1242×1656 PNG**，两张朋友圈图为 **1080×1080 PNG**。完整源图与逐图说明见 [产品图库](gallery.md)。
 
-- 图片使用新矢量标识与 0.6.0 真实 Electron 界面，不包含二维码。
-- 双视角视频、课件帧、课程卡片和复习示例均为合成内容，不包含真实账号或真实人物。
-- CLI 图片使用实际 `sc study list` 与 `sc study export` 的返回结果，以及真实生成的 Markdown；不把终端输出写成虚构的成功记录。
-- 长课指标来自独立的实际课程验收，与合成界面示例分开说明。
-- 依次运行 `node scripts/render-brand.mjs`、`node scripts/capture-promo.mjs`、`node scripts/capture-cli-promo.mjs`、`node scripts/render-promo.mjs` 可生成全部素材。
+## 素材事实与隐私
+
+- 页面来自真实 React 纸墨 UI；课程、教师字段、日期、教室、进度、笔记、任务、自测和人物全部为合成内容。
+- 视频与证据帧由本地 SVG 生成，再经 FFmpeg 转为合成 MP4 / PNG；没有真实课堂或真实人物。
+- CLI 页的命令和 JSON / Markdown 是实际执行结果，但输入学习成果仍是合成数据。
+- 宣传图不包含二维码、账号、Cookie、学号、真实姓名、真实下载目录或有效媒体地址。
+- AI 页不展示虚构模型指标；合成示例与真实课程验收严格分开。
+- MCP 只描述外部客户端通过 shell 调用 CLI 的接入方式，不宣称仓库自带 MCP Server。
+
+## 重建命令
+
+```bash
+node scripts/render-brand.mjs
+node scripts/capture-promo.mjs
+node scripts/capture-cli-promo.mjs
+node scripts/render-promo.mjs
+```
+
+`render-promo.mjs --only <名称>` 可重建单张。不要提交 `docs/assets/promo/promo.zip`。生成后逐张检查加载状态、文字、裁切与隐私，再用于发布。
