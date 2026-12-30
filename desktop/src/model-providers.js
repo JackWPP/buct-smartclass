@@ -233,6 +233,7 @@ class ModelGateway {
 
   async chat(rawConfig, {
     messages,
+    tools,
     maxTokens = 3000,
     temperature = 0.2,
     json = false,
@@ -253,6 +254,7 @@ class ModelGateway {
     const makeBody = (withJson, tokenLimit) => JSON.stringify({
       model: config.model,
       messages,
+      ...(tools?.length ? { tools } : {}),
       temperature,
       max_tokens: Math.max(1, Math.round(tokenLimit)),
       ...(withJson ? { response_format: { type: 'json_object' } } : {}),
@@ -306,8 +308,12 @@ class ModelGateway {
     if (['length', 'max_tokens'].includes(finishReason.toLowerCase())) {
       throw providerError('模型输出达到长度上限，结果已截断；请减少单块内容或增大输出限制。', 'AI_OUTPUT_TRUNCATED', { finishReason });
     }
-    if (!text) throw providerError('模型没有返回可用的文本内容。', 'AI_EMPTY_RESPONSE');
-    return { text, usage: result.payload?.usage || null, finishReason, jsonMode: usedJsonMode, model: config.model };
+    const toolCalls = tools?.length && choice?.message?.tool_calls;
+    if (!text && !toolCalls?.length) throw providerError('模型没有返回可用的文本内容。', 'AI_EMPTY_RESPONSE');
+    return {
+      text, usage: result.payload?.usage || null, finishReason, jsonMode: usedJsonMode, model: config.model,
+      ...(toolCalls?.length ? { toolCalls } : {}),
+    };
   }
 
   async transcribe(rawConfig, {

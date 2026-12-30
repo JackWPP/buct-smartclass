@@ -240,6 +240,24 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS media_assets_by_updated ON media_assets(updated_at DESC);
   CREATE INDEX IF NOT EXISTS playback_by_updated ON playback(updated_at DESC);
   CREATE INDEX IF NOT EXISTS favorites_by_scope ON favorites(scope_type, created_at DESC);
+  CREATE TABLE IF NOT EXISTS knowledge_docs (
+    id TEXT PRIMARY KEY,
+    scope_type TEXT NOT NULL CHECK(scope_type IN ('meeting','session','day','week','unit','course')),
+    scope_key TEXT NOT NULL,
+    course_key TEXT NOT NULL,
+    course_name TEXT NOT NULL,
+    title TEXT NOT NULL,
+    date_range TEXT NOT NULL,
+    lecture_ids_json TEXT NOT NULL,
+    doc_json TEXT NOT NULL,
+    markdown TEXT NOT NULL,
+    vault_path TEXT NOT NULL,
+    engine TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS knowledge_by_course ON knowledge_docs(course_key, scope_type, scope_key);
+  CREATE INDEX IF NOT EXISTS knowledge_by_updated ON knowledge_docs(updated_at DESC);
 `);
 
 // Idempotent column migration for media_assets.retention
@@ -421,7 +439,67 @@ function screenshotFromRow(row) {
   };
 }
 
+function knowledgeFromRow(row) {
+  if (!row) return null;
+  return {
+    id: row.id, scopeType: row.scope_type, scopeKey: row.scope_key,
+    courseKey: row.course_key, courseName: row.course_name, title: row.title,
+    dateRange: parseJson(row.date_range, row.date_range),
+    lectureIds: parseJson(row.lecture_ids_json, []), doc: parseJson(row.doc_json, null),
+    markdown: row.markdown, vaultPath: row.vault_path, engine: row.engine,
+    createdAt: row.created_at, updatedAt: row.updated_at,
+  };
+}
+
+function knowledgeList({ courseKey, scopeType, scopeKey, limit, offset } = {}, query = '') {
+  const filters = [];
+  const args = [];
+  for (const [column, value] of [['course_key', courseKey], ['scope_type', scopeType], ['scope_key', scopeKey]]) {
+    if (value == null) continue;
+    filters.push(column + ' = ?');
+    args.push(String(value));
+  }
+  if (query) {
+    filters.push("instr(lower(course_name || ' ' || title || ' ' || markdown || ' ' || doc_json), lower(?)) > 0");
+    args.push(query);
+  }
+  const rows = stmt(`SELECT * FROM knowledge_docs ${filters.length ? 'WHERE ' + filters.join(' AND ') : ''}
+    ORDER BY updated_at DESC, id LIMIT ? OFFSET ?`).all(...args,
+    Math.max(1, Math.min(500, Math.trunc(limit) || 100)), Math.max(0, Math.trunc(offset) || 0));
+  return rows.map(knowledgeFromRow);
+}
+
 const methods = {
+  putKnowledgeDoc(input = {}) {
+    const { id, scopeType, scopeKey, courseKey, courseName, title, dateRange, lectureIds, doc,
+      markdown = '', vaultPath = '', engine = '' } = input;
+    if (![id, scopeKey, courseKey, courseName, title].every(cleanText) || !Array.isArray(lectureIds) || !doc) {
+      throw new Error('知识文档缺少必要信息。');
+    }
+    const now = nowIso();
+    stmt(`INSERT INTO knowledge_docs(id, scope_type, scope_key, course_key, course_name, title, date_range,
+      lecture_ids_json, doc_json, markdown, vault_path, engine, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET scope_type=excluded.scope_type, scope_key=excluded.scope_key,
+        course_key=excluded.course_key, course_name=excluded.course_name, title=excluded.title,
+        date_range=excluded.date_range, lecture_ids_json=excluded.lecture_ids_json, doc_json=excluded.doc_json,
+        markdown=excluded.markdown, vault_path=excluded.vault_path, engine=excluded.engine, updated_at=excluded.updated_at`)
+      .run(String(id), scopeType, scopeKey, courseKey, courseName, title, json(dateRange), json(lectureIds),
+        json(doc), markdown, vaultPath, engine, now, now);
+    return methods.getKnowledgeDoc(id);
+  },
+  getKnowledgeDoc(id) {
+    return knowledgeFromRow(stmt('SELECT * FROM knowledge_docs WHERE id=?').get(String(id)));
+  },
+  listKnowledgeDocs(options) {
+    return knowledgeList(options);
+  },
+  searchKnowledgeDocs(query, options) {
+    return knowledgeList(options, cleanText(query));
+  },
+  deleteKnowledgeDoc(id) {
+    return stmt('DELETE FROM knowledge_docs WHERE id=?').run(String(id)).changes > 0;
+  },
   close() {
     stmtCache.clear();
     db.close();

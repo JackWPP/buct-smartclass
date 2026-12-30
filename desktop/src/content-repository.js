@@ -102,6 +102,7 @@ const METHODS = [
   'createPipelineJob', 'updatePipelineJob', 'getPipelineJob', 'listPipelineJobs', 'deletePipelineJob',
   'upsertPipelineJobItem', 'listPipelineJobItems', 'updatePipelineJobItem', 'recoverStalePipelineJobs',
   'putAiState', 'getAiState',
+  'putKnowledgeDoc', 'getKnowledgeDoc', 'listKnowledgeDocs', 'searchKnowledgeDocs', 'deleteKnowledgeDoc',
   'getLibrarySnapshot',
 ];
 
