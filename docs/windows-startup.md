@@ -2,187 +2,148 @@
 
 [← 返回文档中心](README.md)
 
-本文是当前源码的 Windows 启动链路基准。旧文档中“根启动器 + `app\BUCT-SmartClass.exe`”的布局已废弃；新版本使用下述平铺布局。
+当前版本为 **0.6.0**。Windows 主产物是单文件 EXE，绿色 ZIP 是受限环境的回退；不再生成 NSIS 安装器。
 
-## 1. 唯一发布入口：绿色 EXE / ZIP
+## 1. 双击运行的 EXE
 
-当前源码不再生成或分发 NSIS 安装包。绿色版完整解压后直接运行，不写卸载注册信息，也不依赖安装/卸载流程。
+下载 `BUCT-SmartClass-<version>-portable.exe` 与同名 `.sha256`，核对后双击 EXE 即可运行。无需安装、管理员权限或卸载流程，普通用户执行级别为 `user`。
 
-- 启动器和 Electron 核心都纳入签名检查（配置证书时）。
-- 登录态、设置、数据库和播放缓存默认写入绿色目录下的 `userdata\`；下载目录仍默认使用当前用户“下载”下的 `BUCT智慧课堂录播`。
-- 升级先关闭应用并备份 `userdata\`，再使用新绿色目录，不需要卸载旧版。
-- 不提供桌面或开始菜单快捷方式；用户直接打开根目录的 `BUCT-SmartClass.exe`。
+单文件不代表完全没有临时文件：
 
-1. 下载 `BUCT-SmartClass-<version>-win-x64.zip` 及 `.sha256`。
-2. **完整解压**到当前用户可写的目录；不要在 ZIP 预览窗口里直接运行。
-3. 双击根目录的 **`BUCT-SmartClass.exe`**。
+1. NSIS portable 外壳把完整应用解包到当前用户 `%TEMP%` 的唯一 `$PLUGINSDIR/app` 目录。当前 electron-builder 26.18.0 的实现中，`unpackDirName: true` 才会省略 `UNPACK_DIR_NAME` 并使用这个独立目录；`false` 会退化为固定目录名，导致第二实例删除首实例文件。双实例实际验收是这个配置的硬门槛。
+2. 启动器随后拉起解包目录中的 Electron 核心。启动、退出和清理均针对这个实际运行目录验收。
+3. 正常退出时，外壳删除临时解包目录；应用先停止本地 ASR 子进程，再关闭媒体服务与 SQLite。
+4. 登录态、笔记、标签、播放进度、AI 转写/总结与缓存位于 Electron `userData`，不跟随 TEMP 清理。数据库为 `<userData>/data/content.db`，下载视频仍使用用户选择的目录。
 
-目录结构固定为：
+TEMP 必须有足够空间，并允许当前用户写入和执行程序。每次启动都要解包，首次启动可能稍慢。受限环境可使用下节绿色 ZIP，不要直接运行 portable 临时目录里的内部核心。
+
+## 2. 绿色 ZIP 回退
+
+下载 `BUCT-SmartClass-<version>-win-x64.zip` 与 `.sha256`，完整解压到当前用户可写目录，双击根目录 **`BUCT-SmartClass.exe`**。不要在 ZIP 预览窗口内运行，也不要双击 `BUCT-SmartClass-Electron.exe`。
 
 ```text
 BUCT-SmartClass-<version>-win-x64/
 ├─ BUCT-SmartClass.exe             # 对外入口：原生启动器
-├─ BUCT-SmartClass-Electron.exe    # 内部 Electron 核心，不要直接双击
+├─ BUCT-SmartClass-Electron.exe    # 内部 Electron 核心
 ├─ Start-BUCT-SmartClass.cmd       # 诊断备用入口
-├─ .buct-green                     # 启用同目录 userdata 的标记
+├─ .buct-green                     # 启用同目录 userdata
 ├─ resources/
 │  ├─ app.asar
-│  └─ app.asar.unpacked/
+│  └─ app.asar.unpacked/           # 媒体工具、ASR worker 与原生依赖
 ├─ *.dll / *.pak / locales/
-└─ userdata/                       # 首次启动后生成，不应预先存在于 ZIP
+└─ userdata/                       # 首次启动后生成，不会预先打入 ZIP
 ```
 
-绿色版把登录态、设置、媒体库和缓存写入同目录 `userdata\`。升级时先关闭应用，保留并迁移该目录；不要把新版直接解压到旧目录后覆盖数据库文件。
+绿色版把用户数据放在同目录 `userdata/`。升级前关闭应用并备份该目录；不要把新版直接覆盖到正在使用的工作区。portable 使用独立的 Electron `userData`，已有绿色版用户需要迁移数据时应先备份，不要同时让两个版本写同一个数据库。
 
-### 旧式单文件 portable.exe
+## 3. 原生启动器
 
-默认构建和 Release **不再发布** `BUCT-SmartClass-<version>-portable.exe`。只有显式执行以下命令才生成兼容产物：
+两种发布形态都经过同一个 `BUCT-SmartClass.exe` 原生启动器：
 
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows-release.ps1 -SkipInstall -IncludePortable
-```
+- 清除继承的 `ELECTRON_RUN_AS_NODE`，避免 Electron 退化为 Node。
+- 高完整性令牌或关闭 UAC 时，在创建核心进程前附加 `--no-sandbox`；其他环境优先保留 Chromium 沙箱，并对启动阶段的同类崩溃重试一次。
+- 设置明确的工作目录并正确转义中文、空格和参数。
+- 绿色版预先创建 `userdata`，权限错误会显示真实路径。
+- 核心启动失败显示非零退出码；核心与启动器共存亡，避免残留进程占用文件。
 
-它的 NSIS 外壳必须先把运行时解压到 `%TEMP%`。原生启动器在外壳解压完成后才运行，因此无法修复外壳自身的 `Error writing temporary file`。在 `%TEMP%` 不可写、磁盘不足或安全软件拦截解压的环境中，应使用绿色 ZIP，而不是继续叠加启动器补丁。
+渲染层保持 `contextIsolation: true`、`nodeIntegration: false` 和严格 CSP。`--no-sandbox` 只用于已证实不兼容的浏览器进程环境。
 
-## 2. 为什么需要原生启动器
-
-在关闭 UAC（`EnableLUA=0`）或高完整性管理员令牌下，当前 Electron/Chromium 可能在 JavaScript 执行前以 `0x80000003` 退出。仅在 `main.js` 中调用 `app.commandLine` 太晚，无法可靠处理这个阶段的崩溃。
-
-因此，所有公开 exe 入口统一先经过 `BUCT-SmartClass.exe`：
-
-1. 清除继承的 `ELECTRON_RUN_AS_NODE`；
-2. 高完整性令牌或关闭 UAC 时，在创建核心进程前附加 `--no-sandbox`；
-3. 其他环境优先保留 Chromium 沙箱，并对启动阶段的同类崩溃重试一次；
-4. 设置明确的工作目录，正确转义中文、空格和参数；
-5. 绿色版预先创建 `userdata`，失败时显示系统错误；
-6. 核心在启动阶段以非零码退出时显示退出码，不再静默假装成功。
-
-`--no-sandbox` 只针对已证实不兼容的浏览器进程环境。渲染层仍保持 `contextIsolation: true`、`nodeIntegration: false` 和严格 CSP。
-
-## 3. 已修复的启动/打包回归
-
-- `build.files` 与 `win.files` 都明确排除 `build/`、`tests/`，并排除开发期 Electron。此前自定义 `electronDist` 被再次打入 ASAR，造成约 375 MB 的嵌套重复运行时，显著增加解压、扫描和启动失败概率；Windows 平台过滤会覆盖全局规则，所以两层都必须有门禁。
-- `userData` 在请求单实例锁之前创建并检查可写性；目录错误与“正常第二实例”分流，前者非零退出。
-- `second-instance` 在异步 `setup()` 完成前不再提前创建窗口；初始化和 IPC 注册结束后才允许建窗，窗口显示逻辑幂等。
-- 内容仓库初始化有 30 秒超时，不会无限持有单实例锁而没有窗口或错误。
-- 解包版与绿色版复用同一个启动器文件。绿色标记只改变数据目录，不再额外复制一个未签名编译副本。
-- 绿色 ZIP 在专用暂存目录生成；同版本重建不再删除用户可能正在使用的 `release\BUCT-SmartClass-<version>-win-x64\userdata`。
-
-## 4. 构建与实际启动验收
+## 4. 构建与验收
 
 ```powershell
 cd desktop
 npm ci
 npm test
+
+# 同时生成 portable EXE 与绿色 ZIP，再分别验收
 cd ..
-
-# 默认：绿色 EXE/ZIP + SHA-256 + 结构检查 + 实际启动检查
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows-release.ps1 -SkipInstall
-
-# 有证书时，任何应签文件未通过 Authenticode 都会使构建失败
-$env:CSC_LINK = '<PFX 路径或 Base64>'
-$env:CSC_KEY_PASSWORD = '<在本地安全设置，勿写入仓库>'
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows-release.ps1 -SkipInstall -RequireSignature
-Remove-Item Env:CSC_KEY_PASSWORD
 ```
 
-结构验收可单独运行：
+主产物：
+
+```text
+release/BUCT-SmartClass-<version>-portable.exe
+release/BUCT-SmartClass-<version>-portable.exe.sha256
+release/BUCT-SmartClass-<version>-win-x64.zip
+release/BUCT-SmartClass-<version>-win-x64.zip.sha256
+```
+
+`npm run dist:win:portable` 只构建 EXE；`npm run dist:win:zip` 只构建 ZIP；`npm run dist:win` 一次构建两者。`npm run release:win` 还负责依赖、测试、校验和及验收。
+
+### 结构与媒体工具
+
+`scripts/verify-windows-package.mjs` 检查 ASAR 体积和布局，拒绝嵌套 Electron、开发依赖、其他平台的 FFprobe/sherpa-onnx，以及以下文件的缺失：
+
+- TinyASR 两个 WASM、官方 `worker.js` / `threads.js` / `helper.js`、本地 sidecar/worker 和 `source.json`；
+- SenseVoice 的 sherpa-onnx 原生模块与运行库；
+- SQLite worker、FFmpeg 与 FFprobe。
+
+本地 ASR 模型按需下载，不随 EXE 强制携带。安装包也不能只包含 ASR 入口：Electron `child_process.fork` 不能直接从 ASAR 执行 worker，所以相关 JavaScript、WASM 和原生依赖必须实际存在于 `app.asar.unpacked`。
+
+### portable 实际功能验收
 
 ```powershell
-node scripts/verify-windows-package.mjs --app-dir release/win-unpacked
-node scripts/verify-windows-package.mjs --app-dir desktop/build/windows-green/BUCT-SmartClass-<version>-win-x64 --green
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-windows-portable.ps1 `
+  -ExePath release/BUCT-SmartClass-<version>-portable.exe `
+  -DataDir desktop/build/windows-portable-verify/data `
+  -VideoPath <合成视频.mp4> `
+  -OutputDir desktop/build/windows-portable-verify/out `
+  -ReceiptPath release/windows-portable-<version>.json
 ```
 
-实际启动验收不是“文件存在”检查。`scripts/verify-windows-startup.ps1` 会：
+一键构建会自动用随包 FFmpeg 生成短合成视频。验收从**最终 EXE** 开始，覆盖：
 
-1. 故意注入 `ELECTRON_RUN_AS_NODE=1`；
-2. 启动最终原生启动器，在首实例刚创建单实例锁、首窗口尚未出现时立即再启动一次；
-3. 验证第二实例正常退出、初始化完成后只有一个真实主窗口，并通过仅回环 CDP 执行 `window.smartclass.bootstrap()` 检查 renderer 与 IPC；
-4. 关闭主窗口并检查启动器正常退出；
-5. 写入可选 JSON 验收回执。
+1. 注入 `ELECTRON_RUN_AS_NODE=1` 后仍能启动；初始化期第二实例正常退出，首窗只有一个。
+2. 稳定运行期最小化窗口后再次双击，已有窗口恢复并获得焦点。
+3. 从实际进程识别 TEMP 解包目录，检查它与数据目录分离，并检查运行中的完整包结构。
+4. 通过真实离线入口进入学习中心，从本地播放入口加载视频，验证解码、播放/暂停、seek、播放器可见性和时间点预览，并用 CDP 实际点击全屏按钮进入和退出全屏。
+5. 通过生产 IPC 写入笔记、标签和进度，实际用 FFmpeg 截图并读取 PNG；同时直接核对 SQLite。
+6. 正常关闭、使用同一数据目录重启，核对笔记/截图/进度并实际续播；再次退出后检查 TEMP 已清理且没有核心或 ASR 子进程残留。
 
-示例：
+`-CleanupData` 只能用于本次新建的空数据目录。不要传入真实用户工作区。`desktop/build/windows-portable-verify/out/` 保存合成视频帧和验收截图，`release/windows-portable-<version>.json` 保存 portable 自己的回执，不复用绿色 ZIP 的通过记录。
 
-```powershell
-# 解包版：使用隔离数据目录
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-windows-startup.ps1 `
-  -AppDir release/win-unpacked `
-  -DataDir artifacts/windows-startup-data `
-  -CleanupData `
-  -ReceiptPath artifacts/windows-startup.json
+### 两种本地 ASR 的真实短音频验收
 
-# 安装版默认系统 userData：仅用于全新测试用户/CI，不传 --data-dir
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-windows-startup.ps1 `
-  -AppDir <安装目录> `
-  -CleanupData
+仅在显式提供以下环境变量时执行，不读取或输出 API Key 和识别原文：
 
-# 绿色版：在全新暂存目录运行，无额外启动参数，覆盖默认 userdata 行为
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-windows-startup.ps1 `
-  -AppDir <全新绿色目录> `
-  -CleanupData
+```text
+BUCT_ASR_TEST_AUDIO             真实 WAV，绝对路径、不超过 20 MiB
+BUCT_SENSEVOICE_MODEL_DIR       sensevoice-small-int8 模型目录
+BUCT_SILERO_VAD_PATH            SenseVoice 配套 silero_vad.onnx
+BUCT_TINYASR_MODEL_DIR          tinyasr-zh 模型目录
+BUCT_TINYASR_VAD_PATH           TinyASR 配套 silero_vad.onnx
 ```
 
-> `-CleanupData` 只允许用于全新测试目录。脚本拒绝清理非空或不是本次创建的数据目录；不要对真实用户目录使用。安装版无 `-DataDir` 时会检查真实系统 `%APPDATA%\buct-smartclass-desktop`，若已有工作区会拒绝测试；本地隔离验证请显式使用 `-DataDir`，完整默认工作区验收放在干净 CI/测试用户中。
+随后给验收脚本加 `-RequireAsr`。程序截取真实音频第 8–13 秒，转为 16 kHz 单声道 PCM16，依次调用生产转写服务，要求非空完整转写和句级时间。SenseVoice 必须实际为单线程，TinyASR 必须实际为两个线程；初始化后退回单线程也算失败。输出只有引擎、线程数、时间精度和句段数。
 
-绿色 ZIP 在中文 + 空格的全新路径做启动验收。默认构建会从最终 ZIP 重新解压，验证结构、实际首窗、初始化期第二实例、renderer bootstrap 和正常退出；测试数据目录只清理本次新建的工作区，已有默认工作区会拒绝测试。
+普通界面的“测试转写”仍只做模型就绪检查，不会因点击测试就加载大模型。真实 ASR 验收使用已有模型与短音频，不需要重新跑完整长课。没有这些测试资源时，回执会记录 `asrRequested=false`，不能据此声称已验证离线识别。
 
-发布 ZIP 前还会检查：不含 `userdata`、锁文件、缓存或测试数据库；ASAR 不超过 64 MiB，且不含嵌套 Electron、构建目录或测试目录。默认构建随后会**从最终 ZIP 重新解压到中文 + 空格路径**，再次执行结构、实际首窗、初始化期第二实例、renderer bootstrap 和正常退出验收，而不是只启动压缩前的暂存目录。
+### 绿色 ZIP 验收
 
-## 5. Authenticode 签名：能与不能解决什么
+`verify-windows-startup.ps1` 验证启动器、初始化竞态、单窗口、renderer bootstrap 和正常退出。构建脚本还会从最终 ZIP 重新解压到中文/空格路径再启动，检查 ZIP 不包含 `userdata`、测试账号或缓存。
 
-### 正确的解决方式
+`-SkipPortableTest` / `-SkipStartupTest` 只用于诊断；跳过的项目不是发布验收通过。
 
-使用受 Windows 信任的**代码签名证书**及其私钥，通过 GitHub Actions Secrets 注入：
+## 5. 签名与 SmartScreen
 
-| Secret | 内容 |
-|---|---|
-| `WINDOWS_CERTIFICATE_PFX_BASE64` | 含私钥的 PFX/P12 文件 Base64 |
-| `WINDOWS_CERTIFICATE_PASSWORD` | PFX 密码 |
+有可信代码签名证书时，通过 `CSC_LINK` / `CSC_KEY_PASSWORD` 或仓库的 `WINDOWS_CERTIFICATE_PFX_BASE64` / `WINDOWS_CERTIFICATE_PASSWORD` 注入私钥，electron-builder 使用 SHA-256 与 RFC 3161 时间戳签名。`-RequireSignature` 检查 portable EXE、启动器、核心、绿色副本和媒体工具。
 
-可在本机生成待粘贴到 Secret 的 Base64（不要把 PFX 或密码提交到仓库）：
-
-```powershell
-[Convert]::ToBase64String([IO.File]::ReadAllBytes('C:\secure\codesign.pfx')) | Set-Clipboard
-```
-
-GitHub Release 目前只构建 Windows 与 Python，因此签名门禁只判断 `WINDOWS_*` 两项 Secret；macOS 的签名/公证完全由维护者本地处理，不进入仓库 CI。配置 Windows 证书后：
-
-- electron-builder 使用 SHA-256 和 RFC 3161 时间戳签名；
-- 验证解包目录的 `BUCT-SmartClass.exe` 与 `BUCT-SmartClass-Electron.exe`，并检查随包 FFmpeg/FFprobe；
-- 验证绿色暂存目录中的同名启动器和核心；绿色启动器与解包版哈希一致；
-- 任一应签文件为 `NotSigned` 或签名无效时，`-RequireSignature` 使发布失败。
-
-证书应向受信任的 CA 或组织认可的代码签名服务申请。EV 证书/云签名服务能否立即减少 SmartScreen 提示取决于其类型、信任和微软信誉机制，项目不作“所有机器永远没有提示”的承诺。
-
-### 不能作为公共发布方案的方式
-
-- 自签证书：只对明确安装了对应根证书的测试机有效，不会让公众 Windows 自动信任。
-- 修改 exe 名称、图标或版本资源：不会形成 Authenticode 信任。
-- 只签启动器外壳：内部 Electron 核心、绿色副本和媒体工具仍可能显示未签名，必须全部覆盖。
-- 让用户关闭 SmartScreen、安装陌生根证书或关闭安全软件：不属于本项目的修复方案。
-
-没有 Windows 证书时仍可构建和运行，Release 会明确标为“Windows 未签名预发布”。此时 SmartScreen 的“未知发布者”是签名信任问题，不等同于启动器崩溃；核对来源与 SHA-256 后是否继续由用户决定。
+没有 CA 证书时，本地构建与 Release 应明确标为 **Windows 未签名预发布**，SmartScreen 可能提示“未知发布者”。自签证书不会让公众 Windows 自动信任；项目不要求关闭 SmartScreen、安全软件或 UAC，也不承诺所有机器永远没有提示。
 
 ## 6. 故障分类
 
-| 现象 | 分类与处理 |
+| 现象 | 处理 |
 |---|---|
-| 直接运行 Electron 核心时 `0x80000003` | 高完整性令牌/UAC 环境的核心启动问题；必须运行外层 `BUCT-SmartClass.exe` |
-| `Error writing temporary file` | 旧式 portable 的 NSIS 外壳无法写 `%TEMP%`；换绿色 ZIP |
-| `Lock file can not be created` / 数据目录拒绝访问 | 数据目录权限或安全软件策略；查看错误框中的实际路径，使用可写目录，不要关闭安全防护 |
-| 双击后静默退出且没有窗口 | 新版本应显示非零启动错误；重新构建完整产物，不要混用旧 ZIP、新核心和旧启动器 |
-| “Windows 已保护你的电脑 / 未知发布者” | 未配置可信证书或信誉尚未建立；属于签名信任提示，见上节 |
-| 从 IDE 启动后变成纯 Node / `isPackaged` 错误 | `ELECTRON_RUN_AS_NODE` 污染；统一经原生启动器或 `sc-gui.cmd` |
-| 第二次点击没有反应 | 单实例可能正在初始化；新版本会等待首实例完成，再显示唯一主窗口，不会提前创建未初始化页面 |
-
-Agent/CI 启动与普通桌面双击还必须分开判断：某些自动化执行上下文会限制子进程写入 `%TEMP%` 或 `%APPDATA%`。在仓库隔离目录成功只能证明应用链路可运行，不能代替普通 Windows 用户默认数据目录和桌面快捷方式验收。
+| `Error writing temporary file` | portable 外壳无法写入或执行 `%TEMP%`；检查空间和系统策略，改用完整解压的绿色 ZIP |
+| 双击后窗口迟迟不出现 | 首次解包需要时间；若出现错误，保留错误文本与 portable 回执，不要混用旧核心 |
+| `Lock file can not be created` / 数据目录拒绝访问 | 检查实际数据目录的权限与安全软件拦截记录，或换用全新隔离工作区 |
+| 直接运行内部核心出现 `0x80000003` | 使用外层 `BUCT-SmartClass.exe`，不要直接运行 `BUCT-SmartClass-Electron.exe` |
+| “Windows 已保护你的电脑 / 未知发布者” | 未配置可信证书或信誉尚未建立；核对来源与 SHA-256，见签名说明 |
+| 从 IDE 启动后变成纯 Node | 清除 `ELECTRON_RUN_AS_NODE`，使用原生启动器或 `sc-gui.cmd` |
+| 第二次点击没有反应 | 新版本会记录初始化期的唤起请求；成品验收同时覆盖初始化期与稳定运行期的第二次启动 |
+| 本地 ASR 提示缺少 worker / 原生模块 | 重新构建完整包，检查 `app.asar.unpacked`，不要只复制 EXE 内的某个入口文件 |
 
 ## 7. 多平台边界
 
-| 平台 | 桌面端 | CLI / Agent Skill | 当前边界 |
-|---|---|---|---|
-| Windows 10/11 x64 | 绿色 EXE/ZIP，解压直接运行；原生启动器处理高完整性/UAC 环境 | `sc.cmd` / `python smartclass.py` | 本轮重点验收对象；不声称支持 ARM64 或 32 位 |
-| macOS 13+ Apple Silicon | 本地 DMG/ZIP，系统 Keychain、菜单/Dock 与独立媒体工具 | `./sc` / `python3 smartclass.py` | 当前仅 arm64；GitHub 不再运行 macOS CI/CD，构包、签名、公证与发行由维护者本地完成 |
-| macOS/Linux/WSL CLI | 不要求 Electron | `./sc`，优先项目 uv 环境，回退 Python 3.10+ | 核心网络、下载和续传逻辑跨平台；GUI 不承诺 Linux 发行包 |
-
-Windows 原生启动器只在 Windows 打包命令中编译，macOS 继续走独立 `dist:mac` 与媒体工具获取脚本；平台差异不应渗入课程解析、下载和媒体缓存核心。GitHub CI/Release 构建 Windows 和 Python，macOS 只保留本地手动构建。新增平台时必须先明确工作区、媒体工具、签名和真实启动验收，不能只改产物扩展名。
+Windows 10/11 x64 是本轮重点验收平台。macOS 13+ Apple Silicon 继续由维护者本地构建、签名、公证和验收，GitHub 不运行 macOS CI/CD。CLI 可在 macOS/Linux/WSL 使用，但不因此承诺桌面端支持这些平台。

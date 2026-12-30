@@ -12,7 +12,10 @@ const child = new EventEmitter();
 child.pid = 5432;
 child.stderr = new EventEmitter();
 child.kill = () => {};
-child.send = () => setImmediate(() => child.emit('message', { type: 'result', result: { segments: [], threads: 2 } }));
+child.send = () => setImmediate(() => {
+  child.emit('message', { type: 'result', result: { segments: [], threads: 2 } });
+  child.emit('exit', 0);
+});
 childProcess.fork = (file, args) => {
   workerPath = file;
   options = JSON.parse(args[0]);

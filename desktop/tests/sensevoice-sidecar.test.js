@@ -11,7 +11,10 @@ test('SenseVoice sidecar assigns priority only to its own child process', async 
   child.pid = 4321;
   child.stderr = new EventEmitter();
   child.kill = () => {};
-  child.send = () => setImmediate(() => child.emit('message', { type: 'result', result: { segments: [] } }));
+  child.send = () => setImmediate(() => {
+    child.emit('message', { type: 'result', result: { segments: [] } });
+    child.emit('exit', 0);
+  });
   childProcess.fork = () => child;
   context.after(() => { childProcess.fork = originalFork; });
   const { SenseVoiceSidecar } = require('../src/sensevoice-sidecar');

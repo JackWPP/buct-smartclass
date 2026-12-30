@@ -155,9 +155,11 @@ function buildManifest({ pkg, project, tag, version, notes, sources, requireInst
     throw new Error(`directories.output 必须指向仓库内部目录，当前为：${outputSetting}`);
   }
 
-  const baseVars = { version, productName, name: pkg.name || productName, winExecutableName };
+  const baseVars = { version, productName, name: pkg.name || productName, winExecutableName, arch: 'x64' };
   const expand = (template, vars) => safeFilename(expandTemplate(template, vars), 'artifactName');
-  const zipName = safeFilename(`${winExecutableName}-${version}-win-x64.zip`, 'Windows ZIP 文件名');
+  const zipName = expand(firstString(build.win?.artifactName) || `${winExecutableName}-${version}-win-x64.\${ext}`, { ...baseVars, ext: 'zip' });
+  const portableName = expand(firstString(build.portable?.artifactName) || `${winExecutableName}-${version}-portable.\${ext}`, { ...baseVars, ext: 'exe' });
+  if (build.portable?.unpackDirName !== true) throw new Error('portable.unpackDirName 必须为 true：electron-builder 26.18.0 会省略 UNPACK_DIR_NAME，使用每次启动唯一的 $PLUGINSDIR；false 会生成固定目录名');
 
   if (!project.name) throw new Error('pyproject.toml [project].name 缺失，无法推算 Python 资产名');
   const normalizedProjectName = project.name.toLowerCase().replace(/[-_.]+/g, '_');
@@ -178,7 +180,10 @@ function buildManifest({ pkg, project, tag, version, notes, sources, requireInst
   }
 
   const assets = [
-    { id: 'windows-zip', platform: 'windows', kind: 'primary', name: zipName, buildPath: `${outputRel}/${zipName}` },
+    { id: 'windows-portable', platform: 'windows', kind: 'primary', name: portableName, buildPath: `${outputRel}/${portableName}` },
+    { id: 'windows-zip', platform: 'windows', kind: 'fallback', name: zipName, buildPath: `${outputRel}/${zipName}` },
+    { id: 'windows-portable-sha256', platform: 'windows', kind: 'checksum', name: `${portableName}.sha256`, buildPath: `${outputRel}/${portableName}.sha256` },
+    { id: 'windows-zip-sha256', platform: 'windows', kind: 'checksum', name: `${zipName}.sha256`, buildPath: `${outputRel}/${zipName}.sha256` },
     { id: 'python-wheel', platform: 'python', kind: 'primary', name: wheelName, buildPath: `${outputRel}/${wheelName}` },
     { id: 'python-sdist', platform: 'python', kind: 'primary', name: sdistName, buildPath: `${outputRel}/${sdistName}` },
   ];
@@ -200,6 +205,8 @@ function buildManifest({ pkg, project, tag, version, notes, sources, requireInst
       launcherPath: `${greenDir}/${winExecutableName}.exe`,
       packagedExePath: `${greenDir}/${winExecutableName}-Electron.exe`,
       greenMarkerPath: `${greenDir}/.buct-green`,
+      portableExePath: `${outputRel}/${portableName}`,
+      portableVerification: 'release/windows-portable-<version>.json',
     },
     warnings,
   };
@@ -359,8 +366,9 @@ function main() {
   console.log(`  smartclass.py:        ${sources.cliVersion}`);
   console.log(`  CHANGELOG.md:         ${sources.changelogFound ? `## [${desktopVersion}]` : 'missing'}`);
   console.log(`  release notes:        ${manifest.releaseNotes.source}`);
-  console.log('  green build script:   dist:win:zip');
-  console.log(`  green ZIP:            ${manifest.assets.find((asset) => asset.id === 'windows-zip')?.buildPath}`);
+  console.log('  Windows build script: dist:win (portable EXE + green ZIP)');
+  console.log(`  portable EXE:         ${manifest.assets.find((asset) => asset.id === 'windows-portable')?.buildPath}`);
+  console.log(`  green ZIP fallback:   ${manifest.assets.find((asset) => asset.id === 'windows-zip')?.buildPath}`);
   console.log(`  checksum file:        ${manifest.checksumFile}`);
   console.log('  expected release assets:');
   for (const asset of manifest.assets) console.log(`    - ${asset.name} (${asset.platform}/${asset.kind})`);

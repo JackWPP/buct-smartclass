@@ -1,6 +1,6 @@
 {
   "name": "buct-smartclass-desktop",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "BUCT 智慧课堂播放与复习助手：课程下载、流媒体播放、本地 ASR、证据化总结与复习导出",
   "main": "main.js",
   "author": "Jack Wang",
@@ -19,7 +19,8 @@
     "start:dev": "electron . --devtools",
     "prepare:win-launcher": "node ../scripts/windows-launcher/prepare.mjs",
     "pack": "npm run prepare:win-launcher && electron-builder --win dir --x64 -c.electronDist=build/electron-dist-win-x64",
-    "dist": "npm run dist:win:zip",
+    "dist": "npm run dist:win:portable",
+    "dist:win": "npm run prepare:win-launcher && electron-builder --win portable zip --x64 --publish never -c.electronDist=build/electron-dist-win-x64",
     "dist:win:zip": "npm run prepare:win-launcher && electron-builder --win zip --x64 --publish never -c.electronDist=build/electron-dist-win-x64",
     "dist:win:portable": "npm run prepare:win-launcher && electron-builder --win portable --x64 --publish never -c.electronDist=build/electron-dist-win-x64",
     "release:win": "pwsh -NoProfile -File ../scripts/build-windows-release.ps1",
@@ -29,7 +30,7 @@
     "dist:mac": "electron-builder --mac --arm64 --publish never",
     "benchmark:media": "node ../scripts/media-baseline.mjs",
     "benchmark:study": "node ../scripts/study-real-course.mjs",
-    "test": "node --test --test-concurrency=1 tests/core.test.js tests/webvpn.test.js tests/library.test.js tests/summary.test.js tests/summary-evidence.test.js tests/model-providers.test.js tests/transcription-service.test.js tests/study-document.test.js tests/study-pipeline.test.js tests/study-export.test.js tests/upstream-fixture.test.js tests/fetch-scheduler.test.js tests/media-cache-service.test.js tests/media-engine-repository.test.js tests/media-library-repository.test.js tests/content-repository.test.js tests/screenshot-service.test.js tests/download-manager-v2.test.js tests/player-view-model.test.js tests/multi-view-stream.test.js tests/media-cache-multiview.test.js tests/timeline-frame-service.test.js tests/study-cli.test.js tests/online-study-input.test.js tests/online-study-flow.test.js tests/online-frames.test.js tests/vision-fallback.test.js tests/visual-summary-fallback.test.js tests/sensevoice-sidecar.test.js tests/study-truncation.test.js tests/alignment-batches.test.js tests/tinyasr.test.js tests/tinyasr-sidecar.test.js"
+    "test": "node --test --test-concurrency=1 tests/core.test.js tests/webvpn.test.js tests/library.test.js tests/summary.test.js tests/summary-evidence.test.js tests/model-providers.test.js tests/transcription-service.test.js tests/study-document.test.js tests/study-pipeline.test.js tests/study-export.test.js tests/upstream-fixture.test.js tests/fetch-scheduler.test.js tests/media-cache-service.test.js tests/media-engine-repository.test.js tests/media-library-repository.test.js tests/content-repository.test.js tests/screenshot-service.test.js tests/download-manager-v2.test.js tests/player-view-model.test.js tests/multi-view-stream.test.js tests/media-cache-multiview.test.js tests/timeline-frame-service.test.js tests/study-cli.test.js tests/online-study-input.test.js tests/online-study-flow.test.js tests/online-frames.test.js tests/vision-fallback.test.js tests/visual-summary-fallback.test.js tests/sensevoice-sidecar.test.js tests/study-truncation.test.js tests/alignment-batches.test.js tests/tinyasr.test.js tests/tinyasr-sidecar.test.js tests/asr-provider-check.test.js"
   },
   "dependencies": {
     "ffmpeg-static": "5.3.0",
@@ -88,9 +89,7 @@
       "node_modules/ffmpeg-static/**",
       "node_modules/ffprobe-static/**",
       "node_modules/sherpa-onnx-*/**/*",
-      "src/content-repository-worker.js",
-      "src/sensevoice-worker.js",
-      "src/tinyasr-worker.js",
+      "src/**/*.js",
       "vendor/tinyasr/**/*"
     ],
     "win": {
@@ -120,7 +119,9 @@
       ]
     },
     "portable": {
-      "artifactName": "BUCT-SmartClass-${version}-portable.exe"
+      "artifactName": "BUCT-SmartClass-${version}-portable.exe",
+      "unpackDirName": true,
+      "requestExecutionLevel": "user"
     },
     "mac": {
       "target": [

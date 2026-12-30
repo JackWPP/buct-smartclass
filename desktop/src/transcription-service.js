@@ -33,7 +33,7 @@ function formatTimestamp(seconds) {
   return hours ? `${hours}:${String(minutes).padStart(2, '0')}:${String(rest).padStart(2, '0')}` : `${minutes}:${String(rest).padStart(2, '0')}`;
 }
 
-function normalizeTranscript({ segments = [], engine = 'unknown', model = '', timePrecision = 'segment', complete = true, reason = '' } = {}) {
+function normalizeTranscript({ segments = [], engine = 'unknown', model = '', timePrecision = 'segment', complete = true, reason = '', threads = null } = {}) {
   const normalized = segments.map((segment) => ({
     startMs: Math.max(0, Math.round(Number(segment.startMs ?? Number(segment.start) * 1000) || 0)),
     endMs: Math.max(0, Math.round(Number(segment.endMs ?? Number(segment.end) * 1000) || 0)),
@@ -53,6 +53,7 @@ function normalizeTranscript({ segments = [], engine = 'unknown', model = '', ti
     engine,
     model,
     timePrecision: timePrecision === 'chunk' ? 'chunk' : 'segment',
+    threads: Number.isFinite(Number(threads)) && Number(threads) > 0 ? Number(threads) : null,
     reason: cleanText(reason),
     text,
     segments: normalized,
@@ -313,6 +314,7 @@ class TranscriptionService {
       engine: tiny ? 'tinyasr-zh' : 'sensevoice-small',
       model: config.model || (tiny ? 'tinyasr-zh' : 'sensevoice-small-int8'),
       timePrecision: 'segment',
+      threads: raw.threads,
     });
   }
 

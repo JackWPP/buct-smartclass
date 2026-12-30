@@ -2,7 +2,7 @@
 
 欢迎使用 **BUCT 智慧课堂 · Classroom Recast**。项目提供三种互补的使用方式：面向普通用户的 Electron 桌面端、面向自动化的 Python CLI，以及让 AI Agent 端到端执行流程的 Agent Skill。
 
-> 当前版本：**v0.5.0**。GitHub Release 提供 Windows 绿色 EXE/ZIP 与 CLI wheel/sdist；macOS 由维护者本地生成 Apple Silicon DMG/ZIP，不走 GitHub CI/CD。Windows 签名与预发布状态以 Release 页面为准。启动、签名与发布流程见 [Windows 专项说明](windows-startup.md)。许可证：[MIT + NO CLAUDE（MITNC-1.0）](../LICENSE)
+> 当前版本：**v0.6.0**。Windows 主产物为双击运行的 portable EXE，绿色 ZIP 为 TEMP 受限环境的回退，CLI 提供 wheel/sdist；macOS 由维护者本地生成 Apple Silicon DMG/ZIP，不走 GitHub CI/CD。Windows 签名与预发布状态以 Release 页面为准。启动、签名与发布流程见 [Windows 专项说明](windows-startup.md)。许可证：[MIT + NO CLAUDE（MITNC-1.0）](../LICENSE)
 
 ## 我是新用户，从这里开始
 
@@ -22,7 +22,7 @@
 
 ### 1. Electron 桌面客户端
 
-适合不想碰命令行的同学：扫码登录、WebVPN 统一认证/短信 2FA/浏览器 ticket 导入、搜索课程、收藏、选择主画面或课件录屏、下载队列、暂停与续传；新增 **课程聚合**、**学习中心**（续播/倍速/AB 循环/章节/缩略图/快捷键）、**未缓存课程直接在线播放**、**播放缓存与标签**、**可选边播边存（后台缓存）**，以及基于 SenseVoice、DeepSeek、Magpie / OpenAI-compatible 的 **AI 复习助手**（逐字稿、证据化笔记、思维导图、自测问答与 Markdown/学习包导出）。凭据使用系统安全存储（Windows DPAPI / macOS Keychain）加密，不可用时失败关闭。
+适合不想碰命令行的同学：扫码登录、WebVPN 统一认证/短信 2FA/浏览器 ticket 导入、搜索课程、收藏、选择主画面或课件录屏、下载队列、暂停与续传；新增 **课程聚合**、**学习中心**（续播/倍速/AB 循环/章节/缩略图/快捷键）、**未缓存课程直接在线播放**、**播放缓存与标签**、**可选边播边存（后台缓存）**，以及基于 TinyASR、SenseVoice、DeepSeek、Magpie / OpenAI-compatible 的 **AI 复习助手**（逐字稿、证据化笔记、思维导图、自测问答与 Markdown/学习包导出）。凭据使用系统安全存储（Windows DPAPI / macOS Keychain）加密，不可用时失败关闭。
 
 → [桌面客户端用户指南](user-guide.md)
 
@@ -41,13 +41,13 @@
 ## 维护者与贡献者
 
 - [开发与发布指南](development.md)：uv/Python 与 Node 环境、测试、Electron Windows/macOS 打包、macOS 媒体工具合规门、Skill 安装器、发布检查清单。
-- [Windows 启动、发布与签名说明](windows-startup.md)：绿色 EXE/ZIP、UAC 与沙箱、实际启动验收、Authenticode 证书与验签边界。
+- [Windows 启动、发布与签名说明](windows-startup.md)：portable EXE、绿色 ZIP 回退、TEMP/数据目录、双实例与本地 ASR 实际验收、Authenticode 证书与验签边界。
 - [发布流程](releasing.md)：标签、CI/Release 工作流、平台独立签名状态与资产发布。
 - [技术架构](architecture.md)：Electron 主进程/渲染进程、Node 下载内核、Python CLI、IPC 与本地存储、安全边界。
 - [播放器、课程聚合与 AI 视频总结](video-summary.md)：新增媒体库/流媒体/摘要架构、Magpie 接入与 LLM/Agent 视频总结调研。
 - [常见问题与故障排查](troubleshooting.md)：登录过期、二维码、下载中断、合并失败、权限与缓存。
 - [贡献指南](../CONTRIBUTING.md) 与 [安全策略](../SECURITY.md)：提交 Issue/PR 前请阅读。
-- [版本记录](../CHANGELOG.md)：v0.5.0 与历史版本记录。
+- [版本记录](../CHANGELOG.md)：v0.6.0 与历史版本记录。
 - [许可证说明](license.md) 与 [第三方组件声明](../THIRD_PARTY_NOTICES.md)。
 
 ## 目录速览
@@ -66,7 +66,7 @@ docs/
 ├── windows-startup.md        # Windows 启动、验收与 Authenticode
 ├── troubleshooting.md        # FAQ 与故障排查
 ├── license.md                # MITNC 许可证说明
-└── assets/                   # README/文档使用的脱敏演示截图
+└── assets/                   # 公开课件截图与合成演示截图，隐私边界见产品图库
 ```
 
-> 文档中的界面截图使用合成演示数据，不包含任何真实用户姓名、学号、Cookie 或课堂画面。
+> 新版界面图使用公开课程的课件页面，不包含账号、Cookie、学号或课堂学生正脸；旧版示意图使用合成演示数据。

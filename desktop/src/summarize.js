@@ -654,7 +654,44 @@ class SummaryService {
             ? Boolean(this.transcription._tinyAsrSidecar(config))
             : Boolean(this.localAsrCli && fs.existsSync(this.localAsrCli) && this.localAsrModel && fs.existsSync(this.localAsrModel));
         if (!available) throw new Error('本地识别模型尚未安装或配置完整。');
-        return { ok: true, message: '本地语音识别工具与模型已就绪。' };
+        if (!['sensevoice', 'tinyasr'].includes(config.provider)) {
+          return { ok: true, message: '本地语音识别工具与模型已就绪。' };
+        }
+        const source = cleanText(process.env.BUCT_ASR_TEST_AUDIO);
+        if (!source) return { ok: true, message: '本地语音识别工具与模型已就绪。' };
+        if (!path.isAbsolute(source) || path.extname(source).toLowerCase() !== '.wav') {
+          throw new Error('本地 ASR 验收音频必须是绝对路径的 WAV 文件。');
+        }
+        const inputSize = fs.statSync(source).size;
+        if (inputSize <= 44 || inputSize > 20 * 1024 * 1024) {
+          throw new Error('本地 ASR 验收音频必须是非空且不超过 20 MiB 的 WAV 文件。');
+        }
+        const workDir = fs.mkdtempSync(path.join(this.dataDir, 'asr-check-'));
+        const target = path.join(workDir, 'check-input.wav');
+        try {
+          await runFfmpeg(this.ffmpegPath, [
+            '-hide_banner', '-loglevel', 'error', '-y', '-ss', '8', '-t', '5',
+            '-i', source, '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', target,
+          ], null, 30000);
+          const result = await this.transcription.transcribe({
+            inputPath: target, workDir, config, duration: 5, force: true,
+          });
+          if (!result.complete || !result.used) throw new Error('本地语音识别未能完整识别验收音频。');
+          const expectedThreads = config.provider === 'tinyasr' ? 2 : 1;
+          if (result.threads !== expectedThreads) {
+            throw new Error(`本地语音识别线程数不符合要求：预期 ${expectedThreads}，实际 ${result.threads ?? '未知'}。`);
+          }
+          return {
+            ok: true,
+            message: `本地 ${config.provider === 'tinyasr' ? 'TinyASR' : 'SenseVoice'} 真实音频识别通过。`,
+            engine: result.engine,
+            timePrecision: result.timePrecision,
+            threads: result.threads,
+            segmentCount: result.segments.length,
+          };
+        } finally {
+          fs.rmSync(workDir, { recursive: true, force: true });
+        }
       }
       if (['deepseek-aligned', 'tinyasr-aligned'].includes(config.provider)) {
         const localReady = config.provider === 'tinyasr-aligned'

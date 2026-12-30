@@ -104,11 +104,11 @@ cd desktop
 npm start
 ```
 
-当前安装包和绿色版应通过外层 `BUCT-SmartClass.exe` 启动，启动器会清除该变量；直接运行内部 Electron 核心不在此保证范围内。
+当前 portable 和绿色版都应通过外层 `BUCT-SmartClass.exe` 启动，启动器会清除该变量；直接运行内部 Electron 核心不在此保证范围内。
 
 ### Windows 提示“Windows 已保护你的电脑 / 未知发布者”
 
-旧公开 Windows 包未签名；当前源码已移除固定禁止签名的配置。配置可信 `WINDOWS_CERTIFICATE_PFX_BASE64` / `WINDOWS_CERTIFICATE_PASSWORD` 后，Release 会用 SHA-256 + RFC 3161 时间戳签名并验证安装包、启动器、Electron 核心和绿色副本。没有证书时仍可能显示“未知发布者”，Release 会标为未签名预发布。请确认来源并核对 `.sha256`；不要安装自签根证书或关闭 SmartScreen。配置与验签范围见 [Windows 专项说明](windows-startup.md)。
+配置可信 `WINDOWS_CERTIFICATE_PFX_BASE64` / `WINDOWS_CERTIFICATE_PASSWORD` 后，Release 会用 SHA-256 + RFC 3161 时间戳签名并验证 portable EXE、启动器、Electron 核心、绿色副本和媒体工具。没有证书时仍可能显示“未知发布者”，Release 会标为未签名预发布。请确认来源并核对 `.sha256`；不要安装自签根证书或关闭 SmartScreen。配置与验签范围见 [Windows 专项说明](windows-startup.md)。
 
 ### macOS 提示“无法打开，因为来自身份不明的开发者 / 无法验证开发者”
 
@@ -125,7 +125,7 @@ v0.5.0 的 macOS arm64 包默认仍为 **ad-hoc 签名、未公证**（除非维
 
 ### 首次启动等待较久或看起来没反应
 
-当前 Windows 安装版启动时不需解压整套运行时，绿色版也直接从解压目录运行；首次初始化数据库可能需要几秒，但有 30 秒初始化超时。若旧 portable 首次释放运行时超过 1 分钟，应换安装包或绿色 ZIP。若当前版本无窗口，记录启动器错误框中的路径/退出码，并检查 `userData/data/startup-error.log`（命令行导入会话失败时生成）。macOS 无法启动时，查看“控制台”日志并用 `codesign --verify --verbose=2 "/Applications/BUCT SmartClass.app"` 检查应用完整性。
+当前 portable 每次启动需要把完整运行时解包到 TEMP 的独立目录，绿色版则直接从解压目录运行；首次初始化数据库可能需要几秒，但有 30 秒初始化超时。如果 portable 报 `Error writing temporary file` 或 TEMP 无法执行，应改用绿色 ZIP。若当前版本无窗口，记录启动器错误框中的路径/退出码，并检查 `userData/data/startup-error.log`（命令行导入会话失败时生成）。重复启动应聚焦已有窗口，不能通过同时运行两个核心排查。macOS 无法启动时，查看“控制台”日志并用 `codesign --verify --verbose=2 "/Applications/BUCT SmartClass.app"` 检查应用完整性。
 
 ### 报错包含 `(electron) 'safeStorage.*' is deprecated`
 
@@ -284,7 +284,7 @@ macOS / Linux 的 `./sc` 优先顺序为 `BUCT_SMARTCLASS_PYTHON` > `uv`（存�
 | 仓库 `.smartclass/` | 清除 CLI 会话、二维码与列表缓存 |
 | `%USERPROFILE%\.agents\skills\buct-smartclass` | 卸载 Agent Skill |
 
-Windows 安装版的 `userData` 当前通常位于 `%APPDATA%\buct-smartclass-desktop`，绿色版位于同目录 `userdata`；macOS 位于 `~/Library/Application Support/BUCT SmartClass`。旧 portable 的 `%TEMP%` 运行时缓存由系统/应用退出清理，不含用户下载文件。CLI 通过 wheel 安装时，数据位于平台用户数据目录（Windows `%LOCALAPPDATA%\BUCTSmartClass`、macOS `~/Library/Application Support/BUCTSmartClass`、Linux `$XDG_DATA_HOME/BUCTSmartClass` 或 `~/.local/share/BUCTSmartClass`）。
+Windows portable 的 `userData` 由 Electron 管理，通常位于 `%APPDATA%` 下，与 `%TEMP%` 解包目录分离；绿色版位于同目录 `userdata`；macOS 位于 `~/Library/Application Support/BUCT SmartClass`。portable 的 `%TEMP%` 运行时由应用退出时清理，用户笔记、标签、进度、转写和下载文件不放在该临时目录。CLI 通过 wheel 安装时，数据位于平台用户数据目录（Windows `%LOCALAPPDATA%\BUCTSmartClass`、macOS `~/Library/Application Support/BUCTSmartClass`、Linux `$XDG_DATA_HOME/BUCTSmartClass` 或 `~/.local/share/BUCTSmartClass`）。
 
 ### 提交 Issue 前需要附什么？
 

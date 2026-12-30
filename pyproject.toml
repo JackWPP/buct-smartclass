@@ -1,6 +1,6 @@
 [project]
 name = "buct-smartclass"
-version = "0.5.0"
+version = "0.6.0"
 description = "BUCT 智慧课堂录播下载 CLI"
 readme = "README.md"
 requires-python = ">=3.10"

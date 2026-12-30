@@ -80,7 +80,7 @@ async function run(inputPath) {
     }
     await new Promise((resolve) => setImmediate(resolve));
   }
-  return { segments, durationMs };
+  return { segments, durationMs, threads: numThreads };
 }
 
 process.on('message', (message) => {

@@ -96,7 +96,7 @@ USER_AGENT = (
 DEFAULT_CSRF_KEY = "s0k6e5a1t3i46kgl"
 QR_PAYLOAD_TEMPLATE = "https://test1.smartclass.cn:4430/scanLogin?guid={guid}&from=pc"
 TRACK_ORDER = ("Video1", "Video2", "Video3", "VGA")
-CLI_VERSION = "0.5.0"
+CLI_VERSION = "0.6.0"
 
 
 class SessionExpired(SmartClassError):

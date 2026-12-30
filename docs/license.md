@@ -16,7 +16,7 @@
 
 - 在个人、公司或组织内部使用、复制、修改本项目；
 - 将修改版或衍生作品用于商业产品或服务；
-- 再分发源代码或编译产物（包括安装包、绿色 ZIP 或旧便携版），但必须：
+- 再分发源代码或编译产物（包括 portable EXE、绿色 ZIP 或其他桌面端构建产物），但必须：
   1. 保留原始版权声明与许可声明；
   2. 保留 Section 2（NO CLAUDE EXCLUSION）及其对下游的约束；
   3. 不向受限方转授权或提供本项目或其衍生作品。
@@ -66,7 +66,7 @@ A：不是。第三方组件保留各自许可证，常见包括：
 
 完整信息见 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)、`third_party/licenses/` 与 Release 附件。
 
-**Q：如果把 Windows 安装包、绿色 ZIP 或旧便携版再分发，需要附带什么？**
+**Q：如果把 Windows portable EXE、绿色 ZIP 或其他桌面端构建产物再分发，需要附带什么？**
 
 A：至少保留 `LICENSE`、`THIRD_PARTY_NOTICES.md` 及 `third_party/licenses/` 中的许可证文本；这些构建已把相关文件放入 `resources/`。如果修改并分发 FFmpeg/FFprobe 二进制，还需遵守其 GPLv3 条款并提供对应源代码。
 

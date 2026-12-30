@@ -193,7 +193,7 @@ pwsh -File .\skills\buct-smartclass\scripts\verify-download.ps1 -Path "D:\BUCT\<
 桌面客户端与 CLI 的关系：
 
 - **共享同一套站点协议与下载规则**，但桌面端用 Node.js 独立实现（`desktop/src/core.js`、`desktop/src/webvpn.js`、`desktop/src/download-manager.js`），不要求终端用户安装 Python；CLI 仍由 `smartclass.py` + `buct_net.py` 提供。
-- 桌面端首次打开进入扫码页，也可点击“导入会话”选择本 CLI 登录后的 `.smartclass/session.json`。桌面端自己的会话用 Electron `safeStorage`（Windows DPAPI / macOS Keychain）加密后写入其 `userData/data/session.bin`（Windows 安装版 `%APPDATA%\buct-smartclass-desktop\data`、绿色版 `userdata\data`，macOS `~/Library/Application Support/BUCT SmartClass/data`），与 CLI 会话相互独立；安全存储不可用时拒绝保存，需先解锁系统安全存储；两边过期后都只需重新扫码。
+- 桌面端首次打开进入扫码页，也可点击“导入会话”选择本 CLI 登录后的 `.smartclass/session.json`。桌面端自己的会话用 Electron `safeStorage`（Windows DPAPI / macOS Keychain）加密后写入其 `userData/data/session.bin`（Windows portable 使用独立的系统 `userData`、绿色版为 `userdata\data`，macOS 为 `~/Library/Application Support/BUCT SmartClass/data`），与 CLI 会话相互独立；安全存储不可用时拒绝保存，需先解锁系统安全存储；两边过期后都只需重新扫码。
 - 桌面端支持课程搜索、**我的收藏**、录播详情滑出面板、三档下载内容选择、下载队列、暂停/继续、完成记录、播放与打开文件夹。下载任务和收藏保存在 Electron `userData/data/` 下的 `downloads.json` 与 `favorites.json`，不会进入 Git。
 - Agent 自动执行时仍推荐使用本 Skill 的 CLI 流程（输出可解析、状态在 `.smartclass/`）；只有用户明确希望使用图形界面时才启动 `sc-gui.cmd`，桌面端故障与 CLI 排障互不影响。
 - 桌面端与 CLI 均支持直连 DNS 绕过和全量 WebVPN：桌面端从顶部 **WebVPN** 弹窗完成统一身份认证（含短信二次认证）或导入 ticket，认证成功后扫码/列表/解析/下载全部透传；凭据独立保存在 `webvpn.bin`（CLI 为 `.smartclass/webvpn.json`），两边互不共享。

@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-30
+
 ### Added
 
 - **双视角学习中心**：播放器成为默认入口，合并在线课程与本地媒体；教师画面/课件录屏支持单视角切换、主画面加同步小窗聚合、等分对照和主次交换，两路使用各自的段级时间轴并共享课程整体进度。
@@ -21,11 +23,12 @@
 - **独立模型适配层**：文本、视觉、ASR 分别配置 Magpie、DeepSeek 或 OpenAI-compatible provider、Base URL、模型和加密 Key；支持模型模态展示、连接测试、JSON mode 回退、截断检测、限流重试和独立 DeepSeek `/v1/tools/asr` 端点。
 - **复习导出与问答**：自测题含答案、依据和掌握状态，单课追问先检索原句再回答并引用；支持 Markdown、Obsidian、完整学习包 ZIP、JSON、SRT、WebVTT、Markmap Markdown、SVG 与 PNG 导出。
 - **本地模型管理**：SenseVoice 官方固定归档和 Silero VAD 支持断点下载、取消、SHA-256 校验与白名单解压，安装包不强制携带模型；sherpa-onnx 与 sidecar 按平台解包。
+- **Windows portable 真实验收**：从最终 EXE 验证初始化期/稳定期第二实例、离线入口、真实课程卡片、播放器可见性、全屏点击、视频 seek、时间点预览、SQLite 重启续播、TEMP 清理，以及两种本地 ASR 的真实短音频与线程数。
 - 新增 `scripts/study-real-course.mjs` 真实课程基准入口与 `scripts/verify-study-renderer.mjs` Electron CDP 深度验收脚本。
 
 ### Changed
 
-- **Windows 交付改为仅绿色 EXE/ZIP**：默认构建、CI、Release preflight 和发布资产均不再生成或要求 NSIS 安装器；完整解压后直接运行根目录 `BUCT-SmartClass.exe`，不再依赖安装/卸载注册流程。
+- **Windows 交付改为单文件 EXE + 绿色 ZIP**：`BUCT-SmartClass-<version>-portable.exe` 双击即可运行，无需安装；每次启动在 TEMP 的唯一目录解包完整运行时。绿色 ZIP 作为 TEMP 受限环境的回退，不再生成或要求 NSIS 安装器。
 - 同时只允许一个复习生成任务；本地 ASR 改为独立低优先级子进程，默认单线程、较短 VAD 句段；FFmpeg/Whisper 限制线程，桌面测试改为单并发，避免高负载并行导致系统卡顿。
 - 模型连通测试使用真实 128×128 JPEG 和足够的输出预算，兼容带推理的 Magpie/DeepSeek 模型；静音 ASR 空文本按合法空块继续处理，不再中断整课。
 - 多分段缓存和在线课程均不要求用户先手工合并成片；在线 AI 使用连续时间轴按需取流，显式下载仍保留无损合并与时长校验。
@@ -39,6 +42,9 @@
 - 真实 90 分钟公开课验收发现整课顺序抽帧和模型输出截断问题：改为按实际分段时长定点取帧、重复图片去重、逐帧断点缓存，视觉批次可降批恢复，汇总限制输出结构并提高预算。
 - 修复 Electron 原生运行时的 `External buffers are not allowed`：本地 sidecar 改为在 JS 中解析 PCM16 WAV 并复制样本，VAD 使用复制模式，确保安装包内也能执行识别。
 - 修复视觉笔记变化仍复用旧知识块、DeepSeek 校订失败丢失本地转写、静音空块被误判为失败，以及在线播放签名 URL 刷新计数提前递增的问题。
+- 修复首次点击本地播放时媒体服务尚未建立导致误判不可播放的问题；修复摘要任务 Promise 的登记与退出等待，TinyASR 模型下载支持取消，本地识别完成或取消后等待子进程实际退出，避免 portable 清理 TEMP 时仍占用文件。
+- 修复 portable 重复启动共用固定 TEMP 目录、可能删除首实例文件的问题：当前 electron-builder 26.18.0 使用 `unpackDirName: true` 省略 `UNPACK_DIR_NAME`，每次启动进入独立 `$PLUGINSDIR/app`；发布前实际验证初始化期与稳定运行期第二实例。
+- 修复 Windows PowerShell 5 按 ANSI 读取含中文 `package.json` 导致一键构建无法开始的问题，发布脚本显式使用 UTF-8；损坏的 NSIS 中间归档不再复用。
 - 修复绿色 ZIP 先由 electron-builder 生成、又被 7-Zip 追加而造成的重复文件与体积翻倍；最终压缩前清理中间包并重新创建。
 - 修复长文本 Map/Reduce 截断导致整课失败的问题：按真实句段保留分块转写并缓存，归并失败时保留已验证的分块内容与信息缺口，不重复请求已完成音频。降级归并允许一次提高预算的恢复，仍失败则拆小组，成功后清除降级状态。
 - 修复超过前 500 条的字幕证据无法定位的问题：打开这类证据时按原句筛选并高亮，同时保留播放位置跳转。真实 Electron 验收分别覆盖字幕证据、图片弹窗和 150% 缩放控制栏。
@@ -46,7 +52,7 @@
 
 ### Verified
 
-- 桌面端 148 项、Python 27 项测试通过，85 个 JavaScript 文件静态检查通过；在线多段媒体实测保持未完成缓存状态，仍能生成带证据摘要并写入 SQLite。
+- 桌面端 152 项、Python 27 项测试通过，88 个 JavaScript 文件静态检查通过；在线多段媒体实测保持未完成缓存状态，仍能生成带证据摘要并写入 SQLite。
 - 真实分块下载达到 3 路并行并保留播放槽位，实测首轮约 9.47 MB/s、恢复后区间约 12.54 MB/s；暂停后只补缺失 Range。
 - 真实 89 分 58 秒公开双视角课程完成播放器与视觉摘要验收：36 张分时段画面、8 个校验章节、10 个知识点、6 道自测题和 51 个思维导图节点；修复低分辨率内容误读后重新生成，Agent 成功导出带图 Markdown。本轮未启用 ASR。
 - Electron CDP 实际点击覆盖双路同步、单视角/聚合/等分布局、主次交换、全屏进出与 150% 缩放控制栏，控制台无异常。
@@ -59,8 +65,8 @@
 - 真实 3 分 21 秒中文课程完成四轮对比：SenseVoice 句级转写、DeepSeek 块级转写、DeepSeek 校订 + 本地时间轴、DeepSeek 视觉融合；最终生成 6 个校订句段、3 个章节、5 个知识点与 5 道自测题，全部章节证据有效，视觉版生成 4 个章节。
 - Magpie 路由 DeepSeek 的文本与真实 JPEG 视觉连通通过；DeepSeek 直连 ASR、文本总结与带证据问答通过；SenseVoice 官方模型下载校验和低优先级单线程识别通过。
 - Electron CDP 合成视频验收覆盖真实媒体加载、逐字稿跳转、思维导图、自测、章节、AB 状态和模型设置，未发现渲染异常。
-- Windows 绿色 EXE/ZIP 完整构建通过，绿色 ZIP 在中文/空格路径下完成首窗、第二实例、单窗口、renderer bootstrap 和正常退出；最终包内 SenseVoice 短音频识别通过。
-- NSIS 路线已取消，后续只验证绿色 EXE/ZIP 的结构、实际启动和压缩包内容；安装器诊断副本已清理。
+- Windows 0.6.0 portable EXE 完整构建与真实验收通过：初始化期/稳定期第二实例、焦点交接、离线课程卡片、可见播放器、播放/暂停/seek、全屏点击、时间点 JPEG 预览、源画面 PNG、SQLite 笔记/标签/进度及重启续播均通过；两次正常退出均清理 TEMP 且无核心或 ASR 子进程残留。最终 EXE 中 SenseVoice 以单线程、TinyASR 以双线程完成真实 5 秒课程音频识别。
+- 绿色 ZIP 回退包在中文/空格路径完成结构、首窗、初始化期第二实例、单窗口、renderer bootstrap 和正常退出验收；EXE/ZIP 的 SHA-256 均已核对。当前构建没有 CA 代码签名，明确标记 Windows 未签名预发布。
 
 ## [0.5.0] - 2026-12-29
 

@@ -57,13 +57,13 @@ function argValue(name) {
 const dataDirOverride = argValue('--data-dir') || process.env.BUCT_APP_DATA_DIR;
 if (dataDirOverride) app.setPath('userData', path.resolve(dataDirOverride));
 
-// Windows 安装版快捷方式写入了 electron-builder 的 appId（见 package.json build.appId）作为 AUMID；
-// 核心进程与快捷方式指向的是两个不同的可执行文件（启动器 + BUCT-SmartClass-Electron.exe），
-// 必须显式使用相同值，任务栏才会把窗口与固定的快捷方式合并。
+// portable 与绿色版统一使用 electron-builder 的 appId（见 package.json build.appId）作为 AUMID；
+// 启动器与 BUCT-SmartClass-Electron.exe 是两个不同的可执行文件，
+// 显式使用相同值，任务栏才能把窗口归到同一个应用。
 if (process.platform === 'win32') app.setAppUserModelId('cn.edu.buct.smartclass.desktop');
 
-// 由 Windows 原生启动器拉起时，启动器被结束（安装器/卸载器按进程名清理，只会结束
-// BUCT-SmartClass.exe）后应用应同步正常退出，避免核心进程残留并占用安装目录里的文件。
+// 由 Windows 原生启动器拉起时，portable 外壳等待并在需要时结束启动器。
+// 启动器结束后应用同步正常退出，避免核心进程残留并占用运行目录里的文件。
 function watchLauncher(rawPid) {
   const pid = Number.parseInt(rawPid || '', 10);
   if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return;
@@ -84,6 +84,7 @@ function watchLauncher(rawPid) {
 
 let mainWindow = null;
 let setupComplete = false;
+let revealRequested = false;
 let credentials = null;
 let favoritesStore = null;
 let settingsStore = null;
@@ -103,7 +104,7 @@ let senseVoiceModelManager = null;
 let tinyAsrModelManager = null;
 let loginState = null;
 let startupError = null;
-const summaryJobs = new Set();
+const summaryJobs = new Map();
 let mediaUpdateTimer = null;
 let runtimeCapabilities = null;
 let mediaServerPromise = null;
@@ -733,7 +734,11 @@ function createWindow() {
 function revealMainWindow() {
   // setup() 尚未完成时不能加载渲染层：它会立即调用尚未注册的 IPC。
   // 初次启动完成 setup 后会统一建窗，因此重复双击只需等待，不得另建窗口。
-  if (!setupComplete) return;
+  if (!setupComplete) {
+    revealRequested = true;
+    return;
+  }
+  revealRequested = false;
   if (!mainWindow || mainWindow.isDestroyed()) {
     createWindow();
     return;
@@ -1105,9 +1110,9 @@ function registerIpc() {
   handle('media:list', async () => mediaListPayload());
 
   handle('media:playbackSource', async ({ newId } = {}) => {
+    await ensureMediaInfrastructure();
     const playback = localPlaybackPayload(newId);
     if (playback) return playback;
-    await ensureMediaInfrastructure();
     const assets = await contentRepository.listMediaAssets();
     const asset = assets
       .filter((item) => String(item.lectureId) === String(newId) && item.state !== 'removed')
@@ -1503,7 +1508,6 @@ function registerIpc() {
       source = mediaLibrary.getPlayableSource(id, manager.list(), cacheManager.list());
     }
     if (!source?.filePath) throw new Error('无法建立这条录播的在线学习输入，请先打开课程播放。');
-    summaryJobs.add(id);
     const job = getSummaryService().generate({
       newId: id,
       filePath: source.filePath,
@@ -1517,6 +1521,7 @@ function registerIpc() {
       force: Boolean(force),
       onProgress: (event) => send('summary:update', event),
     });
+    summaryJobs.set(id, job);
     Promise.resolve(job)
       .then((result) => {
         send('summary:update', { newId: id, status: 'done', phase: 'complete', progress: 1, message: '摘要生成完成。', result });
@@ -1670,7 +1675,7 @@ function acquireSingleInstanceLock() {
       dialog.showErrorBox(
         'BUCT SmartClass 启动失败',
         `无法创建或写入数据目录：\n${userDataDir}\n\n${error.message}\n\n` +
-          '安装版请选择当前用户可写的安装位置；绿色版请完整解压到当前用户可写的目录，不要直接在 ZIP 内运行。'
+          '请检查数据目录的写入权限；绿色版请完整解压到当前用户可写的目录，不要直接在 ZIP 内运行。'
       );
     } catch { /* ignore */ }
     return null;
@@ -1711,11 +1716,14 @@ if (gotLock === null) {
     if (active) manager.pause(active.id);
     const activeCache = cacheManager && cacheManager.activeTask();
     if (activeCache) cacheManager.pause(activeCache.id);
-    for (const id of summaryJobs) summaryService?.cancel(id);
+    const pendingSummaries = [...summaryJobs.values()];
+    for (const id of summaryJobs.keys()) summaryService?.cancel(id);
     senseVoiceModelManager?.cancel();
-    if (mediaEngine) mediaEngine.dispose();
-    timelineFrameService?.dispose();
+    tinyAsrModelManager?.cancel();
     Promise.resolve()
+      .then(() => Promise.allSettled(pendingSummaries))
+      .then(() => Promise.resolve(mediaEngine?.dispose()))
+      .then(() => Promise.resolve(timelineFrameService?.dispose()))
       .then(() => mediaLibrary?.flush())
       .catch(() => {})
       .then(() => contentRepository?.close())
@@ -1752,7 +1760,8 @@ if (gotLock === null) {
       await setup();
       registerIpc();
       setupComplete = true;
-      createWindow();
+      if (revealRequested) revealMainWindow();
+      else createWindow();
       app.on('activate', revealMainWindow);
     } catch (error) {
       console.error('[BUCT] 启动初始化失败：', error);

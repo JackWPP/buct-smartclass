@@ -2,17 +2,22 @@
 param(
   [switch]$SkipInstall,
   [switch]$SkipTests,
-  [switch]$IncludePortable,
   [switch]$RequireSignature,
-  [switch]$SkipStartupTest
+  [switch]$SkipStartupTest,
+  [switch]$SkipPortableTest,
+  [switch]$CleanupTestData,
+  [string]$VideoPath = ''
 )
 
 $ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+$OutputEncoding = [Console]::OutputEncoding
+try { (Get-Process -Id $PID).PriorityClass = [Diagnostics.ProcessPriorityClass]::BelowNormal } catch { }
 
 $root = Split-Path -Parent $PSScriptRoot
 $desktopDir = Join-Path $root 'desktop'
 $releaseDir = Join-Path $root 'release'
-$package = Get-Content -LiteralPath (Join-Path $desktopDir 'package.json') -Raw | ConvertFrom-Json
+$package = Get-Content -LiteralPath (Join-Path $desktopDir 'package.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 $version = [string]$package.version
 if ($version -notmatch '^\d+\.\d+\.\d+([-.][0-9A-Za-z.-]+)?$') {
   throw "desktop/package.json 中的版本号无效：$version"
@@ -40,12 +45,14 @@ $zipPath = Join-Path $releaseDir "$greenDirName.zip"
 $zipChecksumPath = "$zipPath.sha256"
 $packageVerifier = Join-Path $root 'scripts\verify-windows-package.mjs'
 $startupVerifier = Join-Path $root 'scripts\verify-windows-startup.ps1'
+$portableVerifier = Join-Path $root 'scripts\verify-windows-portable.ps1'
+$portableVerifyRoot = Join-Path $desktopDir 'build\windows-portable-verify'
 
 New-Item -ItemType Directory -Path $releaseDir -Force | Out-Null
 $cleanPaths = @(
   $unpackedDir,
   $portablePath, $portableChecksumPath,
-  $greenDir, $zipPath, $zipChecksumPath
+  $greenDir, $zipPath, $zipChecksumPath, $portableVerifyRoot
 )
 foreach ($path in $cleanPaths) {
   if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force }
@@ -67,16 +74,9 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "桌面端测试失败（退出码 $LASTEXITCODE）" }
   }
 
-  Write-Host '==> electron-builder --win zip --x64'
-  & npm.cmd run dist:win:zip
-  if ($LASTEXITCODE -ne 0) { throw "Windows 绿色 ZIP 构建失败（退出码 $LASTEXITCODE）" }
-
-  if ($IncludePortable) {
-    # 仅作为兼容旧用户、且明确需要可写 TEMP 的可选产物；不再是默认发布入口。
-    Write-Host '==> electron-builder --win portable --x64（可选旧式便携版）'
-    & npm.cmd run dist:win:portable
-    if ($LASTEXITCODE -ne 0) { throw "Windows 便携版构建失败（退出码 $LASTEXITCODE）" }
-  }
+  Write-Host '==> electron-builder --win portable zip --x64'
+  & npm.cmd run dist:win
+  if ($LASTEXITCODE -ne 0) { throw "Windows portable EXE / 绿色 ZIP 构建失败（退出码 $LASTEXITCODE）" }
 } finally {
   Pop-Location
 }
@@ -86,8 +86,8 @@ foreach ($required in @($launcherPath, $corePath)) {
     throw "构建成功但缺少 Windows 产物：$required"
   }
 }
-if ($IncludePortable -and -not (Test-Path -LiteralPath $portablePath -PathType Leaf)) {
-  throw "构建成功但未找到可选便携版：$portablePath"
+if (-not (Test-Path -LiteralPath $portablePath -PathType Leaf)) {
+  throw "构建成功但未找到 portable EXE：$portablePath"
 }
 
 # electron-builder 的 ZIP 只作为中间产物；最终绿色 ZIP 必须重新创建，避免更新旧压缩包造成重复文件。
@@ -120,13 +120,31 @@ if ($LASTEXITCODE -ne 0) { throw "随包 ffmpeg.exe 无法运行（退出码 $LA
 $ffprobeVersion = (& $ffprobePath -version 2>&1 | Select-Object -First 1)
 if ($LASTEXITCODE -ne 0) { throw "随包 ffprobe.exe 无法运行（退出码 $LASTEXITCODE）" }
 
-$portable = $null
-$portableHash = $null
-if ($IncludePortable) {
-  $portable = Get-Item -LiteralPath $portablePath
-  if ($portable.Length -lt 50MB) { throw "Windows 便携版体积异常：$($portable.Length) 字节" }
-  $portableHash = (Get-FileHash -LiteralPath $portablePath -Algorithm SHA256).Hash.ToLowerInvariant()
-  [IO.File]::WriteAllText($portableChecksumPath, "$portableHash  $($portable.Name)`n", [Text.Encoding]::ASCII)
+$portable = Get-Item -LiteralPath $portablePath
+if ($portable.Length -lt 50MB) { throw "Windows portable EXE 体积异常：$($portable.Length) 字节" }
+$portableHash = (Get-FileHash -LiteralPath $portablePath -Algorithm SHA256).Hash.ToLowerInvariant()
+[IO.File]::WriteAllText($portableChecksumPath, "$portableHash  $($portable.Name)`n", [Text.Encoding]::ASCII)
+
+if (-not $SkipPortableTest) {
+  Write-Host '==> 从最终 portable EXE 验证启动、真实视频、SQLite、截图与退出清理'
+  New-Item -ItemType Directory -Path $portableVerifyRoot -Force | Out-Null
+  if (-not $VideoPath) {
+    $VideoPath = Join-Path $portableVerifyRoot 'test.mp4'
+    & $ffmpegPath -hide_banner -loglevel error -threads 1 -filter_threads 1 -y -f lavfi -i 'color=c=0x2255cc:s=640x360:d=12' -f lavfi -i 'sine=frequency=440:duration=12' -c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:a aac -shortest $VideoPath
+    if ($LASTEXITCODE -ne 0) { throw '无法生成播放器验收视频。' }
+  }
+  $verifyArgs = @{
+    ExePath = $portablePath
+    DataDir = (Join-Path $portableVerifyRoot 'data')
+    VideoPath = $VideoPath
+    OutputDir = (Join-Path $portableVerifyRoot 'out')
+    ExpectedVersion = $version
+    ReceiptPath = (Join-Path $releaseDir "windows-portable-$version.json")
+  }
+  if ($env:BUCT_ASR_TEST_AUDIO) { $verifyArgs.RequireAsr = $true }
+  if ($CleanupTestData) { $verifyArgs.CleanupData = $true }
+  & $portableVerifier @verifyArgs | Out-Host
+  if ($LASTEXITCODE -ne 0) { throw 'Windows portable EXE 实际功能验收失败。' }
 }
 
 Write-Host '==> 生成平铺绿色版暂存目录'
@@ -144,8 +162,7 @@ if ((Get-FileHash -LiteralPath $launcherPath -Algorithm SHA256).Hash -ne (Get-Fi
 & node $packageVerifier --app-dir $greenDir --green
 if ($LASTEXITCODE -ne 0) { throw 'Windows 绿色目录结构验收失败。' }
 
-$signatureTargets = @($launcherPath, $corePath, $greenLauncherPath, $greenCorePath, $ffmpegPath, $ffprobePath)
-if ($IncludePortable) { $signatureTargets += $portablePath }
+$signatureTargets = @($launcherPath, $corePath, $greenLauncherPath, $greenCorePath, $ffmpegPath, $ffprobePath, $portablePath)
 foreach ($file in $signatureTargets) {
   $signature = Get-AuthenticodeSignature -LiteralPath $file
   Write-Host "Authenticode: $([IO.Path]::GetFileName($file)) = $($signature.Status)"
@@ -216,16 +233,15 @@ if (-not $SkipStartupTest) {
 }
 
 Write-Host ''
-Write-Host '==> Windows x64 绿色 EXE / ZIP 构建完成'
+Write-Host '==> Windows x64 portable EXE / 绿色 ZIP 构建完成'
 Write-Host "版本: $version"
-Write-Host "绿色 ZIP（免安装，解压后直接运行）: $zipPath（$([Math]::Round($zip.Length / 1MB, 2)) MB）"
+Write-Host "portable EXE（双击运行，需要可写 TEMP）: $portablePath（$([Math]::Round($portable.Length / 1MB, 2)) MB）"
+Write-Host "portable EXE SHA256: $portableHash"
+Write-Host "portable 实际功能验收: $(if ($SkipPortableTest) { '已跳过（不能作为发布验收）' } else { '通过' })"
+Write-Host "绿色 ZIP 回退（完整解压后直接运行）: $zipPath（$([Math]::Round($zip.Length / 1MB, 2)) MB）"
 Write-Host "绿色 ZIP SHA256: $zipHash"
 Write-Host "绿色版暂存目录: $greenDir"
-if ($IncludePortable) {
-  Write-Host "可选旧式便携版: $portablePath（$([Math]::Round($portable.Length / 1MB, 2)) MB；需要可写 TEMP）"
-  Write-Host "便携版 SHA256: $portableHash"
-}
-Write-Host "启动验收: $(if ($SkipStartupTest) { '已跳过（不能作为发布验收）' } else { '通过' })"
+Write-Host "ZIP 启动验收: $(if ($SkipStartupTest) { '已跳过（不能作为发布验收）' } else { '通过' })"
 Write-Host "完整签名: $(if ($RequireSignature) { '已要求并验证' } else { '未强制；请查看上面的 Authenticode 状态' })"
 Write-Host "FFmpeg: $ffmpegVersion"
 Write-Host "FFprobe: $ffprobeVersion"

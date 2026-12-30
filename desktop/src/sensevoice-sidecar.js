@@ -13,7 +13,7 @@ function setChildPriority(pid) {
     child.on('error', () => {});
     child.unref();
   } catch {
-    // Process priority is best-effort; transcription still runs with one thread.
+    // Process priority is best-effort; each engine enforces its own thread limit.
   }
 }
 
@@ -35,9 +35,16 @@ class SenseVoiceSidecar {
         if (settled) return;
         settled = true;
         signal?.removeEventListener('abort', onAbort);
+        const timer = setTimeout(() => {
+          if (error) reject(error);
+          else resolve(result);
+        }, 2000);
+        child.once('exit', () => {
+          clearTimeout(timer);
+          if (error) reject(error);
+          else resolve(result);
+        });
         try { child.kill(); } catch { /* ignore */ }
-        if (error) reject(error);
-        else resolve(result);
       };
       const onAbort = () => finish(new Error('已取消本地语音识别。'));
       if (signal) {

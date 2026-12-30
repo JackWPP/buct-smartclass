@@ -54,8 +54,52 @@ if (forbidden.length) {
   throw new Error(`app.asar 包含构建垃圾或嵌套 Electron 运行时：\n${forbidden.slice(0, 20).join('\n')}`);
 }
 
+const unpackedRoot = path.join(root, 'resources', 'app.asar.unpacked');
+const unpackedRequired = [
+  'src/wav.js',
+  'src/tinyasr-sidecar.js',
+  'src/sensevoice-sidecar.js',
+  'src/content-repository-worker.js',
+  'src/sensevoice-worker.js',
+  'src/tinyasr-worker.js',
+  'vendor/tinyasr/worker.js',
+  'vendor/tinyasr/threads.js',
+  'vendor/tinyasr/helper.js',
+  'vendor/tinyasr/source.json',
+  'vendor/tinyasr/tinyasr-relaxed.wasm',
+  'vendor/tinyasr/tinyasr-mt-relaxed.wasm',
+  'node_modules/ffmpeg-static/ffmpeg.exe',
+  'node_modules/ffprobe-static/bin/win32/x64/ffprobe.exe',
+  'node_modules/sherpa-onnx-win-x64/sherpa-onnx.node',
+  'node_modules/sherpa-onnx-win-x64/sherpa-onnx-c-api.dll',
+  'node_modules/sherpa-onnx-win-x64/onnxruntime.dll',
+  'node_modules/sherpa-onnx-win-x64/onnxruntime_providers_shared.dll',
+];
+for (const relative of unpackedRequired) {
+  const file = path.join(unpackedRoot, ...relative.split('/'));
+  if (!existsSync(file) || !statSync(file).isFile() || statSync(file).size <= 0) {
+    throw new Error(`Windows 包缺少 ASR / 媒体运行文件：${file}`);
+  }
+}
+const forbiddenUnpacked = [
+  'node_modules/ffprobe-static/bin/darwin',
+  'node_modules/ffprobe-static/bin/linux',
+  'node_modules/ffprobe-static/bin/win32/ia32',
+  'node_modules/sherpa-onnx-darwin-arm64',
+  'node_modules/sherpa-onnx-darwin-x64',
+  'node_modules/sherpa-onnx-linux-x64',
+  'node_modules/sherpa-onnx-win-ia32',
+  'node_modules/sherpa-onnx-win-arm64',
+  'node_modules/electron',
+  'node_modules/electron-builder',
+].filter((relative) => existsSync(path.join(unpackedRoot, ...relative.split('/'))));
+if (forbiddenUnpacked.length) {
+  throw new Error(`Windows 包混入其他平台或开发期运行时：${forbiddenUnpacked.join(', ')}`);
+}
+
 console.log(JSON.stringify({
   appDir: root,
+  unpackedFiles: unpackedRequired.length,
   asarBytes,
   asarEntries: entries.length,
   launcher: path.join(root, 'BUCT-SmartClass.exe'),
