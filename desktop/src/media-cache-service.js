@@ -5,11 +5,16 @@ const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
 const { EventEmitter } = require('node:events');
-const { USER_AGENT, openStream } = require('./core');
+const { USER_AGENT, openStream, rawRequest } = require('./core');
 const { resolveMediaPlan } = require('./media-plan');
 const { parseRangeHeader, baseHeaders } = require('./media-server');
 const { FetchScheduler, TaskCancelledError } = require('./fetch-scheduler');
 const { MediaChunkStore, chunkGeometry } = require('./media-chunk-store');
+const {
+  locateMp4Moov,
+  buildVirtualAudioMp4Plan,
+  createAudioRangeFetcher,
+} = require('./mp4-audio-extractor');
 const {
   combineViewManifests,
   locatePart,
@@ -163,6 +168,22 @@ class UnifiedMediaCacheService extends EventEmitter {
     this.pausedConsumers = new Map();
     this._assetLoads = new Map();
     this.releasedAssets = new Set();
+    this.audioPlans = new Map();
+    this.audioPlanPromises = new Map();
+    this.maxAudioPlans = 32;
+    this.directHeadCache = new Map();
+    this.directHeadCacheBytes = 0;
+    this.maxDirectHeadPerPart = 3 * 1024 * 1024;
+    this.maxDirectHeadTotal = 18 * 1024 * 1024;
+    this.brokenMultiRangeOrigins = new Set();
+    this.stats = {
+      audioStreamRequests: 0,
+      directStreamRequests: 0,
+      directStreamBytes: 0,
+      bytesTransferred: 0,
+      sourceBytes: 0,
+      audioFallbackCount: 0,
+    };
     this.mediaServer = null;
     this.disposed = false;
   }
@@ -325,6 +346,9 @@ class UnifiedMediaCacheService extends EventEmitter {
     const makeDirectUrl = (partIndex) => (this.mediaServer && typeof this.mediaServer.directStreamUrl === 'function'
       ? this.mediaServer.directStreamUrl(token, partIndex)
       : makeUrl(`/stream-direct/${token}/${partIndex}`));
+    const makeAudioUrl = (partIndex) => (this.mediaServer && typeof this.mediaServer.audioStreamUrl === 'function'
+      ? this.mediaServer.audioStreamUrl(token, partIndex)
+      : makeUrl(`/stream-audio/${token}/${partIndex}`));
     return {
       assetKey: asset.assetKey,
       streamId: token,
@@ -344,6 +368,7 @@ class UnifiedMediaCacheService extends EventEmitter {
         height: part.height || null,
         url: makeUrl(`/stream/${token}/${part.index}`),
         directUrl: makeDirectUrl(part.index),
+        audioUrl: makeAudioUrl(part.index),
         remote: false,
       })),
     };
@@ -388,6 +413,15 @@ class UnifiedMediaCacheService extends EventEmitter {
     return this.tokens.has(id) || this.viewSessions.has(id);
   }
 
+  closeSession(token) {
+    const id = String(token || '');
+    if (!id) return false;
+    const hadPinned = this.pinnedTokens.delete(id);
+    const hadToken = this.tokens.delete(id);
+    const hadView = this.viewSessions.delete(id);
+    return hadPinned || hadToken || hadView;
+  }
+
   renewSession(token, ttlMs = this.sessionTtlMs) {
     const id = String(token || '');
     const entry = this.tokens.get(id) || this.viewSessions.get(id);
@@ -413,6 +447,7 @@ class UnifiedMediaCacheService extends EventEmitter {
       }
       this.sources.set(id, resolved.source);
       this.rangeUnsupported.delete(id);
+      this._clearAudioPlans(id);
       await this.repository.setMediaAssetState(id, asset.state || 'ready', {
         title: resolved.source.title,
         duration: resolved.source.duration,
@@ -647,6 +682,7 @@ class UnifiedMediaCacheService extends EventEmitter {
     const { response } = await openStream(part.remoteUrl, {
       method: 'GET',
       headers,
+      keepAlive: true,
       timeout: source.client?.timeout || 30000,
       webvpn: source.client?.webvpn || null,
       onRequest: (upstreamRequest) => {
@@ -994,6 +1030,7 @@ class UnifiedMediaCacheService extends EventEmitter {
     }
     if (this.activeRequests.get(assetKey) > 0) this.activeRequests.set(assetKey, this.activeRequests.get(assetKey) + 1);
     else this.activeRequests.set(assetKey, 1);
+    this.stats.directStreamRequests += 1;
     try {
       const asset = await this._asset(assetKey);
       const partIndex = normalizedPartIndex(asset, match[2]);
@@ -1105,6 +1142,7 @@ class UnifiedMediaCacheService extends EventEmitter {
     }
     if (this.activeRequests.get(assetKey) > 0) this.activeRequests.set(assetKey, this.activeRequests.get(assetKey) + 1);
     else this.activeRequests.set(assetKey, 1);
+    this.stats.directStreamRequests += 1;
     try {
       const asset = await this._asset(assetKey);
       const partIndex = normalizedPartIndex(asset, rawPartIndex);
@@ -1131,11 +1169,48 @@ class UnifiedMediaCacheService extends EventEmitter {
         if (!res.writableEnded) abort.abort();
       };
       res.on('close', onClose);
+      const headKey = `${assetKey}:${partIndex}`;
+      const cachedHead = this.directHeadCache.get(headKey);
+      let effectiveStart = range.start;
+      let headersWritten = false;
       try {
+        if (cachedHead && range.start < cachedHead.length) {
+          const sliceEnd = Math.min(cachedHead.length - 1, range.end);
+          const prefix = cachedHead.subarray(range.start, sliceEnd + 1);
+          res.writeHead(range.partial ? 206 : 200, responseHeaders);
+          headersWritten = true;
+          if (!(await this._writeBuffer(res, prefix))) {
+            return;
+          }
+          effectiveStart = sliceEnd + 1;
+          if (effectiveStart > range.end) {
+            if (!res.writableEnded) res.end();
+            return;
+          }
+          if (abort.signal.aborted || res.destroyed) return;
+        }
         let lastError = null;
         let routeRecovered = false;
-        let streamed = false;
-        for (let round = 0; round < 2 && !streamed; round += 1) {
+        let streamed = headersWritten;
+        const collectHead = !cachedHead && range.start === 0 && !headersWritten;
+        const headChunks = collectHead ? [] : null;
+        let headBytes = 0;
+        const commitHead = () => {
+          if (!collectHead || !headChunks || headBytes < 65536) return;
+          const buf = Buffer.concat(headChunks, headBytes);
+          const prev = this.directHeadCache.get(headKey);
+          if (prev) this.directHeadCacheBytes -= prev.length;
+          this.directHeadCache.delete(headKey);
+          this.directHeadCache.set(headKey, buf);
+          this.directHeadCacheBytes += buf.length;
+          while (this.directHeadCacheBytes > this.maxDirectHeadTotal && this.directHeadCache.size > 1) {
+            const oldestKey = this.directHeadCache.keys().next().value;
+            const oldestVal = this.directHeadCache.get(oldestKey);
+            this.directHeadCache.delete(oldestKey);
+            this.directHeadCacheBytes -= oldestVal?.length || 0;
+          }
+        };
+        for (let round = 0; round < 2 && (!streamed || headersWritten); round += 1) {
           let refreshed = false;
           for (let attempt = 1; attempt <= 2; attempt += 1) {
             if (abort.signal.aborted) return;
@@ -1146,16 +1221,18 @@ class UnifiedMediaCacheService extends EventEmitter {
               if (!sourcePart || !sourcePart.remoteUrl) {
                 throw mediaError('媒体地址尚未解析，请稍后重试。', 'MEDIA_SOURCE_MISSING');
               }
+              const wantPartial = range.partial || effectiveStart > 0;
               const headers = {
                 'User-Agent': USER_AGENT,
                 Referer: `${source.client?.baseUrl || ''}/`,
                 Accept: '*/*',
                 Connection: 'keep-alive',
-                ...(range.partial ? { Range: `bytes=${range.start}-${range.end}` } : {}),
+                ...(wantPartial ? { Range: `bytes=${effectiveStart}-${range.end}` } : {}),
               };
               const { response } = await openStream(sourcePart.remoteUrl, {
                 method: 'GET',
                 headers,
+                keepAlive: true,
                 timeout: source.client?.timeout || 30000,
                 webvpn: source.client?.webvpn || null,
                 onRequest: (upstreamRequest) => {
@@ -1184,15 +1261,15 @@ class UnifiedMediaCacheService extends EventEmitter {
                 throw error;
               }
               let skipBytes = 0;
-              let remainingBytes = expectedLength;
-              if (status === 200 && range.partial) {
-                skipBytes = range.start;
+              let remainingBytes = range.end - effectiveStart + 1;
+              if (status === 200 && wantPartial) {
+                skipBytes = effectiveStart;
               } else if (status === 206) {
                 const contentRange = String(response.headers['content-range'] || '');
                 const crMatch = /^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/i.exec(contentRange.trim());
                 if (crMatch) {
                   const crStart = Number(crMatch[1]);
-                  if (crStart !== range.start) {
+                  if (crStart !== effectiveStart) {
                     response.resume();
                     throw mediaError('视频服务器返回的分段起始位置不一致。', 'MEDIA_BAD_RANGE');
                   }
@@ -1202,12 +1279,16 @@ class UnifiedMediaCacheService extends EventEmitter {
                 if (request && !request.destroyed) request.destroy();
                 return;
               }
-              res.writeHead(range.partial ? 206 : 200, responseHeaders);
+              if (!headersWritten) {
+                res.writeHead(range.partial ? 206 : 200, responseHeaders);
+                headersWritten = true;
+              }
               streamed = true;
               try {
                 for await (const incoming of response) {
                   if (abort.signal.aborted || res.destroyed) {
                     if (request && !request.destroyed) request.destroy();
+                    commitHead();
                     return;
                   }
                   let chunk = incoming;
@@ -1223,18 +1304,32 @@ class UnifiedMediaCacheService extends EventEmitter {
                     chunk = chunk.subarray(0, remainingBytes);
                   }
                   if (chunk.length > 0) {
+                    if (collectHead && headBytes < this.maxDirectHeadPerPart) {
+                      const room = this.maxDirectHeadPerPart - headBytes;
+                      const toSave = chunk.length <= room ? chunk : chunk.subarray(0, room);
+                      headChunks.push(Buffer.from(toSave));
+                      headBytes += toSave.length;
+                      if (headBytes >= this.maxDirectHeadPerPart) commitHead();
+                    }
                     if (!(await this._writeBuffer(res, chunk))) {
                       if (request && !request.destroyed) request.destroy();
+                      commitHead();
                       return;
                     }
+                    this.stats.bytesTransferred += chunk.length;
+                    this.stats.directStreamBytes += chunk.length;
                     remainingBytes -= chunk.length;
                   }
                   if (remainingBytes <= 0) {
-                    if (request && !request.destroyed) request.destroy();
-                    break;
+                    if (status === 200 && wantPartial) {
+                      if (request && !request.destroyed) request.destroy();
+                      break;
+                    }
                   }
                 }
+                commitHead();
               } catch (streamError) {
+                commitHead();
                 if (request && !request.destroyed) request.destroy();
                 if (!abort.signal.aborted && !res.writableEnded) res.destroy();
                 return;
@@ -1256,6 +1351,7 @@ class UnifiedMediaCacheService extends EventEmitter {
               }
             }
           }
+          if (headersWritten) break;
           if (!streamed && !routeRecovered && this.onTransportFailure && round === 0) {
             routeRecovered = true;
             let recovered = false;
@@ -1290,6 +1386,313 @@ class UnifiedMediaCacheService extends EventEmitter {
       const active = (this.activeRequests.get(assetKey) || 1) - 1;
       if (active > 0) this.activeRequests.set(assetKey, active);
       else this.activeRequests.delete(assetKey);
+    }
+  }
+
+  _clearAudioPlans(assetKey) {
+    const prefix = `${String(assetKey || '')}:`;
+    for (const key of [...this.audioPlans.keys()]) {
+      if (key.startsWith(prefix)) this.audioPlans.delete(key);
+    }
+    for (const key of [...this.audioPlanPromises.keys()]) {
+      if (key.startsWith(prefix)) this.audioPlanPromises.delete(key);
+    }
+  }
+
+  _cacheAudioPlan(key, plan) {
+    this.audioPlans.delete(key);
+    this.audioPlans.set(key, plan);
+    while (this.audioPlans.size > this.maxAudioPlans) {
+      const oldest = this.audioPlans.keys().next().value;
+      this.audioPlans.delete(oldest);
+    }
+  }
+
+  async _fetchUpstreamRangeForAudio(assetKey, partIndex, rangeHeader, { signal = null, maxBytes = 16 * 1024 * 1024 } = {}) {
+    let lastError = null;
+    let routeRecovered = false;
+    for (let round = 0; round < 2; round += 1) {
+      let refreshed = false;
+      for (let attempt = 1; attempt <= 2; attempt += 1) {
+        if (signal?.aborted) throw new TaskCancelledError();
+        let activeReq = null;
+        let onAbort = null;
+        try {
+          const source = await this._ensureSource(assetKey);
+          const sourcePart = source.parts[partIndex];
+          if (!sourcePart || !sourcePart.remoteUrl) {
+            throw mediaError('媒体地址尚未解析，请稍后重试。', 'MEDIA_SOURCE_MISSING');
+          }
+          const response = await rawRequest(sourcePart.remoteUrl, {
+            method: 'GET',
+            keepAlive: true,
+            maxBytes,
+            timeout: source.client?.timeout || 30000,
+            webvpn: source.client?.webvpn || null,
+            headers: {
+              'User-Agent': USER_AGENT,
+              Referer: `${source.client?.baseUrl || ''}/`,
+              Accept: '*/*',
+              Connection: 'keep-alive',
+              Range: rangeHeader,
+            },
+            onRequest: (upstreamRequest) => {
+              activeReq = upstreamRequest;
+              onAbort = () => {
+                try { upstreamRequest.destroy(new TaskCancelledError()); } catch { /* ignore */ }
+              };
+              if (signal) {
+                if (signal.aborted) onAbort();
+                else signal.addEventListener('abort', onAbort, { once: true });
+              }
+            },
+          });
+          if (signal && onAbort) signal.removeEventListener('abort', onAbort);
+          const status = response.statusCode || 0;
+          if (status === 416 && String(rangeHeader || '').includes(',')) {
+            return {
+              status,
+              headers: response.headers || {},
+              body: Buffer.alloc(0),
+            };
+          }
+          if (SIGNED_URL_CODES.has(status) || status === 416) {
+            if (!refreshed) {
+              refreshed = true;
+              await this.refresh(assetKey);
+              continue;
+            }
+            throw mediaError(`视频服务器拒绝访问（HTTP ${status}）。`, 'MEDIA_SIGNED_URL_EXPIRED');
+          }
+          if (status !== 200 && status !== 206) {
+            const error = mediaError(`视频服务器返回 HTTP ${status}。`, status >= 500 ? 'MEDIA_UPSTREAM_TEMPORARY' : 'MEDIA_HTTP_ERROR');
+            error.httpStatus = status;
+            throw error;
+          }
+          const bodyLen = Buffer.isBuffer(response.body) ? response.body.length : 0;
+          this.stats.bytesTransferred += bodyLen;
+          return {
+            status,
+            headers: response.headers || {},
+            body: response.body,
+          };
+        } catch (error) {
+          if (signal && onAbort) signal.removeEventListener('abort', onAbort);
+          if (activeReq && !activeReq.destroyed && signal?.aborted) {
+            try { activeReq.destroy(); } catch { /* ignore */ }
+          }
+          if (signal?.aborted || CANCELLED_CODES.has(error?.code) || error?.name === 'AbortError') {
+            throw new TaskCancelledError();
+          }
+          lastError = error;
+          if (error.code === 'MEDIA_SOURCE_CHANGED' || error.code === 'MEDIA_SIZE_UNKNOWN' || error.code === 'MEDIA_SIGNED_URL_EXPIRED') {
+            break;
+          }
+          if (attempt < 2) {
+            await sleep(250, signal).catch(() => {});
+          }
+        }
+      }
+      if (!routeRecovered && this.onTransportFailure && round === 0) {
+        routeRecovered = true;
+        let recovered = false;
+        try {
+          recovered = await this.onTransportFailure({ assetKey, error: lastError });
+        } catch {
+          recovered = false;
+        }
+        if (recovered) {
+          await this.refresh(assetKey);
+          continue;
+        }
+      }
+      break;
+    }
+    throw lastError || mediaError('音频分片取流失败。', 'MEDIA_AUDIO_FETCH_FAILED');
+  }
+
+  async _getOrBuildAudioPlan(assetKey, partIndex, part, signal) {
+    const planKey = `${assetKey}:${partIndex}`;
+    const cached = this.audioPlans.get(planKey);
+    if (cached) {
+      this.audioPlans.delete(planKey);
+      this.audioPlans.set(planKey, cached);
+      return cached;
+    }
+    const existingPromise = this.audioPlanPromises.get(planKey);
+    if (existingPromise) {
+      return existingPromise;
+    }
+    const buildPromise = (async () => {
+      const fetchRange = (start, end, opts = {}) => this._fetchUpstreamRangeForAudio(
+        assetKey,
+        partIndex,
+        `bytes=${start}-${end}`,
+        { signal: opts.signal || signal, maxBytes: 40 * 1024 * 1024 },
+      );
+      const located = await locateMp4Moov(fetchRange, part.size, { signal });
+      if (signal?.aborted) throw new TaskCancelledError();
+      const plan = located
+        ? buildVirtualAudioMp4Plan({ ftyp: located.ftyp, moov: located.moov, fileSize: part.size })
+        : { ok: false, reason: 'moov_not_found' };
+      this._cacheAudioPlan(planKey, plan);
+      if (plan.ok) {
+        this.stats.sourceBytes += Number(part.size) || 0;
+      }
+      return plan;
+    })();
+    this.audioPlanPromises.set(planKey, buildPromise);
+    try {
+      return await buildPromise;
+    } finally {
+      if (this.audioPlanPromises.get(planKey) === buildPromise) {
+        this.audioPlanPromises.delete(planKey);
+      }
+    }
+  }
+
+  async handleAudioStream(req, res, tokenId, rawPartIndex) {
+    this._requireReady();
+    const id = String(tokenId || '');
+    const token = this.tokens.get(id);
+    const assetKey = token?.assetKey;
+    const expired = token && !this.pinnedTokens.has(id) && token.expiresAt <= Date.now();
+    if (!token || !assetKey || expired) {
+      if (expired) this.tokens.delete(id);
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Stream session not found or expired');
+      return;
+    }
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      res.writeHead(405, { 'Content-Type': 'text/plain; charset=utf-8', Allow: 'GET, HEAD, OPTIONS' });
+      res.end();
+      return;
+    }
+    this.stats.audioStreamRequests += 1;
+    if (this.activeRequests.get(assetKey) > 0) this.activeRequests.set(assetKey, this.activeRequests.get(assetKey) + 1);
+    else this.activeRequests.set(assetKey, 1);
+    let delegateToDirect = false;
+    try {
+      const asset = await this._asset(assetKey);
+      const partIndex = normalizedPartIndex(asset, rawPartIndex);
+      const part = asset.parts[partIndex];
+      const size = Number(part.size) || 0;
+      if (!size) {
+        res.writeHead(416, baseHeaders(0, { 'Content-Range': 'bytes */0' }));
+        res.end();
+        return;
+      }
+      const abort = new AbortController();
+      const onClose = () => {
+        if (!res.writableEnded) abort.abort();
+      };
+      res.on('close', onClose);
+      try {
+        let plan = null;
+        try {
+          plan = await this._getOrBuildAudioPlan(assetKey, partIndex, part, abort.signal);
+        } catch (error) {
+          if (abort.signal.aborted || CANCELLED_CODES.has(error?.code) || error?.name === 'AbortError') {
+            if (!res.headersSent) res.destroy();
+            return;
+          }
+          if (error?.code === 'MEDIA_SIGNED_URL_EXPIRED') {
+            if (!res.headersSent) {
+              res.writeHead(401, { 'Content-Type': 'text/plain; charset=utf-8' });
+              res.end(error.message || '音频取流鉴权失败。');
+            }
+            return;
+          }
+          plan = { ok: false, reason: 'probe_failed' };
+        }
+        if (abort.signal.aborted || res.destroyed) return;
+        if (!plan || !plan.ok) {
+          this.stats.audioFallbackCount += 1;
+          delegateToDirect = true;
+        } else {
+          const range = parseRangeHeader(req.headers.range, plan.virtualSize);
+          if (range.invalid) {
+            res.writeHead(416, baseHeaders(0, { 'Content-Range': `bytes */${plan.virtualSize}` }));
+            res.end();
+            return;
+          }
+          const expectedLength = range.end - range.start + 1;
+          const responseHeaders = baseHeaders(expectedLength, {
+            'Content-Type': 'audio/mp4',
+            ...(range.partial ? { 'Content-Range': `bytes ${range.start}-${range.end}/${plan.virtualSize}` } : {}),
+          });
+          if (req.method === 'HEAD') {
+            res.writeHead(range.partial ? 206 : 200, responseHeaders);
+            res.end();
+            return;
+          }
+          const fetchRange = (start, end, opts = {}) => this._fetchUpstreamRangeForAudio(
+            assetKey,
+            partIndex,
+            `bytes=${start}-${end}`,
+            { signal: opts.signal || abort.signal, maxBytes: 8 * 1024 * 1024 },
+          );
+          const sourceOrigin = (() => {
+            try {
+              const url = this.sources.get(assetKey)?.parts?.[partIndex]?.remoteUrl;
+              return url ? new URL(url).origin : '';
+            } catch {
+              return '';
+            }
+          })();
+          const allowMultiRange = !sourceOrigin || !this.brokenMultiRangeOrigins.has(sourceOrigin);
+          const fetchMultiRange = allowMultiRange
+            ? (ranges, opts = {}) => this._fetchUpstreamRangeForAudio(
+              assetKey,
+              partIndex,
+              `bytes=${ranges.map((r) => `${r.start}-${r.end}`).join(',')}`,
+              { signal: opts.signal || abort.signal, maxBytes: 16 * 1024 * 1024 },
+            )
+            : null;
+          const fetcher = createAudioRangeFetcher({
+            fetchRange,
+            fetchMultiRange,
+            plan,
+            concurrency: 6,
+            prefetchSpans: 16,
+            signal: abort.signal,
+          });
+          res.writeHead(range.partial ? 206 : 200, responseHeaders);
+          try {
+            for await (const chunk of fetcher.streamRange(range.start, range.end, { signal: abort.signal })) {
+              if (abort.signal.aborted || res.destroyed) return;
+              if (!(await this._writeBuffer(res, chunk))) return;
+            }
+            if (allowMultiRange && sourceOrigin && !fetcher.isMultiRangeEnabled()) {
+              this.brokenMultiRangeOrigins.add(sourceOrigin);
+            }
+          } catch (streamError) {
+            if (allowMultiRange && sourceOrigin && !fetcher.isMultiRangeEnabled()) {
+              this.brokenMultiRangeOrigins.add(sourceOrigin);
+            }
+            if (!abort.signal.aborted && !res.writableEnded) res.destroy();
+            return;
+          }
+          if (!res.writableEnded) res.end();
+        }
+      } finally {
+        res.off('close', onClose);
+      }
+    } catch (error) {
+      if (!res.headersSent) {
+        const status = error?.code === 'MEDIA_SIGNED_URL_EXPIRED' ? 401 : 404;
+        res.writeHead(status, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end(error.message || '媒体资源不存在。');
+      } else if (!res.writableEnded) {
+        res.destroy();
+      }
+    } finally {
+      const active = (this.activeRequests.get(assetKey) || 1) - 1;
+      if (active > 0) this.activeRequests.set(assetKey, active);
+      else this.activeRequests.delete(assetKey);
+    }
+    if (delegateToDirect) {
+      return this.handleDirectStream(req, res, tokenId, rawPartIndex);
     }
   }
 
@@ -1440,6 +1843,7 @@ class UnifiedMediaCacheService extends EventEmitter {
     this.releasedAssets.delete(assetKey);
     this.sources.delete(assetKey);
     this.rangeUnsupported.delete(assetKey);
+    this._clearAudioPlans(assetKey);
     return true;
   }
 
@@ -1665,6 +2069,10 @@ class UnifiedMediaCacheService extends EventEmitter {
     this.sources.clear();
     this.resolvedPlans.clear();
     this.viewSessions.clear();
+    this.audioPlans.clear();
+    this.audioPlanPromises.clear();
+    this.directHeadCache.clear();
+    this.directHeadCacheBytes = 0;
   }
 }
 

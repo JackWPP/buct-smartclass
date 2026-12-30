@@ -831,7 +831,7 @@ function Player({ c, i }) {
         },
         lectures: sess.lectures,
         steps: isAi ? ['transcribe', 'summarize'] : ['download'],
-        options: isAi ? { streamNoCache: true } : { mode: 'auto' },
+        options: isAi ? { streamNoCache: true, trackMode: 'auto', mode: 'auto' } : { trackMode: 'auto', mode: 'auto' },
       })
       refreshPipeline?.()
       notify(isAi ? `已加入免下载转写总结（${sess.lectureCount} 课时）` : `已加入下载队列（${sess.lectureCount} 课时）`)
@@ -1913,6 +1913,7 @@ function PipelineModal({ close, onCreated }) {
         steps: selectedSteps,
         options: {
           mode: trackMode,
+          trackMode,
           trackId: trackMode === 'VGA' ? 'VGA' : null,
           streamNoCache: Boolean(streamNoCache),
           releaseChunksAfterExport: Boolean(releaseChunks),

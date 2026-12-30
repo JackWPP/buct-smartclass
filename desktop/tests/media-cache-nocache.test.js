@@ -229,6 +229,13 @@ test('pinSession / unpinSession / renewSession protect sessions from LRU evictio
     harness.engine.tokens.get(m1.streamId).expiresAt = Date.now() - 1000;
     harness.engine._cleanupTokens();
     assert.equal(harness.engine.tokens.has(m1.streamId), false);
+
+    // closeSession immediately removes both pinned and open token entries
+    assert.equal(harness.engine.pinSession(m3.streamId), true);
+    assert.equal(harness.engine.closeSession(m3.streamId), true);
+    assert.equal(harness.engine.pinnedTokens.has(m3.streamId), false);
+    assert.equal(harness.engine.tokens.has(m3.streamId), false);
+    assert.equal(harness.engine.closeSession(m3.streamId), false);
   } finally {
     await harness.cleanup();
   }
@@ -284,14 +291,127 @@ test('retention helpers, evict active multi-part sequential check, and pauseCons
   }
 });
 
-test('media-server returns 404 for /stream-direct when no handler or engine method exists', async () => {
+test('media-server returns 404 for /stream-direct and /stream-audio when no handler or engine method exists', async () => {
   const server = new LocalMediaServer({});
   await server.start();
   try {
     const token = 'a'.repeat(48);
-    const res = await fetch(server.directStreamUrl(token, 0));
-    assert.equal(res.status, 404);
+    const resDirect = await fetch(server.directStreamUrl(token, 0));
+    assert.equal(resDirect.status, 404);
+    const resAudio = await fetch(server.audioStreamUrl(token, 0));
+    assert.equal(resAudio.status, 404);
   } finally {
     await server.stop();
+  }
+});
+
+test('handleAudioStream streams audio-only virtual MP4 with 0 cached chunks and < 10% bytes, and falls back on non-audio MP4', async () => {
+  const { spawn, spawnSync } = require('node:child_process');
+  const { resolveBinary } = require('../src/download-manager');
+  const runAsyncFfmpeg = (args) => new Promise((resolve, reject) => {
+    const child = spawn(resolveBinary('ffmpeg'), args, { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
+    let stderr = '';
+    child.stderr.on('data', (c) => { stderr += c.toString('utf8'); });
+    child.once('error', reject);
+    child.once('close', (code) => {
+      if (code === 0) resolve();
+      else reject(new Error(`ffmpeg exited ${code}: ${stderr}`));
+    });
+  });
+  const artifacts = path.join(__dirname, '..', '..', 'artifacts');
+  fs.mkdirSync(artifacts, { recursive: true });
+  const dir = fs.mkdtempSync(path.join(artifacts, 'buct-audio-stream-test-'));
+  try {
+    const mp4Path = path.join(dir, 'lecture.mp4');
+    const resMake = spawnSync(resolveBinary('ffmpeg'), [
+      '-hide_banner', '-loglevel', 'error', '-y',
+      '-f', 'lavfi', '-i', 'color=c=gray:s=640x480:r=25:d=4,noise=alls=80:allf=t',
+      '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=44100:duration=4',
+      '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '18',
+      '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '32k', '-ac', '1', '-shortest', mp4Path,
+    ], { encoding: 'utf8', windowsHide: true, timeout: 60000 });
+    assert.equal(resMake.status, 0, resMake.stderr);
+    const payload = fs.readFileSync(mp4Path);
+
+    const harness = await createHarness({ fixtureOptions: { payload } });
+    try {
+      const manifest = await harness.engine.open({ lectureId: 'audio-1', mode: 'auto' });
+      const audioUrl = harness.server.audioStreamUrl(manifest.streamId, 0);
+      assert.equal(manifest.parts[0].audioUrl, audioUrl);
+
+      const headRes = await fetch(audioUrl, { method: 'HEAD' });
+      assert.equal(headRes.status, 200);
+      const virtualLen = Number(headRes.headers.get('content-length'));
+      assert.ok(virtualLen > 0 && virtualLen < payload.length * 0.05, `virtualLen=${virtualLen} vs full=${payload.length}`);
+
+      // Decode through FFmpeg directly from /stream-audio/ (async spawn so event loop serves HTTP!)
+      const outAudioPcm = path.join(dir, 'stream-audio.pcm');
+      const outFullPcm = path.join(dir, 'full.pcm');
+      await runAsyncFfmpeg([
+        '-hide_banner', '-loglevel', 'error', '-y', '-i', audioUrl,
+        '-vn', '-ac', '1', '-ar', '16000', '-f', 's16le', '-c:a', 'pcm_s16le', outAudioPcm,
+      ]);
+      await runAsyncFfmpeg([
+        '-hide_banner', '-loglevel', 'error', '-y', '-i', mp4Path,
+        '-vn', '-ac', '1', '-ar', '16000', '-f', 's16le', '-c:a', 'pcm_s16le', outFullPcm,
+      ]);
+      assert.deepEqual(fs.readFileSync(outAudioPcm), fs.readFileSync(outFullPcm));
+      assert.equal(harness.repository.chunks.size, 0, 'must write 0 chunks to media-cache-v2');
+      assert.ok(harness.engine.stats.bytesTransferred < payload.length * 0.05, `expected < 5% transferred, got ${(harness.engine.stats.bytesTransferred / payload.length * 100).toFixed(2)}%`);
+      assert.ok(harness.engine.stats.audioStreamRequests >= 2);
+    } finally {
+      await harness.cleanup();
+    }
+
+    // Fallback test: 200-only server transparently delegates to handleDirectStream
+    const fallbackHarness = await createHarness({ urlPath: '/no-range' });
+    try {
+      const manifest = await fallbackHarness.engine.open({ lectureId: 'audio-fallback', mode: 'auto' });
+      const res = await fetch(manifest.parts[0].audioUrl, { headers: { Range: 'bytes=0-1023' } });
+      assert.equal(res.status, 206);
+      const body = Buffer.from(await res.arrayBuffer());
+      assert.deepEqual(body, fallbackHarness.upstream.fixture.payload.subarray(0, 1024));
+      assert.equal(fallbackHarness.repository.chunks.size, 0);
+      assert.ok(fallbackHarness.engine.stats.audioFallbackCount >= 1);
+    } finally {
+      await fallbackHarness.cleanup();
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('handleDirectStream caches initial header prefix in RAM to avoid repeated upstream moov fetches with 0 disk chunks', async () => {
+  const harness = await createHarness({ fixtureOptions: { size: 300 * 1024 } });
+  try {
+    const manifest = await harness.engine.open({ lectureId: 'head-cache-1', mode: 'auto' });
+    const url = manifest.parts[0].directUrl;
+
+    // 1st probe from byte 0 (simulates FFmpeg reading moov header on frame #1)
+    const r1 = await fetch(url, { headers: { Range: 'bytes=0-131071' } });
+    assert.equal(r1.status, 206);
+    const b1 = Buffer.from(await r1.arrayBuffer());
+    assert.deepEqual(b1, harness.upstream.fixture.payload.subarray(0, 131072));
+    const reqsAfterFirst = harness.upstream.fixture.requests.length;
+    const bytesAfterFirst = harness.engine.stats.directStreamBytes;
+    assert.equal(bytesAfterFirst, 131072);
+
+    // 2nd & 3rd probes from byte 0 (simulates FFmpeg opening same URL for frames #2 and #3)
+    const r2 = await fetch(url, { headers: { Range: 'bytes=0-131071' } });
+    assert.equal(r2.status, 206);
+    const b2 = Buffer.from(await r2.arrayBuffer());
+    assert.deepEqual(b2, b1);
+
+    const r3 = await fetch(url, { headers: { Range: 'bytes=0-65535' } });
+    assert.equal(r3.status, 206);
+    const b3 = Buffer.from(await r3.arrayBuffer());
+    assert.deepEqual(b3, b1.subarray(0, 65536));
+
+    // Must be served purely from RAM head cache (0 additional upstream requests, 0 disk chunks!)
+    assert.equal(harness.upstream.fixture.requests.length, reqsAfterFirst);
+    assert.equal(harness.engine.stats.directStreamBytes, bytesAfterFirst);
+    assert.equal(harness.repository.chunks.size, 0);
+  } finally {
+    await harness.cleanup();
   }
 });

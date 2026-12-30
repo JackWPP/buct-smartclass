@@ -60,11 +60,123 @@ function jsonMessages(messages, definitions) {
   });
 }
 
+function formatCompactTime(ms) {
+  const sec = Math.max(0, Math.round((Number(ms) || 0) / 1000));
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+function compactMessagesForWire(messages, { thresholdChars = 16000 } = {}) {
+  if (!Array.isArray(messages) || !messages.length || !(thresholdChars > 0)) return messages;
+  let totalChars = 0;
+  for (const msg of messages) {
+    totalChars += typeof msg.content === 'string' ? msg.content.length : JSON.stringify(msg.content ?? '').length;
+    if (msg.tool_calls) totalChars += JSON.stringify(msg.tool_calls).length;
+  }
+  if (totalChars <= thresholdChars) return messages;
+
+  const toolCallNames = new Map();
+  let lastAssistantIdx = -1;
+  for (let i = 0; i < messages.length; i += 1) {
+    const msg = messages[i];
+    if (msg.role === 'assistant') {
+      lastAssistantIdx = i;
+      if (Array.isArray(msg.tool_calls)) {
+        for (const call of msg.tool_calls) {
+          if (call?.id && call?.function?.name) toolCallNames.set(call.id, call.function.name);
+        }
+      }
+    }
+  }
+
+  return messages.map((msg, idx) => {
+    if (msg.role === 'assistant' && Array.isArray(msg.tool_calls) && idx < lastAssistantIdx) {
+      let changed = false;
+      const compactedCalls = msg.tool_calls.map((call) => {
+        if (call?.function?.name !== 'write_knowledge_section' || typeof call.function.arguments !== 'string') return call;
+        try {
+          const parsed = JSON.parse(call.function.arguments);
+          if (typeof parsed?.body === 'string' && parsed.body.length > 240) {
+            changed = true;
+            return {
+              ...call,
+              function: {
+                ...call.function,
+                arguments: JSON.stringify({
+                  ...parsed,
+                  body: `[已保存章节正文，共 ${parsed.body.length} 字]`,
+                }),
+              },
+            };
+          }
+        } catch {
+          // Leave malformed arguments untouched
+        }
+        return call;
+      });
+      return changed ? { ...msg, tool_calls: compactedCalls } : msg;
+    }
+
+    if (msg.role === 'tool' && typeof msg.content === 'string') {
+      const toolName = toolCallNames.get(msg.tool_call_id);
+      if (toolName === 'read_transcript_slice' && msg.content.length > 1000) {
+        try {
+          const data = JSON.parse(msg.content);
+          if (Array.isArray(data?.items) && data.items.length > 0) {
+            const lines = data.items.map((item) => {
+              const suffix = item.nextCharOffset != null ? ` (nextCharOffset=${item.nextCharOffset})` : '';
+              return `${item.id} [${formatCompactTime(item.startMs)}] ${item.text}${suffix}`;
+            }).join('\n');
+            return {
+              ...msg,
+              content: JSON.stringify({
+                lectureId: data.lectureId,
+                ref: data.ref,
+                count: data.items.length,
+                total: data.total,
+                next: data.next,
+                lines,
+              }),
+            };
+          }
+        } catch {
+          // Leave non-JSON tool output untouched
+        }
+      } else if (toolName === 'list_visual_evidence' && msg.content.length > 800) {
+        try {
+          const data = JSON.parse(msg.content);
+          if (Array.isArray(data?.items) && data.items.length > 0) {
+            const lines = data.items.map((item) => {
+              const cap = item.caption ? ` ${item.caption}` : '';
+              return `${item.id} ${item.source} [${formatCompactTime(item.startMs)}]${cap}`;
+            }).join('\n');
+            return {
+              ...msg,
+              content: JSON.stringify({
+                count: data.items.length,
+                total: data.total,
+                next: data.next,
+                lines,
+              }),
+            };
+          }
+        } catch {
+          // Leave non-JSON tool output untouched
+        }
+      }
+    }
+
+    return msg;
+  });
+}
+
 class AgentSession {
   constructor({
     gateway = new ModelGateway(), config = {}, systemPrompt = '', tools = [], onEvent,
-    maxTurns = 24, maxToolCalls = 64, tokenBudget = 120000, abortSignal,
+    maxTurns = 24, maxToolCalls = 64, tokenBudget = 120000, maxOutputTokens = 16384, abortSignal,
     checkpointDir, sessionId = 'default', workspaceRoot,
+    compactThresholdChars = 16000,
   } = {}) {
     for (const value of [maxTurns, maxToolCalls, tokenBudget]) {
       if (!Number.isSafeInteger(value) || value < 0) throw new RangeError('Invalid agent limit');
@@ -72,6 +184,8 @@ class AgentSession {
     this.gateway = gateway;
     this.config = config;
     this.limits = { maxTurns, maxToolCalls, tokenBudget };
+    this.maxOutputTokens = Number.isSafeInteger(maxOutputTokens) && maxOutputTokens > 0 ? maxOutputTokens : 16384;
+    this.compactThresholdChars = Number.isFinite(compactThresholdChars) ? Math.max(0, compactThresholdChars) : 16000;
     this.signal = abortSignal;
     this.onEvent = onEvent;
     this.readFile = workspaceReader(workspaceRoot);
@@ -88,7 +202,7 @@ class AgentSession {
     this.file = checkpointDir && path.join(checkpointDir, fingerprint(sessionId) + '.json');
     this.state = {
       messages: [{ role: 'system', content: systemPrompt }], turns: 0, toolCalls: 0, tokens: 0,
-      pending: [], jsonMode: false, results: [], done: false,
+      pending: [], jsonMode: false, results: [], done: false, nudges: 0,
     };
   }
 
@@ -103,23 +217,58 @@ class AgentSession {
     this.emit('checkpoint', { file: this.file });
   }
 
-  async request(signal) {
+  async request(signal, { maxTokensOverride = null, truncationRetries = 0, emptyRetries = 0, extraUserHint = null } = {}) {
     const state = this.state;
     const native = this.tools.size && !state.jsonMode;
-    const messages = state.jsonMode ? jsonMessages(state.messages, this.definitions) : state.messages;
+    const wireMessages = compactMessagesForWire(state.messages, { thresholdChars: this.compactThresholdChars });
+    const baseMessages = extraUserHint
+      ? [...wireMessages, { role: 'user', content: extraUserHint }]
+      : wireMessages;
+    const messages = state.jsonMode ? jsonMessages(baseMessages, this.definitions) : baseMessages;
     const options = { messages, signal, temperature: 0, phase: 'pi-agent', json: state.jsonMode };
     if (native) options.tools = this.definitions;
     const remaining = this.limits.tokenBudget - state.tokens;
     const estimate = Math.ceil(JSON.stringify([messages, options.tools]).length / 3);
     if (estimate >= remaining) throw new Error('tokenBudget exceeded');
-    options.maxTokens = Math.min(6000, remaining - estimate);
+    const desiredMaxTokens = maxTokensOverride || this.maxOutputTokens;
+    options.maxTokens = Math.min(desiredMaxTokens, remaining - estimate);
     let reply;
     try {
       reply = await this.gateway.chat(this.config, options);
     } catch (error) {
       signal?.throwIfAborted();
+      if (error.code === 'AI_OUTPUT_TRUNCATED' && truncationRetries < 2) {
+        const escalatedCap = Math.min(32768, remaining - estimate);
+        if (truncationRetries === 0 && options.maxTokens < escalatedCap) {
+          this.emit('truncation_retry', { attempt: 1, maxTokens: escalatedCap, withHint: false });
+          return this.request(signal, { maxTokensOverride: escalatedCap, truncationRetries: 1, emptyRetries, extraUserHint });
+        }
+        const hint = '上一轮输出因超过单次长度上限被截断。请显著缩短本轮单次输出长度：每次只提交 1 个 write_knowledge_section，或将较长内容拆分后分轮调用工具提交。';
+        this.emit('truncation_retry', { attempt: truncationRetries + 1, maxTokens: escalatedCap, withHint: true });
+        return this.request(signal, {
+          maxTokensOverride: Math.max(options.maxTokens, escalatedCap),
+          truncationRetries: 2,
+          emptyRetries,
+          extraUserHint: hint,
+        });
+      }
+      if (error.code === 'AI_EMPTY_RESPONSE' && native && (state.turns > 0 || state.results.length > 0)) {
+        if (emptyRetries < 2) {
+          this.emit('empty_retry', { attempt: emptyRetries + 1 });
+          return this.request(signal, {
+            maxTokensOverride,
+            truncationRetries,
+            emptyRetries: emptyRetries + 1,
+            extraUserHint: emptyRetries === 0
+              ? extraUserHint
+              : '上一轮返回了空响应，请继续调用工具完成剩余步骤；若章节已写完，请直接调用终结工具提交最终文档。',
+          });
+        }
+        throw error;
+      }
       if (!native || !([400, 404, 422, 501].includes(error.httpStatus)
         || error.code === 'AI_EMPTY_RESPONSE' || /unsupported.*tools?|function calling.*unsupported/i.test(error.message))) throw error;
+      this.emit('mode_fallback', { mode: 'json', code: error.code || null, httpStatus: error.httpStatus || null, message: error.message });
       state.jsonMode = true;
       return this.request(signal);
     }
@@ -150,31 +299,59 @@ class AgentSession {
   async executeNext(signal) {
     const state = this.state;
     if (state.toolCalls >= this.limits.maxToolCalls) throw new Error('maxToolCalls exceeded');
-    const { id, function: fn } = state.pending[0];
-    this.emit('tool_call', { id, name: fn.name, arguments: fn.arguments });
-    signal?.throwIfAborted();
-    let result;
-    try {
-      const tool = this.tools.get(fn.name);
-      if (!tool) throw new Error('Unknown tool');
-      const args = JSON.parse(fn.arguments);
-      if (!args || Array.isArray(args) || typeof args !== 'object') throw new Error('Expected object arguments');
-      result = await tool.execute(args, { signal, readFile: this.readFile, callId: id, results: state.results });
-    } catch (error) {
-      if (signal?.aborted || error.name === 'AbortError' || error.code === 'AI_CANCELLED' || error.httpStatus === 429) throw error;
-      result = { error: error.message };
+    const firstTool = this.tools.get(state.pending[0]?.function?.name);
+    let batchCount = 1;
+    if (firstTool?.concurrent && state.pending.length > 1) {
+      const maxBatch = Math.min(4, state.pending.length, this.limits.maxToolCalls - state.toolCalls);
+      while (batchCount < maxBatch) {
+        const nextTool = this.tools.get(state.pending[batchCount]?.function?.name);
+        if (!nextTool?.concurrent || nextTool.terminal) break;
+        batchCount += 1;
+      }
     }
-    const content = JSON.stringify(result ?? null);
-    state.messages.push({ role: 'tool', tool_call_id: id, content });
-    state.results.push({ name: fn.name, result });
-    state.pending.shift();
-    state.toolCalls++;
-    if (this.tools.get(fn.name)?.terminal && !result?.error) {
-      state.pending = [];
-      state.done = true;
+    const batch = state.pending.slice(0, batchCount);
+    for (const entry of batch) {
+      this.emit('tool_call', { id: entry.id, name: entry.function.name, arguments: entry.function.arguments });
+    }
+    signal?.throwIfAborted();
+    const outcomes = await Promise.all(batch.map(async (entry) => {
+      const { id, function: fn } = entry;
+      try {
+        const tool = this.tools.get(fn.name);
+        if (!tool) throw new Error('Unknown tool');
+        const args = JSON.parse(fn.arguments);
+        if (!args || Array.isArray(args) || typeof args !== 'object') throw new Error('Expected object arguments');
+        const result = await tool.execute(args, { signal, readFile: this.readFile, callId: id, results: state.results });
+        return { entry, result, fatal: null };
+      } catch (error) {
+        if (signal?.aborted || error.name === 'AbortError' || error.code === 'AI_CANCELLED' || error.httpStatus === 429) {
+          return { entry, result: null, fatal: error };
+        }
+        return { entry, result: { error: error.message }, fatal: null };
+      }
+    }));
+    const fatalOutcome = outcomes.find((o) => o.fatal);
+    if (fatalOutcome) throw fatalOutcome.fatal;
+    for (const { entry, result } of outcomes) {
+      const { id, function: fn } = entry;
+      const tool = this.tools.get(fn.name);
+      const formatted = (!result?.error && typeof tool?.formatToolMessage === 'function')
+        ? tool.formatToolMessage(result)
+        : result;
+      const content = typeof formatted === 'string' ? formatted : JSON.stringify(formatted ?? null);
+      state.messages.push({ role: 'tool', tool_call_id: id, content });
+      state.results.push({ name: fn.name, result });
+      state.pending.shift();
+      state.toolCalls++;
+      if (tool?.terminal && !result?.error) {
+        state.pending = [];
+        state.done = true;
+      }
     }
     await this.checkpoint();
-    this.emit('tool_result', { id, name: fn.name, result });
+    for (const { entry, result } of outcomes) {
+      this.emit('tool_result', { id: entry.id, name: entry.function.name, result });
+    }
   }
 
   async run(prompt, { resume = false, signal = this.signal } = {}) {
@@ -204,8 +381,19 @@ class AgentSession {
         const message = await this.request(signal);
         state.turns++;
         state.messages.push(message);
-        state.pending = message.tool_calls || [];
-        state.done = !state.pending.length;
+        // Copy tool_calls so executeNext() shifting state.pending never mutates message history.
+        state.pending = [...(message.tool_calls || [])];
+        const hasTerminal = [...this.tools.values()].some(tool => tool.terminal);
+        if (!state.pending.length && hasTerminal && (state.nudges || 0) < 2 && state.turns < this.limits.maxTurns) {
+          state.nudges = (state.nudges || 0) + 1;
+          state.messages.push({
+            role: 'user',
+            content: '请直接调用工具继续完成任务，不要只回复进度文字；写完章节后请调用终结工具提交最终文档。',
+          });
+          state.done = false;
+        } else {
+          state.done = !state.pending.length;
+        }
         await this.checkpoint();
         this.emit('assistant_message', { message });
       }
@@ -222,4 +410,4 @@ class AgentSession {
   }
 }
 
-module.exports = { AgentSession, fingerprint, writeAtomic };
+module.exports = { AgentSession, fingerprint, writeAtomic, compactMessagesForWire };

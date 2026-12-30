@@ -180,6 +180,20 @@ class DirectResolver {
 
 const dnsResolver = new DirectResolver();
 
+const keepAliveHttpAgent = new http.Agent({
+  keepAlive: true,
+  keepAliveMsecs: 15000,
+  maxSockets: 10,
+  maxFreeSockets: 8,
+});
+
+const keepAliveHttpsAgent = new https.Agent({
+  keepAlive: true,
+  keepAliveMsecs: 15000,
+  maxSockets: 10,
+  maxFreeSockets: 8,
+});
+
 function csrfToken(key, timestampMs = Date.now()) {
   let t = BigInt(Math.trunc(timestampMs));
   let out = '';
@@ -294,6 +308,45 @@ function sanitizeCourse(item) {
   };
 }
 
+function deduplicateResourceModeSegments(segments) {
+  if (!Array.isArray(segments) || segments.length < 2) return Array.isArray(segments) ? segments : [];
+  const groups = new Map();
+  for (const seg of segments) {
+    const rm = seg?.resourceMode;
+    if (rm === null || rm === undefined || rm === '' || !Number.isFinite(Number(rm))) {
+      return segments;
+    }
+    const key = Number(rm);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(seg);
+  }
+  if (groups.size < 2) return segments;
+
+  const entries = [...groups.entries()].map(([mode, list]) => {
+    const totalDuration = list.reduce((sum, s) => sum + (Number(s.duration) > 0 ? Number(s.duration) : 0), 0);
+    const hasAllDurations = list.every((s) => Number(s.duration) > 0);
+    const maxTracks = Math.max(0, ...list.map((s) => (Array.isArray(s.tracks) ? s.tracks.length : 0)));
+    const totalTracks = list.reduce((sum, s) => sum + (Array.isArray(s.tracks) ? s.tracks.length : 0), 0);
+    const hasVga = list.some((s) => Array.isArray(s.tracks) && s.tracks.some((t) => t.name === 'VGA'));
+    return { mode, list, totalDuration, hasAllDurations, maxTracks, totalTracks, hasVga };
+  });
+
+  if (!entries.every((e) => e.hasAllDurations && e.totalDuration > 0)) return segments;
+  const maxDur = Math.max(...entries.map((e) => e.totalDuration));
+  const minDur = Math.min(...entries.map((e) => e.totalDuration));
+  const tolerance = Math.max(60, maxDur * 0.15);
+  if (maxDur - minDur > tolerance) return segments;
+
+  entries.sort((a, b) => (
+    (b.totalTracks > 0 ? 1 : 0) - (a.totalTracks > 0 ? 1 : 0)
+    || (b.hasVga ? 1 : 0) - (a.hasVga ? 1 : 0)
+    || b.maxTracks - a.maxTracks
+    || (b.mode === 1 ? 1 : 0) - (a.mode === 1 ? 1 : 0)
+    || b.totalTracks - a.totalTracks
+  ));
+  return entries[0].list.map((seg, i) => ({ ...seg, index: i + 1 }));
+}
+
 function chooseTracks(segments, mode = 'auto') {
   const normalized = String(mode || 'auto').trim().toLowerCase();
   let prefs;
@@ -341,6 +394,9 @@ function openRequest(target, options = {}) {
       return;
     }
     const transport = parsed.protocol === 'http:' ? http : https;
+    const agent = options.agent !== undefined
+      ? options.agent
+      : (options.keepAlive ? (parsed.protocol === 'http:' ? keepAliveHttpAgent : keepAliveHttpsAgent) : undefined);
     let settled = false;
     let request;
     try {
@@ -348,6 +404,7 @@ function openRequest(target, options = {}) {
         parsed,
         {
           method,
+          ...(agent !== undefined ? { agent } : {}),
           rejectUnauthorized: !isCampusHost(parsed.hostname),
           lookup: dnsResolver.lookup,
           headers: {
@@ -698,6 +755,8 @@ class SmartClassClient {
   async discoverSegments(info) {
     const rawSegments = Array.isArray(info.VideoSegmentInfo) ? info.VideoSegmentInfo : [];
     const segments = [];
+    let notFoundCount = 0;
+    let firstNotFoundPos = -1;
     for (let pos = 0; pos < rawSegments.length; pos += 1) {
       const segment = rawSegments[pos];
       const indexUrl = segment.IndexJsonFileUri;
@@ -707,6 +766,11 @@ class SmartClassClient {
         timeout: this.timeout,
         webvpn: this.webvpn,
       });
+      if (response.statusCode === 404) {
+        notFoundCount += 1;
+        if (firstNotFoundPos < 0) firstNotFoundPos = pos + 1;
+        continue;
+      }
       if (response.statusCode !== 200) throw new SmartClassError(`读取第 ${pos + 1} 段清单失败（HTTP ${response.statusCode}）。`);
       const idx = parseIndexJson(response.body.toString('utf8'));
       const parsed = new URL(indexUrl);
@@ -739,7 +803,10 @@ class SmartClassClient {
         tracks,
       });
     }
-    return segments;
+    if (!segments.length && notFoundCount > 0) {
+      throw new SmartClassError(`该录播第 ${firstNotFoundPos} 段清单返回 HTTP 404，视频文件可能已被学校服务器清理或下架。`);
+    }
+    return deduplicateResourceModeSegments(segments);
   }
 
   async probeTrack(track) {
@@ -951,6 +1018,8 @@ module.exports = {
   isFakeIp,
   DirectResolver,
   dnsResolver,
+  keepAliveHttpAgent,
+  keepAliveHttpsAgent,
   csrfToken,
   humanSize,
   humanDuration,
@@ -960,6 +1029,7 @@ module.exports = {
   mergeCookieHeaders,
   isCampusHost,
   sanitizeCourse,
+  deduplicateResourceModeSegments,
   chooseTracks,
   openRequest,
   requestWithRedirects,

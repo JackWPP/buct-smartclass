@@ -9,6 +9,7 @@ const {
   safeFilename,
   parseIndexJson,
   parseCookieHeader,
+  deduplicateResourceModeSegments,
   chooseTracks,
   sanitizeCourse,
   parseDnsServers,
@@ -97,4 +98,123 @@ test('DNS resolver bypasses fake-IP responses and uses next server', async () =>
   resolver._query = async (_host, server) => (server === 'fake' ? ['198.18.0.5'] : ['115.28.139.59']);
   assert.equal(await resolver.resolve('buct.smartclass.cn'), '115.28.139.59');
   assert.equal(resolver.lastSource, 'dns:good');
+});
+
+test('deduplicateResourceModeSegments prefers multi-view ResourceMode=1 over duplicate ResourceMode=0 backup', () => {
+  // Building 2 C/D pattern: seg 1 rm=1 [Video1, Video2, VGA] 2698s + seg 2 rm=0 [Video1] 2699s
+  const dupSegments = [
+    { index: 1, segId: '39010720', duration: 2698, resourceMode: 1, tracks: [{ name: 'Video1' }, { name: 'Video2' }, { name: 'VGA' }] },
+    { index: 2, segId: '39010734', duration: 2699, resourceMode: 0, tracks: [{ name: 'Video1' }] },
+  ];
+  const deduped = deduplicateResourceModeSegments(dupSegments);
+  assert.equal(deduped.length, 1);
+  assert.equal(deduped[0].resourceMode, 1);
+  assert.equal(deduped[0].segId, '39010720');
+  assert.equal(deduped[0].index, 1);
+
+  // Reversed order still picks rm=1 multi-view and reindexes to 1
+  const reversed = deduplicateResourceModeSegments([dupSegments[1], dupSegments[0]]);
+  assert.equal(reversed.length, 1);
+  assert.equal(reversed[0].resourceMode, 1);
+  assert.equal(reversed[0].index, 1);
+
+  // Genuine multi-part continuation with identical ResourceMode MUST NOT be dropped
+  const continuation = [
+    { index: 1, segId: 'a', duration: 1350, resourceMode: 1, tracks: [{ name: 'Video1' }, { name: 'VGA' }] },
+    { index: 2, segId: 'b', duration: 1348, resourceMode: 1, tracks: [{ name: 'Video1' }, { name: 'VGA' }] },
+  ];
+  assert.equal(deduplicateResourceModeSegments(continuation).length, 2);
+
+  // Mixed ResourceMode with non-matching durations (mid-class switch) MUST NOT be dropped
+  const midSwitch = [
+    { index: 1, segId: 'a', duration: 600, resourceMode: 1, tracks: [{ name: 'Video1' }, { name: 'VGA' }] },
+    { index: 2, segId: 'b', duration: 2100, resourceMode: 0, tracks: [{ name: 'Video1' }] },
+  ];
+  assert.equal(deduplicateResourceModeSegments(midSwitch).length, 2);
+
+  // Non-numeric / local resourceMode MUST NOT be dropped
+  const localSegs = [
+    { index: 1, duration: 20, resourceMode: 'local', tracks: [{ name: 'Video1' }] },
+    { index: 2, duration: 20, resourceMode: 'local', tracks: [{ name: 'Video1' }] },
+  ];
+  assert.equal(deduplicateResourceModeSegments(localSegs).length, 2);
+
+  // Two-part rm=1 continuation alongside single-part rm=0 backup of same total duration keeps both rm=1 parts
+  const twoPartVsBackup = [
+    { index: 1, segId: 'a', duration: 1350, resourceMode: 1, tracks: [{ name: 'Video1' }, { name: 'VGA' }] },
+    { index: 2, segId: 'b', duration: 1348, resourceMode: 1, tracks: [{ name: 'Video1' }, { name: 'VGA' }] },
+    { index: 3, segId: 'c', duration: 2699, resourceMode: 0, tracks: [{ name: 'Video1' }] },
+  ];
+  const keptParts = deduplicateResourceModeSegments(twoPartVsBackup);
+  assert.deepEqual(keptParts.map((s) => s.segId), ['a', 'b']);
+  assert.deepEqual(keptParts.map((s) => s.index), [1, 2]);
+});
+
+test('resolveMediaPlan uses deduplicated segment duration instead of inflated doubled server Duration', async () => {
+  const { resolveMediaPlan } = require('../src/media-plan');
+  const fakeClient = {
+    async getVideoInfo() {
+      return {
+        Title: '教师补课 二教D-415',
+        Duration: 5397,
+        VideoSegmentInfo: [],
+      };
+    },
+    async discoverSegments() {
+      return [{
+        index: 1,
+        segId: '39010720',
+        duration: 2698,
+        resourceMode: 1,
+        tracks: [{ name: 'Video1', src: 'Video1.mp4', url: 'https://example/Video1.mp4', size: 1000 }],
+      }];
+    },
+    async probeTrack(track) { return track; },
+  };
+  const resolved = await resolveMediaPlan(fakeClient, '0925f930', 'auto');
+  assert.equal(resolved.duration, 2698);
+  assert.equal(resolved.plan.duration, 2698);
+});
+
+test('discoverSegments skips 404 ResourceMode variant when another variant is live and reports clear 404 when all are purged', async () => {
+  const http = require('node:http');
+  const { SmartClassClient } = require('../src/core');
+  const server = http.createServer((req, res) => {
+    if (req.url === '/ok/Index.json') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ Video1: { Src: 'Video1.mp4', Width: 1920, Height: 1080 } }));
+      return;
+    }
+    res.writeHead(404, { 'Content-Type': 'application/json' });
+    res.end('404');
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const base = `http://127.0.0.1:${port}`;
+  try {
+    const client = new SmartClassClient({ baseUrl: base });
+    // Partial 404: ResourceMode 1 returns 404, ResourceMode 0 returns 200 -> succeeds with ResourceMode 0!
+    const partial = await client.discoverSegments({
+      VideoSegmentInfo: [
+        { ID: '1', ResourceMode: 1, Duration: 2700, IndexJsonFileUri: `${base}/gone/Index.json` },
+        { ID: '2', ResourceMode: 0, Duration: 2700, IndexJsonFileUri: `${base}/ok/Index.json` },
+      ],
+    });
+    assert.equal(partial.length, 1);
+    assert.equal(partial[0].segId, '2');
+    assert.equal(partial[0].tracks[0].name, 'Video1');
+
+    // All 404: throws clear purged-recording SmartClassError
+    await assert.rejects(
+      client.discoverSegments({
+        VideoSegmentInfo: [
+          { ID: '1', ResourceMode: 1, Duration: 2700, IndexJsonFileUri: `${base}/gone1/Index.json` },
+          { ID: '2', ResourceMode: 0, Duration: 2700, IndexJsonFileUri: `${base}/gone2/Index.json` },
+        ],
+      }),
+      /HTTP 404.*清理或下架/,
+    );
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
 });

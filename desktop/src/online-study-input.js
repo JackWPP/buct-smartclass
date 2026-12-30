@@ -16,14 +16,16 @@ function concatQuote(value) {
   return String(value).replace(/'/g, "'\\''");
 }
 
-function createOnlineStudyInput({ manifest, asset, course = {}, workRoot, useDirectStream = false }) {
+function createOnlineStudyInput({ manifest, asset, course = {}, workRoot, useDirectStream = false, useAudioStream = false }) {
   const parts = Array.isArray(manifest?.parts) ? manifest.parts : [];
   if (!parts.length) throw new Error('课程没有可分析的在线媒体分段。');
   if (!asset?.assetKey || !workRoot) throw new Error('在线学习输入缺少媒体身份或工作目录。');
   const timeline = parts.map((part, index) => {
     const duration = Number(part.duration) || 0;
     if (!(duration > 0)) throw new Error(`第 ${index + 1} 个媒体分段缺少时长，暂时无法建立连续时间轴。`);
-    const selectedUrl = useDirectStream && part.directUrl ? part.directUrl : part.url;
+    const selectedUrl = useAudioStream && part.audioUrl
+      ? part.audioUrl
+      : (useDirectStream && part.directUrl ? part.directUrl : part.url);
     return {
       index,
       url: loopbackMediaUrl(selectedUrl),
@@ -48,7 +50,10 @@ function createOnlineStudyInput({ manifest, asset, course = {}, workRoot, useDir
   if (timeline.length > 1) {
     const directory = path.join(path.resolve(workRoot), String(asset.assetKey));
     fs.mkdirSync(directory, { recursive: true });
-    filePath = path.join(directory, useDirectStream ? 'online-direct.ffconcat' : 'online.ffconcat');
+    const concatFilename = useAudioStream
+      ? 'online-audio.ffconcat'
+      : (useDirectStream ? 'online-direct.ffconcat' : 'online.ffconcat');
+    filePath = path.join(directory, concatFilename);
     const text = [
       'ffconcat version 1.0',
       ...timeline.flatMap((part) => [
@@ -64,6 +69,7 @@ function createOnlineStudyInput({ manifest, asset, course = {}, workRoot, useDir
   }
   return {
     filePath,
+    parts: timeline,
     title: course.Title || manifest.title || asset.title || '录播',
     courseName: course.CourseName || '',
     teacher: course.Teachers || '',
@@ -72,6 +78,7 @@ function createOnlineStudyInput({ manifest, asset, course = {}, workRoot, useDir
     trackId: asset.mode || 'auto',
     online: true,
     directStream: Boolean(useDirectStream),
+    audioStream: Boolean(useAudioStream),
     multiPart,
     durationReliable: multiPart,
   };
@@ -117,4 +124,72 @@ function mediaInputArguments(input) {
   return ['-i', String(input || '')];
 }
 
-module.exports = { createOnlineStudyInput, mediaInputArguments, loopbackMediaUrl, readOnlineTimeline };
+function buildVisualTrackInput({ manifest, asset, course = {}, workRoot }) {
+  if (!manifest?.parts?.length) return null;
+  if (asset?.exportedPath && fs.existsSync(asset.exportedPath)) {
+    return asset.exportedPath;
+  }
+  return createOnlineStudyInput({
+    manifest,
+    asset: asset || { assetKey: manifest.assetKey, mode: manifest.mode || 'auto' },
+    course,
+    workRoot,
+    useDirectStream: true,
+  });
+}
+
+async function resolveOnlineVisualTracks({
+  mediaService,
+  lectureId,
+  course = {},
+  workRoot,
+  pinToken = null,
+} = {}) {
+  const tracks = {};
+  const manifests = {};
+  if (!mediaService || !lectureId || !workRoot) return { tracks, manifests };
+  const openTrack = async (mode) => {
+    try {
+      const manifest = await mediaService.open({ lectureId: String(lectureId), mode });
+      if (!manifest?.parts?.length) return null;
+      if (typeof pinToken === 'function' && manifest.streamId) pinToken(manifest.streamId);
+      let asset = null;
+      if (typeof mediaService.getAssetInfo === 'function') {
+        asset = await mediaService.getAssetInfo(manifest.assetKey).catch(() => null);
+      }
+      const input = buildVisualTrackInput({ manifest, asset, course, workRoot });
+      if (!input) return null;
+      const trackNames = manifest.parts.map((p) => String(p.trackName || '')).filter(Boolean);
+      const isVga = trackNames.some((name) => /^VGA$/i.test(name));
+      return { manifest, asset, input, isVga, assetKey: manifest.assetKey };
+    } catch {
+      return null;
+    }
+  };
+
+  const [autoRes, vgaRes] = await Promise.all([openTrack('auto'), openTrack('VGA')]);
+  if (vgaRes && vgaRes.isVga) {
+    tracks.VGA = vgaRes.input;
+    manifests.VGA = vgaRes.manifest;
+  }
+  if (autoRes) {
+    if (autoRes.isVga) {
+      if (!tracks.VGA) {
+        tracks.VGA = autoRes.input;
+        manifests.VGA = autoRes.manifest;
+      }
+    } else {
+      tracks.Video1 = autoRes.input;
+      manifests.Video1 = autoRes.manifest;
+    }
+  }
+  return { tracks, manifests };
+}
+
+module.exports = {
+  createOnlineStudyInput,
+  mediaInputArguments,
+  loopbackMediaUrl,
+  readOnlineTimeline,
+  resolveOnlineVisualTracks,
+};

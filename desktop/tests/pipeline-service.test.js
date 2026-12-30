@@ -282,3 +282,414 @@ test('content repository persists retention column on media_assets', async () =>
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('SummaryService.transcribeOnly shares cache workDir with generate, and single-segment HTTP frames use input-seeking (-ss before -i)', async () => {
+  const { SummaryService } = require('../src/summarize');
+  const { createOnlineStudyInput } = require('../src/online-study-input');
+  const dir = tempDir('buct-transcribe-only-');
+  try {
+    const manifest = {
+      title: '单段在线课',
+      duration: 120,
+      parts: [{
+        index: 0,
+        duration: 120,
+        size: 1000000,
+        trackName: 'Video1',
+        url: 'http://127.0.0.1:18080/stream/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/0',
+        directUrl: 'http://127.0.0.1:18080/stream-direct/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/0',
+        audioUrl: 'http://127.0.0.1:18080/stream-audio/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/0',
+      }],
+    };
+    const asset = { assetKey: 'single-seg-key', mode: 'auto', state: 'ready' };
+    const audioInput = createOnlineStudyInput({ manifest, asset, workRoot: dir, useAudioStream: true });
+    const directInput = createOnlineStudyInput({ manifest, asset, workRoot: dir, useDirectStream: true });
+    assert.equal(audioInput.filePath, manifest.parts[0].audioUrl);
+    assert.equal(directInput.filePath, manifest.parts[0].directUrl);
+    assert.equal(audioInput.inputFingerprint, directInput.inputFingerprint);
+    assert.equal(audioInput.parts.length, 1);
+
+    const extractedCalls = [];
+    const summary = new SummaryService({
+      dataDir: path.join(dir, 'data'),
+      ffmpegPath: 'fake-ffmpeg',
+      probeDuration: async () => 120,
+      frameExtractor: async (_bin, args) => {
+        extractedCalls.push(args);
+        const out = args[args.length - 1];
+        fs.writeFileSync(out, `frame-${extractedCalls.length}`);
+        return { stderr: '' };
+      },
+    });
+    summary.saveSettings({ asrProvider: 'tinyasr', visionEnabled: false });
+
+    // Mock transcription sidecar
+    let asrCalls = 0;
+    summary.transcription._extractWholeWav = async (_in, target) => {
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, Buffer.alloc(128, 1));
+      return target;
+    };
+    summary.transcription.tinyAsr = {
+      async transcribe(wavPath) {
+        asrCalls += 1;
+        assert.ok(fs.existsSync(wavPath), 'temp wav should exist during ASR');
+        return { segments: [{ startMs: 0, endMs: 5000, text: '测试转写句子' }], threads: 2 };
+      },
+    };
+
+    const transcript = await summary.transcribeOnly({
+      newId: 'lec-single',
+      filePath: audioInput.filePath,
+      duration: 120,
+      inputFingerprint: audioInput.inputFingerprint,
+      cacheFree: true,
+    });
+    assert.equal(transcript.complete, true);
+    assert.equal(transcript.segments.length, 1);
+    assert.equal(asrCalls, 1);
+
+    // Temp shared-audio WAV must be cleaned up after cacheFree: true
+    const workDirEntries = fs.readdirSync(path.join(dir, 'data', 'summary-work'));
+    assert.equal(workDirEntries.length, 1);
+    const sharedAudioDir = path.join(dir, 'data', 'summary-work', workDirEntries[0], 'shared-audio');
+    assert.equal(fs.existsSync(sharedAudioDir), false, 'shared-audio must be deleted in cacheFree mode');
+
+    // Second transcribeOnly hits cached transcript without re-running ASR
+    const cachedTranscript = await summary.transcribeOnly({
+      newId: 'lec-single',
+      filePath: directInput.filePath,
+      duration: 120,
+      inputFingerprint: directInput.inputFingerprint,
+      cacheFree: true,
+    });
+    assert.equal(cachedTranscript.segments[0].text, '测试转写句子');
+    assert.equal(asrCalls, 1, 'subsequent call with same fingerprint must hit cached transcript');
+
+    // Single-segment loopback HTTP URL routes through _extractOnlineFrames with -ss BEFORE -i
+    const frameWorkDir = path.join(dir, 'frames-work');
+    const frameResult = await summary._extractFrames(directInput.filePath, frameWorkDir, 120, null, null, { force: true });
+    assert.ok(frameResult.frames.length >= 1);
+    assert.ok(extractedCalls.length >= 1);
+    for (const args of extractedCalls) {
+      const ssIdx = args.indexOf('-ss');
+      const iIdx = args.indexOf('-i');
+      assert.ok(ssIdx >= 0 && iIdx > ssIdx, `expected -ss before -i for HTTP Range seek, got: ${args.join(' ')}`);
+    }
+
+    // Verify cacheFree cleans up temp WAV even on error
+    summary.transcription.tinyAsr = {
+      async transcribe(wavPath) {
+        assert.ok(fs.existsSync(wavPath));
+        throw new Error('simulated ASR failure');
+      },
+    };
+    await assert.rejects(
+      () => summary.transcribeOnly({
+        newId: 'lec-fail',
+        filePath: audioInput.filePath,
+        duration: 120,
+        inputFingerprint: audioInput.inputFingerprint,
+        cacheFree: true,
+        force: true,
+      }),
+      /simulated ASR failure/,
+    );
+    const failDirs = fs.readdirSync(path.join(dir, 'data', 'summary-work')).filter((n) => n.startsWith('lec-fail-'));
+    assert.equal(failDirs.length, 1);
+    assert.equal(
+      fs.existsSync(path.join(dir, 'data', 'summary-work', failDirs[0], 'shared-audio')),
+      false,
+      'shared-audio must be deleted even on error when cacheFree is true',
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('PipelineService onKeepAlive fires while active, swallows transient errors, reports auth errors, and stops when idle or stopped', async () => {
+  const dir = tempDir('buct-pipe-keepalive-');
+  const repo = await createContentRepository({ dataDir: dir });
+  let keepAliveCalls = 0;
+  const authEvents = [];
+  let releaseStep = null;
+  let stepStarted = false;
+
+  const pipeline = new PipelineService({
+    contentRepository: repo,
+    keepAliveIntervalMs: 35,
+    onKeepAlive: async () => {
+      keepAliveCalls += 1;
+      if (keepAliveCalls === 2) {
+        throw new Error('ECONNRESET transient network blip');
+      }
+      if (keepAliveCalls === 4) {
+        const err = new Error('session expired');
+        err.code = 'SESSION_EXPIRED';
+        throw err;
+      }
+    },
+    runners: {
+      transcribe: async ({ signal }) => {
+        stepStarted = true;
+        await new Promise((resolve, reject) => {
+          releaseStep = resolve;
+          signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })), { once: true });
+        });
+        return { ok: true };
+      },
+    },
+  });
+  pipeline.on('keepalive_auth_error', (ev) => authEvents.push(ev));
+
+  try {
+    await pipeline.start();
+    // 1) Idle: keep-alive must NOT fire before any active run
+    await new Promise((r) => setTimeout(r, 110));
+    assert.equal(keepAliveCalls, 0, 'keepAlive must not fire while pipeline is idle');
+
+    // 2) Active local step: keep-alive fires repeatedly, survives transient error (#2), and emits auth error (#4)
+    const job = await pipeline.enqueueJob({
+      name: '长时本地转写',
+      scope: 'lecture',
+      lectures: [{ NewID: 'ka-1', Title: '长课' }],
+      steps: ['transcribe'],
+    });
+    await waitFor(() => stepStarted);
+    await waitFor(() => keepAliveCalls >= 4, { timeoutMs: 2000, intervalMs: 20 });
+
+    assert.ok(keepAliveCalls >= 4);
+    assert.equal(authEvents.length, 1);
+    assert.equal(authEvents[0].errorCode, 'SESSION_EXPIRED');
+    assert.equal(pipeline.networkAuthBlocked, true);
+    // Running local step is still alive and finishes cleanly
+    releaseStep();
+    await waitFor(async () => {
+      const current = await pipeline.getJob(job.id);
+      return current && current.status === 'completed';
+    });
+    assert.equal(pipeline.isActive(), false);
+
+    // 3) Once idle again, keep-alive timer MUST be cleared and stop firing
+    const countAfterIdle = keepAliveCalls;
+    await new Promise((r) => setTimeout(r, 120));
+    assert.equal(keepAliveCalls, countAfterIdle, 'keepAlive must stop firing once pipeline returns to idle');
+
+    // 4) Stopping while active immediately clears keep-alive timer
+    stepStarted = false;
+    releaseStep = null;
+    await pipeline.enqueueJob({
+      name: '中断测试',
+      scope: 'lecture',
+      lectures: [{ NewID: 'ka-2', Title: '将被停止' }],
+      steps: ['transcribe'],
+    });
+    await waitFor(() => stepStarted);
+    await pipeline.stop();
+    const countAfterStop = keepAliveCalls;
+    await new Promise((r) => setTimeout(r, 120));
+    assert.equal(keepAliveCalls, countAfterStop, 'keepAlive must stop firing after pipeline.stop()');
+  } finally {
+    await pipeline.stop();
+    await repo.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('PipelineService does not flap active or reset keepAlive timer across consecutive batch items', async () => {
+  const dir = tempDir('buct-pipe-noflap-');
+  const repo = await createContentRepository({ dataDir: dir });
+  const activeEvents = [];
+  let keepAliveCalls = 0;
+
+  const pipeline = new PipelineService({
+    contentRepository: repo,
+    keepAliveIntervalMs: 90,
+    onKeepAlive: async () => {
+      keepAliveCalls += 1;
+    },
+    onActiveChanged: (active) => activeEvents.push(active),
+    concurrency: { network: 1, local: 1, llm: 1 },
+    runners: {
+      transcribe: async () => {
+        // Each item takes 45ms (< 90ms keepAliveIntervalMs); 4 items = ~180ms total.
+        // If active flapped between items, keepAliveTimer would reset every 45ms and NEVER fire!
+        await new Promise((r) => setTimeout(r, 45));
+        return { ok: true };
+      },
+    },
+  });
+
+  try {
+    await pipeline.start();
+    const job = await pipeline.enqueueJob({
+      name: '连续4讲无抖动测试',
+      scope: 'course',
+      lectures: [
+        { NewID: 'nf-1', Title: '第1讲' },
+        { NewID: 'nf-2', Title: '第2讲' },
+        { NewID: 'nf-3', Title: '第3讲' },
+        { NewID: 'nf-4', Title: '第4讲' },
+      ],
+      steps: ['transcribe'],
+    });
+
+    await waitFor(async () => {
+      const current = await pipeline.getJob(job.id);
+      return current && current.status === 'completed';
+    }, { timeoutMs: 4000, intervalMs: 15 });
+
+    await waitFor(() => activeEvents.length >= 2 && activeEvents[activeEvents.length - 1] === false, { timeoutMs: 1000, intervalMs: 15 });
+    assert.deepEqual(activeEvents, [true, false], `expected single [true, false] transition without flapping, got ${JSON.stringify(activeEvents)}`);
+    assert.ok(keepAliveCalls >= 1, `keepAlive must fire across consecutive short items without resetting (got ${keepAliveCalls})`);
+  } finally {
+    await pipeline.stop();
+    await repo.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('PipelineService pauseJob awaits clean abort, resets progress, ignores post-abort progress, and stale recovery resets running stepStates', async () => {
+  const dir = tempDir('buct-pipe-pause-reset-');
+  const repo = await createContentRepository({ dataDir: dir });
+  let runnerStarted = false;
+  let runnerCleanedUp = false;
+  let savedUpdateProgress = null;
+
+  const pipeline = new PipelineService({
+    contentRepository: repo,
+    runners: {
+      transcribe: async ({ signal, updateProgress }) => {
+        runnerStarted = true;
+        savedUpdateProgress = updateProgress;
+        await updateProgress(0.45);
+        await new Promise((resolve, reject) => {
+          signal.addEventListener('abort', () => {
+            setTimeout(() => {
+              runnerCleanedUp = true;
+              const err = new Error('已取消本地语音识别。');
+              err.code = 'AI_CANCELLED';
+              reject(err);
+            }, 60);
+          }, { once: true });
+        });
+        return { ok: true };
+      },
+    },
+  });
+
+  try {
+    await pipeline.start();
+    const job = await pipeline.enqueueJob({
+      name: '暂停进度重置测试',
+      scope: 'lecture',
+      lectures: [{ NewID: 'pr-1', Title: '暂停课时' }],
+      steps: ['transcribe'],
+    });
+    await waitFor(() => runnerStarted);
+    await waitFor(async () => {
+      const j = await pipeline.getJob(job.id);
+      return j && j.items[0].progress >= 0.4;
+    });
+
+    const paused = await pipeline.pauseJob(job.id);
+    assert.equal(runnerCleanedUp, true, 'pauseJob must wait for abortable runner cleanup before returning');
+    assert.equal(paused.status, 'paused');
+    assert.equal(paused.items[0].status, 'queued');
+    assert.equal(paused.items[0].stepStates.transcribe.status, 'pending');
+    assert.equal(paused.items[0].stepStates.transcribe.progress, 0);
+    assert.equal(paused.items[0].progress, 0);
+
+    // Late updateProgress after abort must be ignored
+    await savedUpdateProgress(0.8);
+    const afterLate = await pipeline.getJob(job.id);
+    assert.equal(afterLate.items[0].progress, 0);
+    assert.equal(afterLate.items[0].stepStates.transcribe.status, 'pending');
+
+    // Verify recoverStalePipelineJobs resets stale stepStates running -> pending and progress -> 0
+    const crashJob = await repo.createPipelineJob({ name: '硬崩测试', scope: 'lecture', steps: ['transcribe', 'summarize'], status: 'running' });
+    const crashItem = await repo.upsertPipelineJobItem({
+      jobId: crashJob.id,
+      lectureId: 'cr-1',
+      status: 'running',
+      currentStep: 'summarize',
+      progress: 0.75,
+      stepStates: {
+        transcribe: { status: 'completed', progress: 1, attempts: 0 },
+        summarize: { status: 'running', progress: 0.5, attempts: 0 },
+      },
+    });
+    const rec = await repo.recoverStalePipelineJobs();
+    assert.equal(rec.itemsRecovered, 1);
+    const recoveredItems = await repo.listPipelineJobItems(crashJob.id);
+    const recovered = recoveredItems.find((i) => i.id === crashItem.id);
+    assert.equal(recovered.status, 'queued');
+    assert.equal(recovered.stepStates.transcribe.status, 'completed');
+    assert.equal(recovered.stepStates.summarize.status, 'pending');
+    assert.equal(recovered.stepStates.summarize.progress, 0);
+    assert.equal(recovered.progress, 0.5);
+  } finally {
+    await pipeline.stop();
+    await repo.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('SummaryService.transcribeOnly persists completed transcript to repository ai_states without clobbering existing summary', async () => {
+  const { SummaryService } = require('../src/summarize');
+  const dir = tempDir('buct-transcribe-persist-');
+  const repo = await createContentRepository({ dataDir: dir });
+  try {
+    const audioFile = path.join(dir, 'sample.mp4');
+    fs.writeFileSync(audioFile, Buffer.alloc(256, 7));
+
+    // Pre-existing summary data should be preserved when transcript is updated
+    await repo.putAiState({
+      key: 'summary:lec-persist',
+      kind: 'study-summary',
+      subjectId: 'lec-persist',
+      data: { overview: '既有概览', sections: [{ title: '已有章节' }], meta: { customTag: 'keep-me' } },
+    });
+
+    const summary = new SummaryService({
+      dataDir: path.join(dir, 'data'),
+      ffmpegPath: 'fake-ffmpeg',
+      probeDuration: async () => 1800,
+      repository: repo,
+    });
+    summary.saveSettings({ asrProvider: 'sensevoice', visionEnabled: false });
+    summary.transcription._extractWholeWav = async (_in, target) => {
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, Buffer.alloc(128, 1));
+      return target;
+    };
+    summary.transcription.senseVoice = {
+      async transcribe() {
+        return { segments: [{ startMs: 1000, endMs: 5000, text: '持久化转写验证' }], threads: 4 };
+      },
+    };
+
+    await summary.transcribeOnly({
+      newId: 'lec-persist',
+      filePath: audioFile,
+      title: '测试课时',
+      courseName: '高等数学',
+      teacher: '张老师',
+      duration: 1800,
+      cacheFree: true,
+    });
+
+    const state = await repo.getAiState('summary:lec-persist');
+    assert.ok(state && state.data);
+    assert.equal(state.data.overview, '既有概览');
+    assert.equal(state.data.meta.customTag, 'keep-me');
+    assert.equal(state.data.meta.title, '测试课时');
+    assert.equal(state.data.meta.duration, 1800);
+    assert.equal(state.data.transcript.used, true);
+    assert.equal(state.data.transcript.complete, true);
+    assert.equal(state.data.transcript.segments[0].text, '持久化转写验证');
+  } finally {
+    await repo.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

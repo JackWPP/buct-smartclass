@@ -864,7 +864,9 @@ class SummaryService {
   }
 
   async _extractOnlineFrames(inputPath, workDir, duration, signal, onProgress, { force = false } = {}) {
-    const declared = readOnlineTimeline(inputPath);
+    const declared = isLoopbackHttpUrl(inputPath)
+      ? [{ index: 0, url: String(inputPath), declaredDuration: Math.max(0, Number(duration) || 0) }]
+      : readOnlineTimeline(inputPath);
     const parts = [];
     for (const part of declared) {
       let partDuration = part.declaredDuration;
@@ -998,7 +1000,7 @@ class SummaryService {
   }
 
   async _extractFrames(inputPath, workDir, duration, signal, onProgress, { force = false } = {}) {
-    if (/\.ffconcat$/i.test(String(inputPath || ''))) {
+    if (/\.ffconcat$/i.test(String(inputPath || '')) || isLoopbackHttpUrl(inputPath)) {
       return this._extractOnlineFrames(inputPath, workDir, duration, signal, onProgress, { force });
     }
     const framesDir = path.join(workDir, 'frames');
@@ -1203,7 +1205,7 @@ class SummaryService {
     return result;
   }
 
-  async _transcribe(inputPath, workDir, signal, onProgress, { force = false, duration = 0 } = {}) {
+  async _transcribe(inputPath, workDir, signal, onProgress, { force = false, duration = 0, onStreamExpired = null, cacheFree = false } = {}) {
     try {
       return await this.transcription.transcribe({
         inputPath,
@@ -1213,6 +1215,8 @@ class SummaryService {
         signal,
         onProgress,
         force,
+        onStreamExpired,
+        cacheFree,
       });
     } catch (error) {
       if (signal?.aborted || error.code === 'AI_CANCELLED') throw error;
@@ -1736,20 +1740,7 @@ class SummaryService {
     } catch { /* best-effort orphan cleanup */ }
   }
 
-  async generate({
-    newId,
-    filePath,
-    title = '未命名课程',
-    courseName = '',
-    teacher = '',
-    duration = 0,
-    inputFingerprint = '',
-    durationReliable = false,
-    trackId = 'default',
-    force = false,
-    signal = null,
-    onProgress = null,
-  }) {
+  _resolveSignatureAndWorkKey(newId, filePath, inputFingerprint = '') {
     const id = String(newId || '');
     if (!id) throw new Error('缺少录播 NewID。');
     const isLocalHttp = isLoopbackHttpUrl(filePath);
@@ -1764,6 +1755,96 @@ class SummaryService {
       if (!stat.isFile() || stat.size <= 0) throw new Error('本地视频文件为空，无法生成摘要。');
       signature = `${path.resolve(filePath)}|${stat.size}|${Math.round(stat.mtimeMs)}`;
     }
+    const safeId = String(id).replace(/[^0-9a-zA-Z_-]/g, '_').slice(0, 60) || 'summary';
+    const baseWorkKey = `${safeId}-${crypto.createHash('sha256').update(signature).digest('hex').slice(0, 16)}`;
+    return { id, isLocalHttp, isVirtualMedia, signature, safeId, baseWorkKey };
+  }
+
+  async transcribeOnly({
+    newId,
+    filePath,
+    title = '',
+    courseName = '',
+    teacher = '',
+    duration = 0,
+    inputFingerprint = '',
+    force = false,
+    signal = null,
+    onProgress = null,
+    onStreamExpired = null,
+    cacheFree = false,
+  } = {}) {
+    const { id, baseWorkKey } = this._resolveSignatureAndWorkKey(newId, filePath, inputFingerprint);
+    const workDir = this._workDirFor(baseWorkKey);
+    let effectiveDuration = Number(duration) || 0;
+    if (!effectiveDuration) {
+      try {
+        const probed = await this.probeDuration(filePath, this.ffprobePath);
+        if (probed) effectiveDuration = probed;
+      } catch {
+        // fallback to 0; TranscriptionService will probe if needed
+      }
+    }
+    const progress = (patch) => {
+      onProgress?.({ newId: id, status: 'running', ...patch });
+    };
+    const result = await this.transcription.transcribe({
+      inputPath: filePath,
+      workDir,
+      config: this._providerConfig('asr'),
+      duration: effectiveDuration,
+      signal,
+      onProgress: progress,
+      force: Boolean(force),
+      onStreamExpired,
+      cacheFree: Boolean(cacheFree),
+    });
+    if (result?.used && result?.complete && this.repository?.putAiState) {
+      const existing = await this.repository.getAiState?.(`summary:${id}`).catch(() => null);
+      const existingData = existing?.data && typeof existing.data === 'object' ? existing.data : {};
+      const existingMeta = existingData.meta && typeof existingData.meta === 'object' ? existingData.meta : {};
+      const merged = {
+        ...existingData,
+        transcript: result,
+        meta: {
+          ...existingMeta,
+          ...(effectiveDuration > 0 ? { duration: effectiveDuration } : {}),
+          ...(title ? { title } : {}),
+          ...(courseName ? { courseName } : {}),
+          ...(teacher ? { teacher } : {}),
+          transcriptUpdatedAt: new Date().toISOString(),
+        },
+      };
+      await this.repository.putAiState({
+        key: `summary:${id}`,
+        kind: existing?.kind || 'transcript',
+        subjectId: id,
+        fingerprint: existing?.fingerprint || inputFingerprint || null,
+        data: merged,
+      }).catch(() => null);
+    }
+    return result;
+  }
+
+  async generate({
+    newId,
+    filePath,
+    audioFilePath = null,
+    audioInputFingerprint = '',
+    title = '未命名课程',
+    courseName = '',
+    teacher = '',
+    duration = 0,
+    inputFingerprint = '',
+    durationReliable = false,
+    trackId = 'default',
+    force = false,
+    signal = null,
+    onProgress = null,
+    onStreamExpired = null,
+    cacheFree = false,
+  }) {
+    const { id, isLocalHttp, isVirtualMedia, signature, safeId, baseWorkKey } = this._resolveSignatureAndWorkKey(newId, filePath, inputFingerprint);
     const configFingerprint = this._configFingerprint();
     const cached = this.cache[id];
     if (!force && cached && cached.signature === signature && cached.configFingerprint === configFingerprint && cached.result && !cached.result.meta?.degraded) {
@@ -1771,8 +1852,6 @@ class SummaryService {
       return this.getCached(id);
     }
     if (this.jobs.has(id)) throw new Error('这条录播正在生成摘要，请稍候。');
-    const safeId = String(id).replace(/[^0-9a-zA-Z_-]/g, '_').slice(0, 60) || 'summary';
-    const baseWorkKey = `${safeId}-${crypto.createHash('sha256').update(signature).digest('hex').slice(0, 16)}`;
     const workKey = `${baseWorkKey}${force ? `-${Date.now()}` : ''}`;
     const workDir = this._workDirFor(workKey);
     const job = { controller: new AbortController(), startedAt: Date.now(), phaseEvents: [], workDir };
@@ -1829,7 +1908,16 @@ class SummaryService {
           await updateJob({ stage: 'frames', progress: 0.12 });
         }
 
-        const transcript = await this._transcribe(filePath, workDir, job.controller.signal, progress, { force, duration: effectiveDuration });
+        const transcriptWorkDir = (!force && audioInputFingerprint && audioInputFingerprint !== signature)
+          ? this._workDirFor(`${safeId}-${crypto.createHash('sha256').update(String(audioInputFingerprint)).digest('hex').slice(0, 16)}`)
+          : workDir;
+        const transcript = await this._transcribe(
+          audioFilePath || filePath,
+          transcriptWorkDir,
+          job.controller.signal,
+          progress,
+          { force, duration: effectiveDuration, onStreamExpired, cacheFree },
+        );
         await updateJob({ stage: 'transcript', progress: transcript.used ? 0.4 : 0.24 });
         if (!frames.length && !transcript.used) {
           throw new Error(transcript.reason ? `未能获取语音转写内容：${transcript.reason}` : '未启用画面理解且未能获取语音转写内容。');
@@ -1915,7 +2003,7 @@ class SummaryService {
               elapsedMs: Math.max(0, (job.phaseEvents[index + 1]?.at || Date.now()) - event.at),
             })),
             tokenBudgets: { ...STUDY_BUDGETS },
-            frameStrategy: /\.ffconcat$/i.test(filePath) ? 'segmented-v1' : 'scene-v1',
+            frameStrategy: (isLocalHttp || /\.ffconcat$/i.test(filePath)) ? 'segmented-v1' : 'scene-v1',
             trackId: String(trackId || 'default'),
             mediaInput: isLocalHttp || /\.ffconcat$/i.test(filePath) ? 'online' : 'local',
             promptVersion: this.settings.promptVersion,

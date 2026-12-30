@@ -120,7 +120,7 @@ async function transcribe(options, inputPath) {
   };
 }
 
-if (path.resolve(process.argv[1] || '') === __filename) {
+if (require.main === module) {
   if (workerData?.options && workerData?.inputPath) {
     transcribe(workerData.options, workerData.inputPath)
       .then((result) => parentPort.postMessage({ type: 'result', result }))

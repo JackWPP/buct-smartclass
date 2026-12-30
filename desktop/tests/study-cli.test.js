@@ -217,6 +217,157 @@ test('study CLI validates arguments and does not initialize a repository for an 
 
     const environmentList = runCli(['list'], { BUCT_APP_DATA_DIR: root });
     assert.deepEqual(success(environmentList), { schemaVersion: 1, count: 0, items: [] });
+
+    // Subcommand --help and help work
+    const subHelp = runCli(['list', '--help']);
+    assert.equal(subHelp.status, 0);
+    assert.match(subHelp.stdout, /用法/);
+
+    // Explicit --data-dir is redacted in error messages
+    const missingDir = path.join(root, 'secret-private-dir');
+    const missingErr = runCli(['list', '--data-dir', missingDir]);
+    assert.equal(missingErr.status, 1);
+    assert.equal(missingErr.stderr.includes('secret-private-dir'), false);
+
+    // Plural secret keys (cookies, tokens, apiKeys) are stripped by safeValue
+    const { safeValue } = require('../src/study-cli');
+    const cleaned = safeValue({
+      title: 'Keep',
+      cookies: ['c1'],
+      tokens: ['t1'],
+      apiKeys: ['k1'],
+      nested: { session: 's', tickets: ['tk'], overview: 'ok' },
+    });
+    assert.deepEqual(cleaned, { title: 'Keep', nested: { overview: 'ok' } });
+  } finally {
+    await fsp.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('study CLI lists, shows, and exports Class Meeting knowledge_docs and ai_states without leaking vaultPath', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'buct-study-kdoc-'));
+  const dataDir = path.join(root, 'data');
+  const vaultDir = path.join(dataDir, 'vault', '物权法', 'meeting-2026-09-14-0800-test');
+  const assetPath = path.join(vaultDir, 'assets', 'L1-P01.png');
+  fs.mkdirSync(path.dirname(assetPath), { recursive: true });
+  fs.writeFileSync(assetPath, pixel);
+  const lec1 = '0937ce607dac4ed7a162d0666727428e';
+  const docId = 'ef250065a632ba2a9464349522ca33ef8ee0da25f5154cc5ddb748b4922b0660';
+  const mdPath = path.join(vaultDir, 'index.md');
+  const mdText = `---\ntitle: "物权法 · 第 3 周"\nlectureIds: ["${lec1}"]\n---\n\n# 物权法\n\n物权客体特定原则。\n\n![L1:P01](assets/L1-P01.png)\n`;
+  fs.writeFileSync(mdPath, mdText, 'utf8');
+
+  const repository = await createContentRepository({ dataDir });
+  try {
+    await repository.putAiState({
+      key: `summary:${lec1}`,
+      kind: 'summary',
+      subjectId: lec1,
+      data: {
+        meta: { title: '物权法 08:00-08:45', courseName: '物权法', duration: 2688 },
+        transcript: {
+          used: true,
+          complete: true,
+          engine: 'sensevoice-small',
+          text: '[T001 0:27] 物权的客体是特定物',
+          segments: [{ id: 'T001', startMs: 27000, endMs: 31000, start: 27, end: 31, text: '物权的客体是特定物' }],
+        },
+      },
+    });
+    await repository.putKnowledgeDoc({
+      id: docId,
+      scopeType: 'meeting',
+      scopeKey: '2026-09-14-0800-test',
+      courseKey: '物权法::陈传法',
+      courseName: '物权法',
+      title: '物权法 · 第 3 周',
+      dateRange: { start: '2026-09-14', end: '2026-09-14' },
+      lectureIds: [lec1],
+      engine: 'pi-agent',
+      vaultPath: mdPath,
+      markdown: mdText,
+      doc: {
+        overview: '物权客体特定原则概述。',
+        sections: [{ title: '一、客体特定', body: '正文引用 L1:P01 与 L1:T001。', evidence: ['L1:P01', 'L1:T001'] }],
+        conceptGraph: [{ from: '物权客体', to: '特定原则', relation: '界定', evidence: ['L1:T001'] }],
+        derivations: [{ title: '原则推导', steps: '步骤一', evidence: ['L1:P01'] }],
+        quiz: [{ question: '物权的客体是什么？', answer: '特定物。', evidence: ['L1:T001'] }],
+        glossary: [{ term: '特定物', definition: '具有独立特征之物。', evidence: ['L1:T001'] }],
+        evidence: [
+          { id: 'L1:P01', source: 'ppt', startMs: 20000, asset: 'assets/L1-P01.png', caption: '课件正文' },
+          { id: 'L1:T001', source: 'transcript', startMs: 27000, text: '物权的客体是特定物' },
+        ],
+      },
+    });
+  } finally {
+    await repository.close();
+  }
+
+  try {
+    const listed = success(runCli(['list', '--data-dir', dataDir]));
+    assert.equal(listed.count, 1);
+    assert.equal(listed.items[0].newId, docId);
+    assert.equal(listed.items[0].source, 'knowledge_doc');
+    assert.deepEqual(listed.items[0].lectureIds, [lec1]);
+
+    // Lookup by lectureId resolves matching Class Meeting knowledgeDoc + lecture transcript
+    const byLectureRes = runCli(['show', lec1, '--data-dir', dataDir]);
+    const byLecture = success(byLectureRes);
+    assert.equal(byLecture.source, 'knowledge_doc');
+    assert.equal(byLecture.documentId, docId);
+    assert.equal(byLecture.summary.overview, '物权客体特定原则概述。');
+    assert.equal(byLecture.transcript.segments[0].text, '物权的客体是特定物');
+    assert.equal(byLecture.evidenceImages.length, 1);
+    assert.equal(byLecture.evidenceImages[0].asset, 'assets/L1-P01.png');
+    assertAbsent(byLectureRes.stdout, [root, mdPath, assetPath]);
+
+    // Lookup by documentId also works
+    const byDoc = success(runCli(['show', docId, '--data-dir', dataDir]));
+    assert.equal(byDoc.documentId, docId);
+
+    // Export markdown, obsidian, json & zip from knowledgeDoc with copied assets and zero path leaks
+    const outMd = path.join(root, 'out', 'meeting.md');
+    const expMd = success(runCli(['export', lec1, '--format', 'markdown', '--output', outMd, '--data-dir', dataDir]));
+    assert.equal(expMd.format, 'markdown');
+    assert.equal(expMd.attachments.evidenceImages, 1);
+    const mdContent = fs.readFileSync(outMd, 'utf8');
+    assert.match(mdContent, /物权客体特定原则/);
+    assert.match(mdContent, /!\[L1:P01\]\(meeting\.assets\/L1-P01\.png\)/);
+    assert.deepEqual(fs.readFileSync(path.join(root, 'out', 'meeting.assets', 'L1-P01.png')), pixel);
+    assertAbsent(mdContent, [root, mdPath, assetPath]);
+
+    const outObs = path.join(root, 'out', 'meeting-obs.md');
+    const expObs = success(runCli(['export', docId, '--format', 'obsidian', '--output', outObs, '--data-dir', dataDir]));
+    assert.equal(expObs.format, 'obsidian');
+    assert.equal(expObs.attachments.evidenceImages, 1);
+    const obsContent = fs.readFileSync(outObs, 'utf8');
+    assert.match(obsContent, /^---\ntitle:/);
+    assert.match(obsContent, /tags:\n  - BUCT智慧课堂\n  - AI复习笔记/);
+    assert.match(obsContent, /> \[!summary\] 课程概览/);
+    assert.match(obsContent, /> \[!question\]- 物权的客体是什么？/);
+    assert.match(obsContent, /!\[L1:P01\]\(meeting-obs\.assets\/L1-P01\.png\)/);
+    assert.deepEqual(fs.readFileSync(path.join(root, 'out', 'meeting-obs.assets', 'L1-P01.png')), pixel);
+    assertAbsent(obsContent, [root, mdPath, assetPath]);
+
+    const outJson = path.join(root, 'out', 'meeting.json');
+    success(runCli(['export', docId, '--format', 'json', '--output', outJson, '--data-dir', dataDir]));
+    const jsonText = fs.readFileSync(outJson, 'utf8');
+    assertAbsent(jsonText, [root, mdPath, assetPath]);
+
+    const outZip = path.join(root, 'out', 'meeting.zip');
+    success(runCli(['export', docId, '--format', 'zip', '--output', outZip, '--data-dir', dataDir]));
+    const zip = await JSZip.loadAsync(fs.readFileSync(outZip));
+    assert.ok(zip.file('index.md'));
+    assert.ok(zip.file('obsidian.md'));
+    assert.ok(zip.file('mindmap.md'));
+    assert.ok(zip.file('study-document.json'));
+    assert.ok(zip.file('assets/L1-P01.png'));
+    assert.ok(zip.file('transcript.vtt'));
+    assert.ok(zip.file('transcript.srt'));
+    assert.match(await zip.file('obsidian.md').async('string'), /> \[!summary\] 课程概览/);
+    assert.match(await zip.file('mindmap.md').async('string'), /核心章节/);
+    assert.match(await zip.file('transcript.vtt').async('string'), /物权的客体是特定物/);
+    assertAbsent(await zip.file('study-document.json').async('string'), [root, mdPath, assetPath]);
   } finally {
     await fsp.rm(root, { recursive: true, force: true });
   }

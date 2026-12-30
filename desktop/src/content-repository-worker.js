@@ -1187,11 +1187,34 @@ const methods = {
       const jobIds = runningJobs.map((row) => row.id);
       const jobsResult = db.prepare("UPDATE pipeline_jobs SET status = ?, updated_at = ? WHERE status = 'running'")
         .run(nextStatus, now);
-      const itemsResult = db.prepare("UPDATE pipeline_job_items SET status = ?, updated_at = ? WHERE status = 'running'")
-        .run(nextStatus, now);
+      const runningItems = db.prepare("SELECT id, job_id, step_states_json, progress FROM pipeline_job_items WHERE status = 'running'").all();
+      const jobStepsStmt = db.prepare('SELECT steps_json FROM pipeline_jobs WHERE id = ?');
+      const updateItemStmt = db.prepare('UPDATE pipeline_job_items SET status = ?, step_states_json = ?, progress = ?, updated_at = ? WHERE id = ?');
+      for (const row of runningItems) {
+        const states = parseJson(row.step_states_json, {}) || {};
+        for (const [stepName, st] of Object.entries(states)) {
+          if (st && st.status === 'running') {
+            states[stepName] = { ...st, status: 'pending', progress: 0, updatedAt: now };
+          }
+        }
+        const jobRow = jobStepsStmt.get(row.job_id);
+        const steps = parseJson(jobRow?.steps_json, []) || [];
+        let progress = Number(row.progress) || 0;
+        if (steps.length > 0) {
+          let total = 0;
+          for (const step of steps) {
+            const st = states[step];
+            if (!st) continue;
+            if (st.status === 'completed' || st.status === 'skipped') total += 1;
+            else total += Math.max(0, Math.min(1, Number(st.progress) || 0));
+          }
+          progress = total / steps.length;
+        }
+        updateItemStmt.run(nextStatus, json(states), progress, now, row.id);
+      }
       return {
         jobsRecovered: Number(jobsResult.changes) || 0,
-        itemsRecovered: Number(itemsResult.changes) || 0,
+        itemsRecovered: runningItems.length,
         jobIds,
         targetStatus: nextStatus,
       };

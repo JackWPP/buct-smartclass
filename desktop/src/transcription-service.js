@@ -98,18 +98,30 @@ function formatTimestamp(seconds) {
   return hours ? `${hours}:${String(minutes).padStart(2, '0')}:${String(rest).padStart(2, '0')}` : `${minutes}:${String(rest).padStart(2, '0')}`;
 }
 
+const SENSEVOICE_TOKEN_RE = /<\|[^|>]+\|>/g;
+const PUNCTUATION_ONLY_RE = /^[\s\p{P}\p{S}]+$/u;
+
+function cleanTranscriptSegmentText(value) {
+  return cleanText(String(value ?? '').replace(SENSEVOICE_TOKEN_RE, ' ').replace(/[ \t]+/g, ' '));
+}
+
 function normalizeTranscript({ segments = [], engine = 'unknown', model = '', timePrecision = 'segment', complete = true, reason = '', threads = null } = {}) {
   const normalized = segments.map((segment) => ({
     startMs: Math.max(0, Math.round(Number(segment.startMs ?? Number(segment.start) * 1000) || 0)),
     endMs: Math.max(0, Math.round(Number(segment.endMs ?? Number(segment.end) * 1000) || 0)),
-    text: cleanText(segment.text),
-  })).filter((segment) => segment.text).sort((a, b) => a.startMs - b.startMs).map((segment, index) => ({
-    ...segment,
-    endMs: Math.max(segment.startMs, segment.endMs),
-    id: `T${String(index + 1).padStart(3, '0')}`,
-    start: segment.startMs / 1000,
-    end: segment.endMs / 1000,
-  }));
+    text: cleanTranscriptSegmentText(segment.text),
+  })).filter((segment) => segment.text && !PUNCTUATION_ONLY_RE.test(segment.text))
+    .sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs)
+    .map((segment, index) => {
+      const endMs = Math.max(segment.startMs, segment.endMs);
+      return {
+        ...segment,
+        endMs,
+        id: `T${String(index + 1).padStart(3, '0')}`,
+        start: segment.startMs / 1000,
+        end: endMs / 1000,
+      };
+    });
   const text = normalized.map((segment) => `[${segment.id} ${formatTimestamp(segment.start)}] ${segment.text}`).join('\n');
   return {
     schemaVersion: 1,
@@ -173,6 +185,15 @@ function groupSpeechIntervals(intervals, maxDurationMs = 110000, maxGapMs = 4000
   return groups;
 }
 
+function safeRmSync(target, options = {}) {
+  if (!target) return;
+  try {
+    fs.rmSync(target, { force: true, maxRetries: 6, retryDelay: 50, ...options });
+  } catch {
+    // Best-effort cleanup; avoid masking cancellation/primary errors on transient Windows locks.
+  }
+}
+
 function runProcess(binary, args, { signal = null, timeoutMs = 3600000, onStdout = null } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(binary, args, {
@@ -181,21 +202,43 @@ function runProcess(binary, args, { signal = null, timeoutMs = 3600000, onStdout
     });
     let stderr = '';
     let settled = false;
-    const timer = setTimeout(() => {
-      try { child.kill(); } catch { /* ignore */ }
-      finish(providerError('媒体处理超时。', 'MEDIA_PROCESS_TIMEOUT'));
-    }, timeoutMs);
-    const finish = (error) => {
+    let exited = false;
+    child.once('close', () => { exited = true; });
+    child.once('exit', () => { exited = true; });
+    const finish = (error, { waitForExit = false } = {}) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       signal?.removeEventListener('abort', onAbort);
-      if (error) reject(error);
-      else resolve({ stderr });
-    };
-    const onAbort = () => {
+      const settle = () => {
+        if (error) reject(error);
+        else resolve({ stderr });
+      };
+      if (!waitForExit || exited) {
+        settle();
+        return;
+      }
+      let exitHandled = false;
+      const done = () => {
+        if (exitHandled) return;
+        exitHandled = true;
+        clearTimeout(killTimer);
+        settle();
+      };
+      const killTimer = setTimeout(() => {
+        try { child.kill('SIGKILL'); } catch { /* ignore */ }
+        done();
+      }, 2000);
+      if (typeof killTimer.unref === 'function') killTimer.unref();
+      child.once('close', done);
+      child.once('exit', done);
       try { child.kill(); } catch { /* ignore */ }
-      finish(providerError('已取消媒体处理。', 'AI_CANCELLED'));
+    };
+    const timer = setTimeout(() => {
+      finish(providerError('媒体处理超时。', 'MEDIA_PROCESS_TIMEOUT'), { waitForExit: true });
+    }, timeoutMs);
+    const onAbort = () => {
+      finish(providerError('已取消媒体处理。', 'AI_CANCELLED'), { waitForExit: true });
     };
     if (signal) {
       if (signal.aborted) {
@@ -247,7 +290,7 @@ class TranscriptionService {
     const tokensPath = config.tokensPath || path.join(root, 'tokens.txt');
     const vadPath = config.vadPath || process.env.BUCT_SILERO_VAD_PATH || path.join(this.dataDir, 'models', 'silero-vad', 'silero_vad.onnx');
     if (![modelPath, tokensPath, vadPath].every((target) => fs.existsSync(target))) return null;
-    return new SenseVoiceSidecar({ modelPath, tokensPath, vadPath, numThreads: config.numThreads || 1 });
+    return new SenseVoiceSidecar({ modelPath, tokensPath, vadPath, numThreads: config.numThreads });
   }
 
   _tinyAsrSidecar(config) {
@@ -348,7 +391,7 @@ class TranscriptionService {
       fs.renameSync(partial, target);
       return target;
     } catch (error) {
-      fs.rmSync(partial, { force: true });
+      safeRmSync(partial);
       throw error;
     }
   }
@@ -374,8 +417,11 @@ class TranscriptionService {
     return intervals.length ? intervals : [{ startMs: 0, endMs: durationMs }];
   }
 
-  async _extractCloudChunks(inputPath, cacheDir, durationMs, signal, { cloudAudioFormat = 'wav' } = {}) {
+  async _extractCloudChunks(inputPath, cacheDir, durationMs, signal, { cloudAudioFormat = 'wav', onProgress = null } = {}) {
     const sharedAudio = this._sharedAudioPath(cacheDir);
+    if (isVirtualOrConcatInput(inputPath) && !fs.existsSync(sharedAudio)) {
+      await this._extractWholeWav(inputPath, sharedAudio, signal, { durationMs, onProgress });
+    }
     const sourcePath = fs.existsSync(sharedAudio) ? sharedAudio : inputPath;
     const intervals = await this._speechIntervals(sourcePath, durationMs, signal);
     const groups = groupSpeechIntervals(intervals, 110000, 4000);
@@ -474,6 +520,7 @@ class TranscriptionService {
   async _transcribeCloud(inputPath, cacheDir, config, durationMs, signal, onProgress, force) {
     const chunks = await this._extractCloudChunks(inputPath, cacheDir, durationMs, signal, {
       cloudAudioFormat: config.cloudAudioFormat,
+      onProgress,
     });
     const segments = [];
     let complete = true;
@@ -676,6 +723,7 @@ class TranscriptionService {
     force = false,
     keepSharedAudio = false,
     onStreamExpired = null,
+    cacheFree = false,
   } = {}) {
     if (!inputPath || (!fs.existsSync(inputPath) && !isLoopbackHttpUrl(inputPath))) {
       throw providerError('找不到待转写的媒体文件。', 'ASR_INPUT_MISSING');
@@ -723,49 +771,61 @@ class TranscriptionService {
     }
     let currentInputPath = inputPath;
     let streamRetried = false;
-    let result;
-    for (;;) {
-      let durationMs = Math.max(0, Number(duration) * 1000 || 0);
-      if (!durationMs) {
-        const probed = await ffprobeDuration(currentInputPath, this.ffprobePath);
-        durationMs = Math.max(0, Number(probed) * 1000 || 0);
+    let result = null;
+    let completed = false;
+    let cancelled = false;
+    try {
+      for (;;) {
+        let durationMs = Math.max(0, Number(duration) * 1000 || 0);
+        if (!durationMs) {
+          const probed = await ffprobeDuration(currentInputPath, this.ffprobePath);
+          durationMs = Math.max(0, Number(probed) * 1000 || 0);
+        }
+        try {
+          if (normalized.provider === 'sensevoice') {
+            result = await this._transcribeSenseVoice(currentInputPath, cacheDir, normalized, signal, onProgress, durationMs);
+          } else if (normalized.provider === 'tinyasr') {
+            result = await this._transcribeTinyAsr(currentInputPath, cacheDir, normalized, signal, onProgress, durationMs);
+          } else if (['deepseek-aligned', 'tinyasr-aligned'].includes(normalized.provider)) {
+            if (!durationMs) throw providerError('无法确定音频时长，不能安全分块转写。', 'ASR_DURATION_UNKNOWN');
+            result = await this._transcribeDeepSeekAligned(currentInputPath, cacheDir, normalized, durationMs, signal, onProgress, force);
+          } else if (normalized.provider === 'whisper.cpp') {
+            result = await this._transcribeWhisper(currentInputPath, cacheDir, signal, onProgress, durationMs);
+          } else {
+            if (!durationMs) throw providerError('无法确定音频时长，不能安全分块转写。', 'ASR_DURATION_UNKNOWN');
+            result = await this._transcribeCloud(currentInputPath, cacheDir, normalized, durationMs, signal, onProgress, force);
+          }
+          break;
+        } catch (error) {
+          if (signal?.aborted || error.code === 'AI_CANCELLED' || streamRetried || typeof onStreamExpired !== 'function' || !isStreamExpiredError(error)) {
+            throw error;
+          }
+          streamRetried = true;
+          const refreshed = await onStreamExpired({ inputPath: currentInputPath, error });
+          const nextPath = typeof refreshed === 'string' ? refreshed : refreshed?.inputPath;
+          if (nextPath) currentInputPath = nextPath;
+          else if (!refreshed) throw error;
+        }
       }
-      try {
-        if (normalized.provider === 'sensevoice') {
-          result = await this._transcribeSenseVoice(currentInputPath, cacheDir, normalized, signal, onProgress, durationMs);
-        } else if (normalized.provider === 'tinyasr') {
-          result = await this._transcribeTinyAsr(currentInputPath, cacheDir, normalized, signal, onProgress, durationMs);
-        } else if (['deepseek-aligned', 'tinyasr-aligned'].includes(normalized.provider)) {
-          if (!durationMs) throw providerError('无法确定音频时长，不能安全分块转写。', 'ASR_DURATION_UNKNOWN');
-          result = await this._transcribeDeepSeekAligned(currentInputPath, cacheDir, normalized, durationMs, signal, onProgress, force);
-        } else if (normalized.provider === 'whisper.cpp') {
-          result = await this._transcribeWhisper(currentInputPath, cacheDir, signal, onProgress, durationMs);
-        } else {
-          if (!durationMs) throw providerError('无法确定音频时长，不能安全分块转写。', 'ASR_DURATION_UNKNOWN');
-          result = await this._transcribeCloud(currentInputPath, cacheDir, normalized, durationMs, signal, onProgress, force);
+      if (result.complete && result.used) writeJsonAtomic(path.join(cacheDir, 'transcript.json'), result);
+      completed = Boolean(result.complete);
+      return result;
+    } catch (error) {
+      if (signal?.aborted || error?.code === 'AI_CANCELLED') cancelled = true;
+      throw error;
+    } finally {
+      if (completed || cancelled || Boolean(cacheFree)) {
+        for (const name of ['audio', 'sensevoice-input.wav', 'tinyasr-input.wav', 'whisper-input.wav']) {
+          safeRmSync(path.join(cacheDir, name), { recursive: true });
         }
-        break;
-      } catch (error) {
-        if (signal?.aborted || error.code === 'AI_CANCELLED' || streamRetried || typeof onStreamExpired !== 'function' || !isStreamExpiredError(error)) {
-          throw error;
+        if (completed) {
+          safeRmSync(path.join(cacheDir, 'alignment-batches.json'), { recursive: true });
         }
-        streamRetried = true;
-        const refreshed = await onStreamExpired({ inputPath: currentInputPath, error });
-        const nextPath = typeof refreshed === 'string' ? refreshed : refreshed?.inputPath;
-        if (nextPath) currentInputPath = nextPath;
-        else if (!refreshed) throw error;
+        if (!normalized.keepSharedAudio) {
+          safeRmSync(path.dirname(this._sharedAudioPath(cacheDir)), { recursive: true });
+        }
       }
     }
-    if (result.complete && result.used) writeJsonAtomic(path.join(cacheDir, 'transcript.json'), result);
-    if (result.complete) {
-      for (const name of ['audio', 'sensevoice-input.wav', 'tinyasr-input.wav', 'whisper-input.wav', 'alignment-batches.json']) {
-        fs.rmSync(path.join(cacheDir, name), { recursive: true, force: true });
-      }
-      if (!normalized.keepSharedAudio) {
-        fs.rmSync(path.dirname(this._sharedAudioPath(cacheDir)), { recursive: true, force: true });
-      }
-    }
-    return result;
   }
 }
 

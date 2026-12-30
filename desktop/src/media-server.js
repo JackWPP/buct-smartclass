@@ -53,10 +53,11 @@ function baseHeaders(size, extra = {}) {
 }
 
 class LocalMediaServer {
-  constructor({ getSource, streamHandler = null, directStreamHandler = null, mediaEngine = null } = {}) {
+  constructor({ getSource, streamHandler = null, directStreamHandler = null, audioStreamHandler = null, mediaEngine = null } = {}) {
     this.getSource = getSource;
     this.streamHandler = streamHandler;
     this.directStreamHandler = directStreamHandler;
+    this.audioStreamHandler = audioStreamHandler;
     this.mediaEngine = mediaEngine;
     this.server = null;
     this.port = 0;
@@ -101,6 +102,10 @@ class LocalMediaServer {
     this.directStreamHandler = handler;
   }
 
+  setAudioStreamHandler(handler) {
+    this.audioStreamHandler = handler;
+  }
+
   setMediaEngine(engine) {
     this.mediaEngine = engine || null;
   }
@@ -116,6 +121,10 @@ class LocalMediaServer {
 
   directStreamUrl(token, partIndex) {
     return this.urlFor(`/stream-direct/${token}/${partIndex}`);
+  }
+
+  audioStreamUrl(token, partIndex) {
+    return this.urlFor(`/stream-audio/${token}/${partIndex}`);
   }
 
   registerLocal(newId) {
@@ -150,6 +159,22 @@ class LocalMediaServer {
     if (req.method === 'OPTIONS') {
       res.writeHead(204, baseHeaders(0));
       res.end();
+      return;
+    }
+    const audioMatch = /^\/stream-audio\/([a-f0-9]{32,64})\/(\d+)$/.exec(parsed.pathname);
+    if (audioMatch) {
+      const token = audioMatch[1];
+      const partIndex = Number(audioMatch[2]);
+      if (typeof this.audioStreamHandler === 'function') {
+        await this.audioStreamHandler(req, res, token, partIndex, parsed);
+        return;
+      }
+      if (this.mediaEngine && typeof this.mediaEngine.handleAudioStream === 'function') {
+        await this.mediaEngine.handleAudioStream(req, res, token, partIndex);
+        return;
+      }
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Audio stream not found');
       return;
     }
     const directMatch = /^\/stream-direct\/([a-f0-9]{32,64})\/(\d+)$/.exec(parsed.pathname);

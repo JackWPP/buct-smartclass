@@ -48,7 +48,7 @@ const { PipelineService } = require('./src/pipeline-service');
 const { SenseVoiceModelManager } = require('./src/sensevoice-model-manager');
 const { TinyAsrModelManager } = require('./src/tinyasr-model-manager');
 const { TimelineFrameService, SerialQueue, resolveMediaTimestamp } = require('./src/timeline-frame-service');
-const { createOnlineStudyInput } = require('./src/online-study-input');
+const { createOnlineStudyInput, resolveOnlineVisualTracks } = require('./src/online-study-input');
 const { version: APP_VERSION } = require('./package.json');
 
 const APP_NAME = 'BUCT 智慧课堂 · 播放与复习助手';
@@ -917,9 +917,43 @@ async function synthesizeKnowledge({ lectureIds, scopeType = 'meeting', semester
   if (synthesisJobs.has(job)) throw new Error('正在整理这组课时。');
   synthesisJobs.add(job);
   const report = (phase, extra = {}) => send('knowledge:update', { job, phase, ...extra });
+  const pinnedTokens = [];
+  const pinToken = (tok) => {
+    if (tok && mediaEngine?.pinSession) {
+      mediaEngine.pinSession(tok);
+      pinnedTokens.push(tok);
+    }
+  };
+  const unpinAll = () => {
+    for (const tok of pinnedTokens) {
+      mediaEngine?.closeSession?.(tok) ?? mediaEngine?.unpinSession?.(tok);
+    }
+    pinnedTokens.length = 0;
+  };
   try {
     report('loading');
     const summaryService = getSummaryService();
+    let enrichedLectures = lectures;
+    try {
+      await ensureMediaInfrastructure();
+      if (mediaEngine) {
+        const visualWorkRoot = path.join(app.getPath('userData'), 'data', 'summary-media');
+        enrichedLectures = await Promise.all(lectures.map(async (lecture) => {
+          const { tracks } = await resolveOnlineVisualTracks({
+            mediaService: mediaEngine,
+            lectureId: String(lecture.NewID),
+            course: lecture,
+            workRoot: visualWorkRoot,
+            pinToken,
+          });
+          return Object.keys(tracks).length
+            ? { ...lecture, tracks: { ...(lecture.tracks || {}), ...tracks } }
+            : lecture;
+        }));
+      }
+    } catch {
+      // 离线或尚未登录时继续仅使用已有转写/笔记/本地图像进行整理。
+    }
     const service = new WeeklySynthesisService({
       repository: contentRepository, summaryService, gateway: summaryService.gateway,
       textConfig: summaryService._providerConfig('text'), visionConfig: summaryService._providerConfig('vision'),
@@ -928,7 +962,7 @@ async function synthesizeKnowledge({ lectureIds, scopeType = 'meeting', semester
     const date = sessionDate(lectures[0]);
     const term = semesters.find(s => s.startDate <= date && date <= s.stopDate);
     const row = await service.synthesize({
-      lectures, scopeType, semesterStartDate: semesterStartDate || term?.startDate,
+      lectures: enrichedLectures, scopeType, semesterStartDate: semesterStartDate || term?.startDate,
       scopeKey: scopeType === 'unit' ? String(scopeKey || '').trim() : undefined,
       onEvent: ({ type, turn, name }) => report(type, { turn, name }),
     });
@@ -938,6 +972,7 @@ async function synthesizeKnowledge({ lectureIds, scopeType = 'meeting', semester
     report('failed');
     throw error;
   } finally {
+    unpinAll();
     synthesisJobs.delete(job);
   }
 }
@@ -1812,14 +1847,30 @@ function registerIpc() {
       const analysis = await mediaEngine.openAnalysis({ lectureId: id, trackId: trackId || 'VGA' });
       asset = analysis.asset;
     }
-    let pinnedToken = null;
+    const pinnedTokens = [];
+    const pinToken = (tok) => {
+      if (tok) {
+        mediaEngine.pinSession?.(tok);
+        pinnedTokens.push(tok);
+      }
+    };
+    const unpinAll = () => {
+      for (const tok of pinnedTokens) {
+        mediaEngine?.unpinSession?.(tok);
+      }
+      pinnedTokens.length = 0;
+    };
+    let audioFilePath = null;
+    let audioInputFingerprint = '';
+    let audioAssetForRefresh = null;
+    const summaryMediaRoot = path.join(app.getPath('userData'), 'data', 'summary-media');
     if (asset) {
       const manifest = await mediaEngine.openAsset(asset.assetKey);
-      pinnedToken = manifest?.streamId || null;
-      if (pinnedToken && mediaEngine.pinSession) mediaEngine.pinSession(pinnedToken);
+      pinToken(manifest?.streamId);
       const course = mediaLibrary.getCourse(id) || {};
-      const useDirect = Boolean(streamNoCache && !asset.exportedPath);
-      source = asset.exportedPath && fs.existsSync(asset.exportedPath)
+      const hasExportedFile = Boolean(asset.exportedPath && fs.existsSync(asset.exportedPath));
+      const useDirect = Boolean(streamNoCache && !hasExportedFile);
+      source = hasExportedFile
         ? {
           filePath: asset.exportedPath,
           title: course.Title || asset.title || '录播',
@@ -1832,19 +1883,67 @@ function registerIpc() {
           manifest,
           asset,
           course,
-          workRoot: path.join(app.getPath('userData'), 'data', 'summary-media'),
+          workRoot: summaryMediaRoot,
           useDirectStream: useDirect,
         });
+      if (!hasExportedFile) {
+        const vgaHasStartOffset = asset.mode === 'VGA' && (asset.parts || []).some((part) => Number(part.startTime) > 0);
+        if (vgaHasStartOffset) {
+          const autoManifest = await mediaEngine.open({ lectureId: id, mode: 'auto' });
+          const autoAsset = await contentRepository.getMediaAsset(autoManifest.assetKey);
+          pinToken(autoManifest?.streamId);
+          audioAssetForRefresh = autoAsset || { assetKey: autoManifest.assetKey, mode: 'auto' };
+          const audioInput = createOnlineStudyInput({
+            manifest: autoManifest,
+            asset: audioAssetForRefresh,
+            course,
+            workRoot: summaryMediaRoot,
+            useAudioStream: true,
+            useDirectStream: true,
+          });
+          audioFilePath = audioInput.filePath;
+          audioInputFingerprint = audioInput.inputFingerprint || '';
+        } else {
+          audioAssetForRefresh = asset;
+          const audioInput = createOnlineStudyInput({
+            manifest,
+            asset,
+            course,
+            workRoot: summaryMediaRoot,
+            useAudioStream: true,
+            useDirectStream: useDirect,
+          });
+          audioFilePath = audioInput.filePath;
+          audioInputFingerprint = audioInput.inputFingerprint || '';
+        }
+      }
     } else {
       source = mediaLibrary.getPlayableSource(id, manager.list(), cacheManager.list());
     }
     if (!source?.filePath) {
-      if (pinnedToken && mediaEngine.unpinSession) mediaEngine.unpinSession(pinnedToken);
+      unpinAll();
       throw new Error('无法建立这条录播的在线学习输入，请先打开课程播放。');
     }
+    const onStreamExpired = (audioFilePath && audioAssetForRefresh) ? async () => {
+      await mediaEngine.refresh(audioAssetForRefresh.assetKey);
+      const refreshedManifest = await mediaEngine.openAsset(audioAssetForRefresh.assetKey);
+      pinToken(refreshedManifest?.streamId);
+      const course = mediaLibrary.getCourse(id) || {};
+      const refreshedAudio = createOnlineStudyInput({
+        manifest: refreshedManifest,
+        asset: audioAssetForRefresh,
+        course,
+        workRoot: summaryMediaRoot,
+        useAudioStream: true,
+        useDirectStream: true,
+      });
+      return { inputPath: refreshedAudio.filePath };
+    } : null;
     const job = getSummaryService().generate({
       newId: id,
       filePath: source.filePath,
+      audioFilePath,
+      audioInputFingerprint,
       title: source.title,
       courseName: source.courseName,
       teacher: source.teacher,
@@ -1854,6 +1953,8 @@ function registerIpc() {
       trackId: source.trackId || trackId || 'default',
       force: Boolean(force),
       onProgress: (event) => send('summary:update', event),
+      onStreamExpired,
+      cacheFree: Boolean(streamNoCache),
     });
     summaryJobs.set(id, job);
     Promise.resolve(job)
@@ -1871,7 +1972,7 @@ function registerIpc() {
         });
       })
       .finally(() => {
-        if (pinnedToken && mediaEngine?.unpinSession) mediaEngine.unpinSession(pinnedToken);
+        unpinAll();
         summaryJobs.delete(id);
       });
     return { started: true };
@@ -1983,6 +2084,27 @@ async function setup() {
   pipelineService = new PipelineService({
     contentRepository,
     concurrency: { network: 1, local: 1, llm: 2 },
+    onKeepAlive: async () => {
+      const stored = credentials?.load?.();
+      if (!stored || !stored.cookieHeader) return;
+      const client = createClient(stored.cookieHeader);
+      try {
+        await client.syncClock();
+        const user = await client.whoami();
+        if (!user) {
+          throw new SessionExpired('登录会话已过期，请重新扫码登录。');
+        }
+        const nextCookie = client.getCookieHeader();
+        if (nextCookie) credentials.save(nextCookie, user || stored.user || null);
+      } catch (error) {
+        if (error instanceof SessionExpired) {
+          send('auth:required', error.message || '登录会话已过期，请重新扫码登录。');
+        } else if (error instanceof WebVpnAuthRequired) {
+          send('webvpn:required', error.message || 'WebVPN 认证已过期，请重新认证。');
+        }
+        throw error;
+      }
+    },
     onActiveChanged: (active) => {
       try {
         if (active && powerSaveBlockerId === null) {
@@ -1996,7 +2118,8 @@ async function setup() {
     runners: {
       cache: async ({ item, options }) => {
         await ensureMediaInfrastructure();
-        const mode = ['auto', 'VGA', 'all'].includes(options?.trackMode) ? options.trackMode : 'auto';
+        const requestedTrack = options?.trackMode || options?.mode || options?.trackId || null;
+        const mode = ['auto', 'VGA', 'all'].includes(requestedTrack) ? requestedTrack : 'auto';
         const course = mediaLibrary.getCourse(item.lectureId) || { NewID: item.lectureId, Title: item.title };
         const manifest = await mediaEngine.open({ lectureId: item.lectureId, mode });
         if (manifest?.streamId) mediaEngine.pinSession?.(manifest.streamId);
@@ -2005,11 +2128,14 @@ async function setup() {
           const res = await mediaEngine.fill(manifest.assetKey, { priority: 2 });
           return { assetKey: manifest.assetKey, totalBytes: res?.totalBytes || 0 };
         } finally {
-          if (manifest?.streamId) mediaEngine.unpinSession?.(manifest.streamId);
+          if (manifest?.streamId) {
+            mediaEngine.closeSession?.(manifest.streamId) ?? mediaEngine.unpinSession?.(manifest.streamId);
+          }
         }
       },
       download: async ({ item, options }) => {
-        const mode = ['auto', 'VGA', 'all'].includes(options?.trackMode) ? options.trackMode : 'auto';
+        const requestedTrack = options?.trackMode || options?.mode || options?.trackId || null;
+        const mode = ['auto', 'VGA', 'all'].includes(requestedTrack) ? requestedTrack : 'auto';
         const course = mediaLibrary.getCourse(item.lectureId) || { NewID: item.lectureId, Title: item.title };
         const outDir = ensureDownloadDir(options?.outDir || settingsStore.get().downloadDir);
         const id = manager.enqueue({
@@ -2050,33 +2176,61 @@ async function setup() {
         });
         return { downloadId: id };
       },
-      transcribe: async ({ item, options, onProgress }) => {
+      transcribe: async ({ item, options, signal, updateProgress }) => {
         await ensureMediaInfrastructure();
-        const analysis = await mediaEngine.openAnalysis({
-          lectureId: item.lectureId,
-          trackId: options?.trackMode === 'auto' ? 'auto' : (options?.trackMode || 'VGA'),
-        });
-        const manifest = await mediaEngine.openAsset(analysis.asset.assetKey);
-        if (manifest?.streamId) mediaEngine.pinSession?.(manifest.streamId);
+        const streamNoCache = options?.streamNoCache !== false;
+        const workRoot = path.join(app.getPath('userData'), 'data', 'summary-media');
+        const course = mediaLibrary.getCourse(item.lectureId) || {};
+        const pinnedTokens = [];
+        const pin = (tok) => {
+          if (tok) {
+            mediaEngine.pinSession?.(tok);
+            pinnedTokens.push(tok);
+          }
+        };
         try {
-          const course = mediaLibrary.getCourse(item.lectureId) || {};
-          const source = analysis.asset.exportedPath && fs.existsSync(analysis.asset.exportedPath)
+          const manifest = await mediaEngine.open({ lectureId: item.lectureId, mode: 'auto' });
+          const asset = await contentRepository.getMediaAsset(manifest.assetKey);
+          pin(manifest?.streamId);
+          const hasExported = Boolean(asset?.exportedPath && fs.existsSync(asset.exportedPath));
+          const source = hasExported
             ? {
-              filePath: analysis.asset.exportedPath,
+              filePath: asset.exportedPath,
               title: course.Title || item.title,
               courseName: course.CourseName || '',
               teacher: course.Teachers || '',
-              duration: Number(analysis.asset.duration) || manifest.duration || 0,
-              trackId: analysis.asset.mode || 'auto',
+              duration: Number(asset.duration) || manifest.duration || 0,
+              trackId: asset.mode || 'auto',
             }
             : createOnlineStudyInput({
               manifest,
-              asset: analysis.asset,
+              asset: asset || { assetKey: manifest.assetKey, mode: 'auto' },
               course,
-              workRoot: path.join(app.getPath('userData'), 'data', 'summary-media'),
-              useDirectStream: options?.streamNoCache !== false,
+              workRoot,
+              useAudioStream: streamNoCache,
+              useDirectStream: streamNoCache,
             });
-          const res = await getSummaryService().generate({
+          const onProgress = (event) => {
+            if (typeof updateProgress === 'function' && Number.isFinite(Number(event?.progress))) {
+              const normalized = Math.min(1, Math.max(0, Number(event.progress) / 0.4));
+              Promise.resolve(updateProgress(normalized)).catch(() => {});
+            }
+          };
+          const onStreamExpired = source.online ? async () => {
+            await mediaEngine.refresh(manifest.assetKey);
+            const refreshedManifest = await mediaEngine.openAsset(manifest.assetKey);
+            pin(refreshedManifest?.streamId);
+            const refreshedSource = createOnlineStudyInput({
+              manifest: refreshedManifest,
+              asset: asset || { assetKey: manifest.assetKey, mode: 'auto' },
+              course,
+              workRoot,
+              useAudioStream: streamNoCache,
+              useDirectStream: streamNoCache,
+            });
+            return { inputPath: refreshedSource.filePath };
+          } : null;
+          const res = await getSummaryService().transcribeOnly({
             newId: item.lectureId,
             filePath: source.filePath,
             title: source.title,
@@ -2084,28 +2238,49 @@ async function setup() {
             teacher: source.teacher,
             duration: source.duration,
             inputFingerprint: source.inputFingerprint || '',
-            durationReliable: Boolean(source.durationReliable),
-            trackId: source.trackId,
+            force: Boolean(options?.force),
+            signal,
             onProgress,
+            onStreamExpired,
+            cacheFree: streamNoCache,
           });
-          return { completed: true, sections: res?.sections?.length || 0 };
+          return {
+            completed: Boolean(res?.complete),
+            segments: res?.segments?.length || 0,
+            inputFingerprint: source.inputFingerprint || '',
+          };
         } finally {
-          if (manifest?.streamId) mediaEngine.unpinSession?.(manifest.streamId);
+          for (const tok of pinnedTokens) {
+            mediaEngine.closeSession?.(tok) ?? mediaEngine.unpinSession?.(tok);
+          }
         }
       },
-      summarize: async ({ item, options, onProgress }) => {
+      summarize: async ({ item, options, signal, updateProgress }) => {
         await ensureMediaInfrastructure();
-        const existing = getSummaryService().getCached(item.lectureId);
+        const summarySvc = getSummaryService();
+        const existing = summarySvc.getCached(item.lectureId);
         if (existing && !options?.force) return { cached: true };
-        const analysis = await mediaEngine.openAnalysis({
-          lectureId: item.lectureId,
-          trackId: options?.trackMode === 'auto' ? 'auto' : (options?.trackMode || 'VGA'),
-        });
-        const manifest = await mediaEngine.openAsset(analysis.asset.assetKey);
-        if (manifest?.streamId) mediaEngine.pinSession?.(manifest.streamId);
+        const streamNoCache = options?.streamNoCache !== false;
+        const requestedTrack = options?.trackMode || options?.mode || options?.trackId || null;
+        const visualTrack = requestedTrack === 'auto' ? 'auto' : (requestedTrack || 'VGA');
+        const workRoot = path.join(app.getPath('userData'), 'data', 'summary-media');
+        const course = mediaLibrary.getCourse(item.lectureId) || {};
+        const pinnedTokens = [];
+        const pin = (tok) => {
+          if (tok) {
+            mediaEngine.pinSession?.(tok);
+            pinnedTokens.push(tok);
+          }
+        };
         try {
-          const course = mediaLibrary.getCourse(item.lectureId) || {};
-          const source = analysis.asset.exportedPath && fs.existsSync(analysis.asset.exportedPath)
+          const analysis = await mediaEngine.openAnalysis({
+            lectureId: item.lectureId,
+            trackId: visualTrack,
+          });
+          const manifest = await mediaEngine.openAsset(analysis.asset.assetKey);
+          pin(manifest?.streamId);
+          const hasExported = Boolean(analysis.asset.exportedPath && fs.existsSync(analysis.asset.exportedPath));
+          const source = hasExported
             ? {
               filePath: analysis.asset.exportedPath,
               title: course.Title || item.title,
@@ -2118,12 +2293,55 @@ async function setup() {
               manifest,
               asset: analysis.asset,
               course,
-              workRoot: path.join(app.getPath('userData'), 'data', 'summary-media'),
-              useDirectStream: options?.streamNoCache !== false,
+              workRoot,
+              useDirectStream: streamNoCache,
             });
-          const res = await getSummaryService().generate({
+          let audioFilePath = null;
+          let audioInputFingerprint = '';
+          let audioAsset = null;
+          if (streamNoCache && !hasExported) {
+            const audioManifest = await mediaEngine.open({ lectureId: item.lectureId, mode: 'auto' });
+            audioAsset = await contentRepository.getMediaAsset(audioManifest.assetKey);
+            pin(audioManifest?.streamId);
+            if (audioAsset?.exportedPath && fs.existsSync(audioAsset.exportedPath)) {
+              audioFilePath = audioAsset.exportedPath;
+            } else {
+              const audioSource = createOnlineStudyInput({
+                manifest: audioManifest,
+                asset: audioAsset || { assetKey: audioManifest.assetKey, mode: 'auto' },
+                course,
+                workRoot,
+                useAudioStream: true,
+                useDirectStream: true,
+              });
+              audioFilePath = audioSource.filePath;
+              audioInputFingerprint = audioSource.inputFingerprint || '';
+            }
+          }
+          const onProgress = (event) => {
+            if (typeof updateProgress === 'function' && Number.isFinite(Number(event?.progress))) {
+              Promise.resolve(updateProgress(Number(event.progress))).catch(() => {});
+            }
+          };
+          const onStreamExpired = (audioFilePath && audioAsset) ? async () => {
+            await mediaEngine.refresh(audioAsset.assetKey);
+            const refreshedManifest = await mediaEngine.openAsset(audioAsset.assetKey);
+            pin(refreshedManifest?.streamId);
+            const refreshedAudio = createOnlineStudyInput({
+              manifest: refreshedManifest,
+              asset: audioAsset,
+              course,
+              workRoot,
+              useAudioStream: true,
+              useDirectStream: true,
+            });
+            return { inputPath: refreshedAudio.filePath };
+          } : null;
+          const res = await summarySvc.generate({
             newId: item.lectureId,
             filePath: source.filePath,
+            audioFilePath,
+            audioInputFingerprint,
             title: source.title,
             courseName: source.courseName,
             teacher: source.teacher,
@@ -2132,11 +2350,16 @@ async function setup() {
             durationReliable: Boolean(source.durationReliable),
             trackId: source.trackId,
             force: Boolean(options?.force),
+            signal,
             onProgress,
+            onStreamExpired,
+            cacheFree: streamNoCache,
           });
           return { sections: res?.sections?.length || 0 };
         } finally {
-          if (manifest?.streamId) mediaEngine.unpinSession?.(manifest.streamId);
+          for (const tok of pinnedTokens) {
+            mediaEngine.closeSession?.(tok) ?? mediaEngine.unpinSession?.(tok);
+          }
         }
       },
       export: async ({ item, options }) => {
@@ -2220,7 +2443,15 @@ function acquireSingleInstanceLock() {
 
   for (let attempt = 0; attempt < 6; attempt += 1) {
     if (app.requestSingleInstanceLock()) return true;
-    if (fs.existsSync(path.join(userDataDir, 'lockfile'))) return false;
+    if (process.platform === 'win32') {
+      if (fs.existsSync(path.join(userDataDir, 'lockfile'))) return false;
+    } else {
+      // Chromium creates SingletonLock as a broken symlink (<host>-<pid>) on macOS/Linux; lstatSync detects it.
+      try {
+        fs.lstatSync(path.join(userDataDir, 'SingletonLock'));
+        return false;
+      } catch { /* retry */ }
+    }
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500);
   }
   try {

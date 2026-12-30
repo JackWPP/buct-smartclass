@@ -285,3 +285,477 @@ test('local dual-track sampling, duplicate removal and offline cache reuse', asy
   const cached = await collectVisualEvidence(lectures, { cacheDir, maxFrames: 3, ffmpegPath: 'missing.exe' });
   assert.deepEqual(cached, frames);
 });
+
+test('read_transcript_outline and high-limit maxChars read_transcript_slice paginate long lectures efficiently', async t => {
+  const input = await fixture(t);
+  const longSegments = Array.from({ length: 120 }, (_, i) => ({
+    startMs: i * 10000,
+    endMs: i * 10000 + 8000,
+    text: `第${i + 1}段讲解概率与随机变量性质` + '内容'.repeat(40),
+  }));
+  const lectures = [{
+    ...input.lectures[0],
+    NewID: 'long-1',
+    transcript: { segments: longSegments },
+  }];
+  const seen = {};
+  const gateway = {
+    async chat(_config, { messages }) {
+      const toolResults = messages.filter(m => m.role === 'tool').map(m => JSON.parse(m.content));
+      if (!toolResults.length) {
+        return {
+          toolCalls: [
+            { id: 'c1', type: 'function', function: { name: 'read_transcript_outline', arguments: JSON.stringify({ lectureId: 'L1', windowSec: 180 }) } },
+            { id: 'c2', type: 'function', function: { name: 'read_transcript_slice', arguments: JSON.stringify({ lectureId: 'L1', offset: 0, limit: 120, maxChars: 5000 }) } },
+          ],
+        };
+      }
+      seen.outline = toolResults[0];
+      seen.slice = toolResults[1];
+      return {
+        toolCalls: [
+          { id: 'c3', type: 'function', function: { name: 'write_knowledge_section', arguments: JSON.stringify({ title: '长讲次', body: '总结。', evidence: ['L1:T001'] }) } },
+          { id: 'c4', type: 'function', function: { name: 'finalize_knowledge_doc', arguments: JSON.stringify({
+            overview: '概览', conceptGraph: [], derivations: [],
+            quiz: [{ question: '问', answer: '答', evidence: ['L1:T001'] }],
+            glossary: [{ term: '术语', definition: '定义', evidence: ['L1:T001'] }],
+          }) } },
+        ],
+      };
+    },
+  };
+  const service = new WeeklySynthesisService({ ...input, gateway });
+  const row = await service.synthesize({ lectures, scopeType: 'meeting' });
+  assert.equal(row.engine, 'pi-agent', row.doc.fallbackReason);
+  assert.equal(seen.outline.length, 1);
+  assert.equal(seen.outline[0].totalSegments, 120);
+  assert.ok(seen.outline[0].windows.length >= 6);
+  assert.ok(seen.slice.items.length > 40 && seen.slice.items.length < 120, `expected maxChars pagination >40 and <120, got ${seen.slice.items.length}`);
+  assert.equal(seen.slice.next, seen.slice.items.length);
+  assert.equal(seen.slice.total, 120);
+});
+
+test('PI Agent capture_video_frame dynamically captures, deduplicates, enforces session cap, and persists into Knowledge Vault assets', async t => {
+  const dataDir = await fs.mkdtemp(path.join(__dirname, '.weekly-dyn-'));
+  const vaultRoot = path.join(dataDir, 'vault');
+  const repository = await createContentRepository({ dataDir });
+  t.after(async () => {
+    await repository.close();
+    await fs.rm(dataDir, { recursive: true, force: true });
+  });
+  const configured = resolveBinary('ffmpeg');
+  const ffmpeg = await fs.access(configured).then(() => configured, () => 'ffmpeg');
+
+  // Verify capture_video_frame is NOT registered when lectures have no playable tracks
+  let toolsWithoutTracks = [];
+  const noTrackService = new WeeklySynthesisService({
+    repository,
+    vaultRoot,
+    ffmpegPath: ffmpeg,
+    gateway: {
+      async chat(_config, options) {
+        if (options.phase === 'pi-agent') toolsWithoutTracks = (options.tools || []).map(item => item.function.name);
+        return mockGateway().chat(_config, options);
+      },
+    },
+  });
+  await noTrackService.synthesize({
+    lectures: [{
+      NewID: 'no-track-1',
+      CourseName: '概率论',
+      Teachers: '李',
+      Title: '无视频讲',
+      StartTime: '2026-12-25 08:00:00',
+      Duration: 5400,
+      tracks: { Video1: 'missing.mp4', VGA: 'https://offline.invalid/video' },
+      transcript: { segments: [{ startMs: 1000, endMs: 3000, text: '测试文本' }] },
+    }],
+    scopeType: 'day',
+    limits: { maxTurns: 1 },
+  });
+  assert.ok(!toolsWithoutTracks.includes('capture_video_frame'), 'capture_video_frame must NOT be registered without playable tracks');
+
+  // Create a 9-second multi-color MP4 (red 0-3s, green 3-6s, blue 6-9s) for dynamic capture
+  const vgaVideo = path.join(dataDir, 'vga.mp4');
+  const boardVideo = path.join(dataDir, 'board.mp4');
+  await promisify(execFile)(ffmpeg, [
+    '-nostdin', '-loglevel', 'error', '-y',
+    '-f', 'lavfi', '-i', 'color=c=red:s=320x180:r=5:d=3',
+    '-f', 'lavfi', '-i', 'color=c=green:s=320x180:r=5:d=3',
+    '-f', 'lavfi', '-i', 'color=c=blue:s=320x180:r=5:d=3',
+    '-filter_complex', '[0:v][1:v][2:v]concat=n=3:v=1:a=0[v]',
+    '-map', '[v]', '-g', '5', '-pix_fmt', 'yuv420p', vgaVideo,
+  ], { windowsHide: true });
+  await promisify(execFile)(ffmpeg, [
+    '-nostdin', '-loglevel', 'error', '-y',
+    '-f', 'lavfi', '-i', 'color=c=yellow:s=320x180:r=5:d=6',
+    '-g', '5', '-pix_fmt', 'yuv420p', boardVideo,
+  ], { windowsHide: true });
+
+  const lecture = {
+    NewID: 'dyn-1',
+    CourseName: '线性代数',
+    Teachers: '张老师',
+    Title: '特征值与对角化',
+    StartTime: '2026-12-22 08:00:00',
+    Duration: 9,
+    tracks: { VGA: vgaVideo, Video1: boardVideo },
+    transcript: {
+      segments: [
+        { startMs: 1000, endMs: 3000, text: '先看特征多项式的定义' },
+        { startMs: 7000, endMs: 9000, text: '这里黑板和课件给出了完整的对角化证明' },
+      ],
+    },
+  };
+
+  let registeredTools = [];
+  let systemPromptText = '';
+  let visionCalls = 0;
+  const toolOutputs = [];
+  let turn = 0;
+
+  const gateway = {
+    async chat(_config, options) {
+      if (options.phase === 'weekly-vision') {
+        visionCalls += 1;
+        return { text: `VLM识别结果#${visionCalls}: A=PΛP^{-1}` };
+      }
+      if (!registeredTools.length) {
+        registeredTools = (options.tools || []).map(item => item.function.name);
+        systemPromptText = options.messages[0]?.content || '';
+      }
+      turn += 1;
+      const toolMsgs = options.messages.filter(m => m.role === 'tool').map(m => JSON.parse(m.content));
+      if (turn === 1) {
+        return {
+          toolCalls: [
+            { id: 'c1', type: 'function', function: { name: 'capture_video_frame', arguments: JSON.stringify({ lectureId: 'L1', track: 'ppt', timeSec: 7.5 }) } },
+            { id: 'c2', type: 'function', function: { name: 'capture_video_frame', arguments: JSON.stringify({ lectureId: 'L1', track: 'ppt', timeSec: 7.5 }) } },
+            { id: 'c3', type: 'function', function: { name: 'capture_video_frame', arguments: JSON.stringify({ lectureId: 'L1', track: 'blackboard', timeSec: 4, inspect: false }) } },
+            { id: 'c4', type: 'function', function: { name: 'capture_video_frame', arguments: JSON.stringify({ lectureId: 'L1', track: 'ppt', timeSec: 1 }) } },
+          ],
+        };
+      }
+      toolOutputs.push(...toolMsgs);
+      const capturedPpt = toolMsgs[0];
+      const capturedBoard = toolMsgs[2];
+      return {
+        toolCalls: [
+          {
+            id: 'c5',
+            type: 'function',
+            function: {
+              name: 'write_knowledge_section',
+              arguments: JSON.stringify({
+                title: '相似对角化定理',
+                body: `结合动态补抓的课件 ${capturedPpt.id} 与板书 ${capturedBoard.id}，满足 A=PΛP^{-1}。`,
+                evidence: ['L1:T001', capturedPpt.id, capturedBoard.id],
+              }),
+            },
+          },
+          {
+            id: 'c6',
+            type: 'function',
+            function: {
+              name: 'finalize_knowledge_doc',
+              arguments: JSON.stringify({
+                overview: `本节覆盖特征值与相似对角化（见 ${capturedPpt.id}）。`,
+                conceptGraph: [],
+                derivations: [{ title: '对角化推导', steps: 'A=PΛP^{-1}', evidence: [capturedPpt.id] }],
+                quiz: [{ question: '可对角化的充要条件？', answer: '有 n 个线性无关的特征向量', evidence: ['L1:T001', capturedPpt.id] }],
+                glossary: [{ term: '相似对角化', definition: '存在可逆矩阵 P 使 P^{-1}AP=Λ', evidence: [capturedPpt.id] }],
+              }),
+            },
+          },
+        ],
+      };
+    },
+  };
+
+  const service = new WeeklySynthesisService({ repository, vaultRoot, gateway, ffmpegPath: ffmpeg });
+  // Pre-sample only 1 frame per track (mid-video green) so 7.5s blue is genuinely new, and cap dynamic captures at 3!
+  const row = await service.synthesize({
+    lectures: [lecture],
+    scopeType: 'meeting',
+    visualOptions: { maxFrames: 1, maxDynamicCaptures: 3 },
+  });
+
+  assert.equal(row.engine, 'pi-agent', row.doc.fallbackReason);
+  assert.ok(registeredTools.includes('capture_video_frame'), 'capture_video_frame must be registered for playable tracks');
+  assert.match(systemPromptText, /capture_video_frame/);
+
+  // 1st call: new ppt frame (blue @ 7.5s) with VLM inspection
+  assert.equal(toolOutputs[0].source, 'ppt');
+  assert.equal(toolOutputs[0].startMs, 7500);
+  assert.equal(toolOutputs[0].reused, false);
+  assert.match(toolOutputs[0].id, /^L1:P\d+$/);
+  assert.match(toolOutputs[0].caption, /A=PΛP/);
+
+  // 2nd call: same timestamp deduplicated by digest (reused=true, same ID, VLM cache hit!)
+  assert.equal(toolOutputs[1].id, toolOutputs[0].id);
+  assert.equal(toolOutputs[1].reused, true);
+  assert.equal(visionCalls, 1, 'VLM inspection must be cached on duplicate digest and skipped when inspect=false');
+
+  // 3rd call: blackboard frame with inspect=false
+  assert.equal(toolOutputs[2].source, 'blackboard');
+  assert.match(toolOutputs[2].id, /^L1:B\d+$/);
+
+  // 4th call: exceeds maxDynamicCaptures=3 session cap
+  assert.match(toolOutputs[3].error, /limit reached/i);
+
+  // Verify dynamically captured frames are persisted into Knowledge Vault assets/
+  const docDir = path.dirname(row.vaultPath);
+  const assets = await fs.readdir(path.join(docDir, 'assets'));
+  const expectedPptAsset = toolOutputs[0].id.replace(':', '-') + '.jpg';
+  const expectedBoardAsset = toolOutputs[2].id.replace(':', '-') + '.jpg';
+  assert.ok(assets.includes(expectedPptAsset), `expected ${expectedPptAsset} in vault assets: ${assets.join(', ')}`);
+  assert.ok(assets.includes(expectedBoardAsset), `expected ${expectedBoardAsset} in vault assets: ${assets.join(', ')}`);
+  assert.equal(row.doc.evidence.find(item => item.id === toolOutputs[0].id).caption, toolOutputs[0].caption);
+  assert.match(row.markdown, new RegExp(expectedPptAsset.replace('.', '\\.')));
+});
+
+test('validateItem auto-unions valid inline evidence IDs, rejects unknown inline IDs, and makeBundle prefers resolved media duration', async t => {
+  const input = await fixture(t);
+  const lec = {
+    ...input.lectures[0],
+    NewID: 'rm-dur-1',
+    Duration: 5397, // inflated doubled server Duration
+    result: { meta: { duration: 2698 } }, // real deduplicated duration
+  };
+  let seenLectures = null;
+  let unknownErr = null;
+  let turn = 0;
+  const gateway = {
+    async chat(_config, { messages }) {
+      turn += 1;
+      const toolMsgs = messages.filter(m => m.role === 'tool').map(m => JSON.parse(m.content));
+      if (turn === 1) {
+        return {
+          toolCalls: [
+            { id: 'c1', type: 'function', function: { name: 'list_bundle_lectures', arguments: '{}' } },
+            // Mention L1:T002 in body while only listing L1:T001 in evidence -> must auto-union L1:T002!
+            { id: 'c2', type: 'function', function: { name: 'write_knowledge_section', arguments: JSON.stringify({
+              title: '自动合并正文有效引用',
+              body: '定义见 L1:T001，应用见 L1:T002。',
+              evidence: ['L1:T001'],
+            }) } },
+            // Mention non-existent L1:T999 in body -> must still reject!
+            { id: 'c3', type: 'function', function: { name: 'write_knowledge_section', arguments: JSON.stringify({
+              title: '非法引用应拒绝',
+              body: '幻觉引用 L1:T999。',
+              evidence: ['L1:T001'],
+            }) } },
+          ],
+        };
+      }
+      seenLectures = toolMsgs[0];
+      unknownErr = toolMsgs[2]?.error;
+      return {
+        toolCalls: [{
+          id: 'c4',
+          type: 'function',
+          function: {
+            name: 'finalize_knowledge_doc',
+            arguments: JSON.stringify({
+              overview: '概述',
+              conceptGraph: [],
+              derivations: [],
+              quiz: [{ question: '问', answer: '答', evidence: ['L1:T001'] }],
+              glossary: [{ term: '术语', definition: '定义', evidence: ['L1:T001'] }],
+            }),
+          },
+        }],
+      };
+    },
+  };
+  const service = new WeeklySynthesisService({ ...input, gateway });
+  const row = await service.synthesize({ lectures: [lec], scopeType: 'meeting' });
+  assert.equal(row.engine, 'pi-agent', row.doc.fallbackReason);
+  assert.equal(seenLectures[0].duration, 2698, 'list_bundle_lectures must report resolved media duration (2698), not inflated catalog Duration (5397)');
+  assert.deepEqual(row.doc.sections[0].evidence, ['L1:T001', 'L1:T002']);
+  assert.match(String(unknownErr || ''), /Unknown evidence L1:T999/);
+});
+
+test('knowledgeMarkdown demotes nested headings inside section bodies and VLM captions without touching code fences, and write_knowledge_section omits echoed body', async t => {
+  const { normalizeMarkdownHeadings } = require('../src/knowledge-vault');
+  const sampleBody = [
+    '## 1.1 子标题',
+    '正文',
+    '```python',
+    '# code comment should stay unchanged',
+    '```',
+    '### 1.1.1 孙标题',
+  ].join('\n');
+  const normalized = normalizeMarkdownHeadings(sampleBody, 3);
+  assert.match(normalized, /^### 1\.1 子标题/m);
+  assert.match(normalized, /^# code comment should stay unchanged$/m);
+  assert.match(normalized, /^#### 1\.1\.1 孙标题/m);
+
+  const input = await fixture(t);
+  let writeAck = null;
+  let turn = 0;
+  const gateway = {
+    async chat(_cfg, options) {
+      if (options.phase === 'weekly-vision') return { text: '# 幻灯片一级标题\n\n公式 $E=mc^2$' };
+      turn += 1;
+      const toolMsgs = options.messages.filter((m) => m.role === 'tool').map((m) => JSON.parse(m.content));
+      if (turn === 1) {
+        return {
+          toolCalls: [
+            { id: 'c1', type: 'function', function: { name: 'inspect_visual_frame', arguments: '{"id":"L1:P01"}' } },
+            { id: 'c2', type: 'function', function: { name: 'write_knowledge_section', arguments: JSON.stringify({
+              title: '第一章 测试标题层级',
+              body: '## 1.1 错误的二级子标题\n\n正文引用 L1:P01 与 L1:T001。',
+              evidence: ['L1:P01', 'L1:T001'],
+            }) } },
+          ],
+        };
+      }
+      writeAck = toolMsgs[1];
+      return {
+        toolCalls: [{
+          id: 'c3',
+          type: 'function',
+          function: {
+            name: 'finalize_knowledge_doc',
+            arguments: JSON.stringify({
+              overview: '概述',
+              conceptGraph: [],
+              derivations: [{ title: '推导', steps: '# 推导内一级标题\n步骤', evidence: ['L1:P01'] }],
+              quiz: [{ question: '问', answer: '答', evidence: ['L1:T001'] }],
+              glossary: [{ term: '术语', definition: '定义', evidence: ['L1:T001'] }],
+            }),
+          },
+        }],
+      };
+    },
+  };
+  const service = new WeeklySynthesisService({ ...input, gateway });
+  const row = await service.synthesize({ lectures: [input.lectures[0]], scopeType: 'meeting' });
+  assert.equal(row.engine, 'pi-agent', row.doc.fallbackReason);
+  assert.equal(writeAck.saved, true);
+  assert.equal(writeAck.savedCount, 1);
+  assert.deepEqual(writeAck.savedTitles, ['第一章 测试标题层级']);
+  assert.equal(writeAck.body, undefined, 'write_knowledge_section tool message must not echo section body');
+  assert.match(row.markdown, /^### 1\.1 错误的二级子标题$/m);
+  assert.match(row.markdown, /^#### 推导内一级标题$/m);
+  assert.match(row.markdown, /^#### 幻灯片一级标题$/m);
+  assert.doesNotMatch(row.markdown, /^# 幻灯片一级标题$/m);
+  // Inline valid evidence citations in body become clickable anchor links without breaking code blocks
+  assert.match(row.markdown, /正文引用 \[L1:P01\]\(#L1-P01\) 与 \[L1:T001\]\(#L1-T001\)。/);
+  const { linkInlineEvidence } = require('../src/knowledge-vault');
+  const linked = linkInlineEvidence('见 L1:P01、`L1:P01`、[L1:P01](#L1-P01)、L1:T999\n```\nL1:P01\n```', new Set(['L1:P01']));
+  assert.equal(linked, '见 [L1:P01](#L1-P01)、`L1:P01`、[L1:P01](#L1-P01)、L1:T999\n```\nL1:P01\n```');
+  // Default vaultRoot matches CLI/Electron vault directory ("vault")
+  const defaultSvc = new WeeklySynthesisService({ repository: input.repository, gateway });
+  assert.equal(defaultSvc.vault.root, path.join(input.dataDir, 'vault'));
+});
+
+test('WeeklySynthesisService latches vision-unsupported text models and retries truncated vision captions', async t => {
+  // 1. Vision-unsupported text-only model: latches on first HTTP 400 and skips further network calls
+  const input1 = await fixture(t);
+  let visionHttpCalls = 0;
+  let turn1 = 0;
+  const textOnlyGateway = {
+    async chat(_cfg, options) {
+      if (options.phase === 'weekly-vision') {
+        visionHttpCalls += 1;
+        throw Object.assign(new Error('HTTP 400: unknown variant `image_url`, expected `text`'), {
+          code: 'AI_HTTP_ERROR',
+          httpStatus: 400,
+        });
+      }
+      turn1 += 1;
+      if (turn1 === 1) {
+        return {
+          toolCalls: [
+            { id: 'v1', type: 'function', function: { name: 'inspect_visual_frame', arguments: '{"id":"L1:P01"}' } },
+            { id: 'v2', type: 'function', function: { name: 'inspect_visual_frame', arguments: '{"id":"L2:B01"}' } },
+          ],
+        };
+      }
+      if (turn1 === 2) {
+        return {
+          toolCalls: [
+            { id: 'v3', type: 'function', function: { name: 'inspect_visual_frame', arguments: '{"id":"L2:P01"}' } },
+            { id: 's1', type: 'function', function: { name: 'write_knowledge_section', arguments: JSON.stringify({
+              title: '纯文本模式整理', body: '即使视觉模型不支持图片，仍可基于转写完成整理 L1:T001 L2:T001 L3:T001。',
+              evidence: ['L1:T001', 'L2:T001', 'L3:T001'],
+            }) } },
+          ],
+        };
+      }
+      return {
+        toolCalls: [{ id: 'f1', type: 'function', function: { name: 'finalize_knowledge_doc', arguments: JSON.stringify(final) } }],
+      };
+    },
+  };
+  const svc1 = new WeeklySynthesisService({ ...input1, gateway: textOnlyGateway });
+  const row1 = await svc1.synthesize({ lectures: input1.lectures });
+  assert.equal(row1.engine, 'pi-agent', row1.doc.fallbackReason);
+  // Turn 1 runs v1 & v2 concurrently (at most 2 HTTP calls), Turn 2 v3 is latched and makes 0 additional HTTP calls
+  assert.ok(visionHttpCalls <= 2, `expected latched vision skip after first turn, got ${visionHttpCalls} calls`);
+
+  // 2. Vision AI_OUTPUT_TRUNCATED retries once with higher maxTokens=6400 and concise prompt
+  const input2 = await fixture(t);
+  const visionMaxTokens = [];
+  let turn2 = 0;
+  const retryVisionGateway = {
+    async chat(_cfg, options) {
+      if (options.phase === 'weekly-vision') {
+        visionMaxTokens.push(options.maxTokens);
+        if (visionMaxTokens.length === 1) {
+          throw Object.assign(new Error('truncated'), { code: 'AI_OUTPUT_TRUNCATED' });
+        }
+        return { text: '简明转写：条件概率公式' };
+      }
+      turn2 += 1;
+      if (turn2 === 1) {
+        return {
+          toolCalls: [
+            { id: 'v1', type: 'function', function: { name: 'inspect_visual_frame', arguments: '{"id":"L1:P01"}' } },
+            { id: 's1', type: 'function', function: { name: 'write_knowledge_section', arguments: JSON.stringify(section) } },
+          ],
+        };
+      }
+      return {
+        toolCalls: [{ id: 'f1', type: 'function', function: { name: 'finalize_knowledge_doc', arguments: JSON.stringify(final) } }],
+      };
+    },
+  };
+  const svc2 = new WeeklySynthesisService({ ...input2, gateway: retryVisionGateway });
+  const row2 = await svc2.synthesize({ lectures: input2.lectures });
+  assert.equal(row2.engine, 'pi-agent', row2.doc.fallbackReason);
+  assert.deepEqual(visionMaxTokens, [3200, 6400]);
+  assert.equal(row2.doc.evidence.find((e) => e.id === 'L1:P01').caption, '简明转写：条件概率公式');
+});
+
+test('write_knowledge_section rejects duplicate section titles and guides the agent forward', async t => {
+  const input = await fixture(t);
+  let turn = 0;
+  let dupError = '';
+  const gateway = {
+    async chat(_cfg, options) {
+      if (options.phase === 'weekly-vision') return { text: '课件内容' };
+      turn += 1;
+      if (turn === 1) {
+        return {
+          toolCalls: [
+            { id: 's1', type: 'function', function: { name: 'write_knowledge_section', arguments: JSON.stringify(section) } },
+            { id: 's2', type: 'function', function: { name: 'write_knowledge_section', arguments: JSON.stringify(section) } },
+          ],
+        };
+      }
+      const toolMsgs = options.messages.filter((m) => m.role === 'tool').map((m) => JSON.parse(m.content));
+      dupError = toolMsgs[1]?.error || '';
+      return {
+        toolCalls: [{ id: 'f1', type: 'function', function: { name: 'finalize_knowledge_doc', arguments: JSON.stringify(final) } }],
+      };
+    },
+  };
+  const svc = new WeeklySynthesisService({ ...input, gateway });
+  const row = await svc.synthesize({ lectures: input.lectures });
+  assert.equal(row.engine, 'pi-agent', row.doc.fallbackReason);
+  assert.equal(row.doc.sections.length, 1);
+  assert.match(dupError, /已保存，请勿重复提交/);
+});

@@ -24,9 +24,22 @@ function cancelledError() {
   return error;
 }
 
+function defaultSenseVoiceThreads(cpuCount = os.cpus().length) {
+  const count = Math.max(1, Number(cpuCount) || 1);
+  return Math.max(1, Math.min(4, count >= 4 ? Math.max(2, Math.floor(count / 2)) : count));
+}
+
+function resolveSenseVoiceThreads(numThreads, cpuCount = os.cpus().length) {
+  const requested = Number(numThreads);
+  if (Number.isFinite(requested) && requested > 0) {
+    return Math.max(1, Math.min(8, Math.trunc(requested)));
+  }
+  return defaultSenseVoiceThreads(cpuCount);
+}
+
 class SenseVoiceSidecar {
-  constructor({ modelPath, tokensPath, vadPath, numThreads = 1, setPriority = setChildPriority } = {}) {
-    this.options = { modelPath, tokensPath, vadPath, numThreads: Math.max(1, Math.min(2, Number(numThreads) || 1)) };
+  constructor({ modelPath, tokensPath, vadPath, numThreads = null, setPriority = setChildPriority } = {}) {
+    this.options = { modelPath, tokensPath, vadPath, numThreads: resolveSenseVoiceThreads(numThreads) };
     this.setPriority = setPriority;
   }
 
@@ -93,4 +106,4 @@ class SenseVoiceSidecar {
   }
 }
 
-module.exports = { SenseVoiceSidecar, setChildPriority, unpackedPath };
+module.exports = { SenseVoiceSidecar, setChildPriority, unpackedPath, defaultSenseVoiceThreads, resolveSenseVoiceThreads };

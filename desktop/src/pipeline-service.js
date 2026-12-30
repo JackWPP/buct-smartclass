@@ -21,6 +21,7 @@ const AUTH_ERROR_CODES = new Set([
 const CANCEL_ERROR_CODES = new Set([
   'TASK_CANCELLED',
   'ABORT_ERR',
+  'AI_CANCELLED',
 ]);
 
 function nowIso() {
@@ -87,6 +88,8 @@ class PipelineService extends EventEmitter {
     runners = {},
     onActiveChanged = null,
     onDiskPreflight = null,
+    onKeepAlive = null,
+    keepAliveIntervalMs = 8 * 60 * 1000,
     concurrency = {},
     retryBaseMs = 1500,
     retryMaxMs = 5 * 60 * 1000,
@@ -98,6 +101,8 @@ class PipelineService extends EventEmitter {
     this.runners = { ...runners };
     this.onActiveChanged = typeof onActiveChanged === 'function' ? onActiveChanged : null;
     this.onDiskPreflight = typeof onDiskPreflight === 'function' ? onDiskPreflight : null;
+    this.onKeepAlive = typeof onKeepAlive === 'function' ? onKeepAlive : null;
+    this.keepAliveIntervalMs = Math.max(10, Number(keepAliveIntervalMs) || (8 * 60 * 1000));
     this.concurrency = {
       network: Math.max(1, Number(concurrency.network) || 1),
       local: Math.max(1, Number(concurrency.local) || 1),
@@ -114,6 +119,8 @@ class PipelineService extends EventEmitter {
     this._scheduling = false;
     this._rescheduleRequested = false;
     this._retryTimer = null;
+    this._keepAliveTimer = null;
+    this._keepAliveInFlight = false;
     this._lastActive = false;
   }
 
@@ -121,8 +128,47 @@ class PipelineService extends EventEmitter {
     return this.activeRuns.size > 0;
   }
 
-  _syncActiveFlag() {
+  _clearKeepAliveTimer() {
+    if (this._keepAliveTimer) {
+      clearInterval(this._keepAliveTimer);
+      this._keepAliveTimer = null;
+    }
+  }
+
+  _ensureKeepAliveTimer() {
+    if (!this.onKeepAlive || !this.started || !this.isActive() || this._keepAliveTimer) return;
+    this._keepAliveTimer = setInterval(() => {
+      this._runKeepAlive();
+    }, this.keepAliveIntervalMs);
+    if (typeof this._keepAliveTimer.unref === 'function') this._keepAliveTimer.unref();
+  }
+
+  async _runKeepAlive() {
+    if (!this.onKeepAlive || !this.started || !this.isActive() || this._keepAliveInFlight) return;
+    this._keepAliveInFlight = true;
+    try {
+      await this.onKeepAlive();
+    } catch (error) {
+      if (isAuthError(error)) {
+        const errorCode = String(error?.code || error?.name || 'AUTH_REQUIRED');
+        const errorMessage = String(error?.message || '会话已过期，请重新登录。');
+        this.networkAuthBlocked = true;
+        this.emit('keepalive_auth_error', { errorCode, errorMessage });
+        this._emitUpdate({ reason: 'keepalive_auth_error', errorCode, errorMessage });
+      }
+      // Swallow transient network errors so a single blip never crashes running local steps.
+    } finally {
+      this._keepAliveInFlight = false;
+    }
+  }
+
+  _syncActiveFlag({ deferIdleWhileScheduling = true } = {}) {
     const active = this.isActive();
+    if (!active && deferIdleWhileScheduling && this.started && this._lastActive && (this._scheduling || this._rescheduleRequested)) {
+      return;
+    }
+    if (active) this._ensureKeepAliveTimer();
+    else this._clearKeepAliveTimer();
     if (active !== this._lastActive) {
       this._lastActive = active;
       if (this.onActiveChanged) {
@@ -175,6 +221,7 @@ class PipelineService extends EventEmitter {
   async stop() {
     this.started = false;
     this._clearRetryTimer();
+    this._clearKeepAliveTimer();
     const running = [...this.activeRuns.values()];
     for (const run of running) {
       try { run.controller.abort(); } catch { /* ignore */ }
@@ -283,11 +330,14 @@ class PipelineService extends EventEmitter {
   }
 
   _abortJobRuns(jobId) {
+    const aborted = [];
     for (const run of this.activeRuns.values()) {
       if (run.jobId === jobId) {
+        aborted.push(run);
         try { run.controller.abort(); } catch { /* ignore */ }
       }
     }
+    return aborted;
   }
 
   async pauseJob(id) {
@@ -296,11 +346,34 @@ class PipelineService extends EventEmitter {
     if (!job) return null;
     if (['completed', 'cancelled'].includes(job.status)) return this._hydrateJob(job);
     await this.contentRepository.updatePipelineJob(jobId, { status: 'paused' });
-    this._abortJobRuns(jobId);
+    const abortedRuns = this._abortJobRuns(jobId);
+    if (abortedRuns.length) {
+      let guardTimer = null;
+      await Promise.race([
+        Promise.allSettled(abortedRuns.map((run) => run.promise)),
+        new Promise((resolve) => {
+          guardTimer = setTimeout(resolve, 3000);
+          if (typeof guardTimer.unref === 'function') guardTimer.unref();
+        }),
+      ]);
+      if (guardTimer) clearTimeout(guardTimer);
+    }
     const items = await this.contentRepository.listPipelineJobItems(jobId);
     for (const item of items) {
       if (item.status === 'running') {
-        await this.contentRepository.updatePipelineJobItem(item.id, { status: 'queued' });
+        const nextStates = { ...(item.stepStates || {}) };
+        let statesChanged = false;
+        for (const [stepName, st] of Object.entries(nextStates)) {
+          if (st?.status === 'running') {
+            nextStates[stepName] = { ...st, status: 'pending', progress: 0, updatedAt: nowIso() };
+            statesChanged = true;
+          }
+        }
+        const progress = statesChanged ? this._computeItemProgress(job, nextStates) : item.progress;
+        await this.contentRepository.updatePipelineJobItem(item.id, {
+          status: 'queued',
+          ...(statesChanged ? { stepStates: nextStates, progress } : {}),
+        });
       }
     }
     this._emitUpdate({ reason: 'paused', jobId });
@@ -499,6 +572,8 @@ class PipelineService extends EventEmitter {
         if (this._rescheduleRequested && this.started) {
           this._rescheduleRequested = false;
           this._schedule();
+        } else {
+          this._syncActiveFlag({ deferIdleWhileScheduling: false });
         }
       });
   }
@@ -624,8 +699,8 @@ class PipelineService extends EventEmitter {
       .finally(() => {
         this.activeRuns.delete(item.id);
         this._poolCounts[pool] = Math.max(0, this._poolCounts[pool] - 1);
-        this._emitUpdate({ reason: 'step_settled', jobId: job.id, itemId: item.id, step });
         if (this.started) this._schedule();
+        this._emitUpdate({ reason: 'step_settled', jobId: job.id, itemId: item.id, step });
       });
   }
 
@@ -675,12 +750,14 @@ class PipelineService extends EventEmitter {
     }
 
     const updateProgress = async (fraction) => {
+      if (controller.signal.aborted) return;
       const clamped = Math.max(0, Math.min(1, Number(fraction) || 0));
       stepStates = {
         ...stepStates,
         [step]: { ...stepStates[step], progress: clamped, updatedAt: nowIso() },
       };
       const progress = this._computeItemProgress(job, stepStates);
+      if (controller.signal.aborted) return;
       await this.contentRepository.updatePipelineJobItem(item.id, { stepStates, progress });
       this._emitUpdate({ reason: 'progress', jobId: job.id, itemId: item.id, step, progress });
     };
@@ -748,13 +825,16 @@ class PipelineService extends EventEmitter {
       [step]: {
         ...(stepStates[step] || {}),
         status: 'pending',
+        progress: 0,
         updatedAt: nowIso(),
       },
     };
     const nextStatus = latestJob.status === 'cancelled' ? 'cancelled' : 'queued';
+    const progress = this._computeItemProgress(latestJob, nextStates);
     await this.contentRepository.updatePipelineJobItem(itemId, {
       status: nextStatus,
       stepStates: nextStates,
+      progress,
       checkpoint,
       nextRetryAt: null,
     });

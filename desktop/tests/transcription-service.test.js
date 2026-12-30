@@ -10,6 +10,7 @@ const {
   normalizeTranscript,
   speechIntervalsFromSilence,
   groupSpeechIntervals,
+  runProcess,
 } = require('../src/transcription-service');
 const { resolveBinary } = require('../src/download-manager');
 
@@ -38,6 +39,15 @@ test('transcript helpers preserve stable evidence ids and cloud block precision'
   assert.equal(result.segments[0].start, 0);
   assert.equal(result.timePrecision, 'chunk');
   assert.match(result.text, /T001 0:00/);
+  const cleaned = normalizeTranscript({
+    segments: [
+      { startMs: 0, endMs: 500, text: '<|zh|><|Speech|> 。。。' },
+      { startMs: 1000, endMs: 2500, text: '<|zh|><|NEUTRAL|> 留置权成立要件 ' },
+    ],
+    engine: 'sensevoice-small',
+  });
+  assert.equal(cleaned.segments.length, 1);
+  assert.equal(cleaned.segments[0].text, '留置权成立要件');
   const speech = speechIntervalsFromSilence([
     { startMs: 1000, endMs: 2000 }, { startMs: 5000, endMs: 6000 },
   ], 8000);
@@ -122,6 +132,33 @@ test('DeepSeek alignment keeps local timestamps and validates corrected ids', as
     assert.equal(result.engine, 'deepseek+sensevoice-aligned');
     assert.equal(result.timePrecision, 'segment');
     assert.deepEqual(result.segments.map((item) => [item.startMs, item.endMs, item.text]), [[0, 1000, '8.3节'], [1000, 2000, '大数法则']]);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('runProcess waits for child exit on abort so locked output files can be removed cleanly without EPERM', async () => {
+  const root = tempDir('test-abort-lock-');
+  const lockedFile = path.join(root, 'locked.part.wav');
+  const controller = new AbortController();
+  try {
+    const script = [
+      'const fs = require("node:fs");',
+      `const fd = fs.openSync(${JSON.stringify(lockedFile)}, "w");`,
+      'fs.writeSync(fd, Buffer.alloc(1024, 1));',
+      'console.log("READY");',
+      'setInterval(() => {}, 1000);',
+    ].join(' ');
+    const promise = runProcess(process.execPath, ['-e', script], {
+      signal: controller.signal,
+      onStdout: (chunk) => {
+        if (chunk.includes('READY')) controller.abort();
+      },
+    });
+    await assert.rejects(promise, (err) => err && err.code === 'AI_CANCELLED');
+    // Child must have already exited and released its handle so unlink succeeds immediately even on Windows
+    fs.rmSync(lockedFile, { force: true });
+    assert.equal(fs.existsSync(lockedFile), false);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

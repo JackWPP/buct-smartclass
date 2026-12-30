@@ -5,9 +5,13 @@ const { SmartClassError, chooseTracks, safeFilename } = require('./core');
 async function resolveMediaPlan(client, newId, mode = 'auto') {
   const info = await client.getVideoInfo(newId);
   const title = String(info.Title || '录播');
-  const duration = Number(info.Duration) || null;
+  const rawDuration = Number(info.Duration) || null;
   const segments = await client.discoverSegments(info);
   if (!segments.length) throw new SmartClassError('这条录播没有可下载的本地视频分段。');
+  const segmentsDuration = segments.reduce((sum, seg) => sum + (Number(seg.duration) > 0 ? Number(seg.duration) : 0), 0);
+  const duration = (segmentsDuration > 0 && (!rawDuration || rawDuration > segmentsDuration * 1.25))
+    ? segmentsDuration
+    : rawDuration;
   const { groups } = chooseTracks(segments, mode);
   for (const group of groups) await Promise.all(group.map((track) => client.probeTrack(track)));
   const ordered = [];
