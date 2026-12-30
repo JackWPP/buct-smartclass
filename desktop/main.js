@@ -34,7 +34,9 @@ const { JsonStore, SecureJsonStore, CredentialStore } = require('./src/store');
 const { DownloadManager, resolveBinary } = require('./src/download-manager');
 const { WebVpnManager } = require('./src/webvpn');
 const { MediaLibrary, sanitizeCourseSnapshot } = require('./src/media-library');
-const { groupCourses, selectLectures } = require('./src/aggregation');
+const { catalogSemesters, campusMeetings, searchCampus, normalizeSemesters } = require('./src/core');
+const { WeeklySynthesisService } = require('./src/weekly-synthesis-service');
+const { groupCourses, selectLectures, sessionDate } = require('./src/aggregation');
 const { buildSessionTimeline } = require('./src/session-timeline');
 const { LocalMediaServer } = require('./src/media-server');
 const { SummaryService } = require('./src/summarize');
@@ -123,6 +125,7 @@ let lastRouteFallbackAt = 0;
 const execFileAsync = promisify(execFile);
 
 function send(channel, payload) {
+  if (channel === 'summary:update' && payload?.newId) studyIndex.delete(String(payload.newId));
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, payload);
 }
 
@@ -827,7 +830,155 @@ function localPlaybackPayload(newId) {
   };
 }
 
+let semesters = [];
+let semesterStamp = 0;
+let semesterFetch;
+const synthesisJobs = new Set();
+const studyIndex = new Map();
+
+async function listSemesters() {
+  const file = path.join(contentRepository.dataDir, 'semesters.json');
+  const fallback = () => semesters.length ? semesters : catalogSemesters(mediaLibrary.getCatalog());
+  if (Date.now() - semesterStamp < 3600000 || !credentials.load()) return fallback();
+  if (!semesterFetch) {
+    semesterFetch = (async () => {
+      const client = createClient();
+      await client.syncClock();
+      const fresh = await client.getSchoolYears();
+      if (fresh.length) {
+        semesters = fresh;
+        semesterStamp = Date.now();
+        await fsp.writeFile(file, JSON.stringify(fresh), 'utf8');
+      }
+    })().catch(() => {}).finally(() => { semesterFetch = null; });
+  }
+  const deadline = semesters.length ? 1000 : 4500;
+  let timer;
+  try {
+    await Promise.race([semesterFetch, new Promise(resolve => { timer = setTimeout(resolve, deadline); })]);
+  } finally {
+    clearTimeout(timer);
+  }
+  return fallback();
+}
+
+function meetingCatalog(options) {
+  const { semesterStartDate, semesterStopDate, week } = options || {};
+  const catalog = mediaLibrary.getCatalog().filter(lecture => {
+    if (!semesterStartDate && !semesterStopDate) return true;
+    const date = sessionDate(lecture);
+    return (!semesterStartDate || date >= semesterStartDate) && (!semesterStopDate || date <= semesterStopDate);
+  }).map(lecture => ({
+    ...lecture, media: mediaLibrary.getPlayback(lecture.NewID),
+  }));
+  return campusMeetings(catalog, { semesterStartDate, semesterStopDate, week, semesters });
+}
+
+// Retain only searchable text and timestamps. The repository runs SQLite in its own worker.
+async function searchGlobal(value) {
+  const query = String(value || '').trim().slice(0, 200);
+  if (!query) return [];
+  const catalog = mediaLibrary.getCatalog();
+  const studies = new Map();
+  const [notes, documents] = await Promise.all([
+    contentRepository.listNotebook(), contentRepository.searchKnowledgeDocs(query, { limit: 16 }),
+  ]);
+  for (let start = 0; start < catalog.length; start += 16) {
+    await Promise.all(catalog.slice(start, start + 16).map(async lecture => {
+      const id = String(lecture.NewID);
+      if (!studyIndex.has(id)) {
+        const lookup = contentRepository.getAiState('summary:' + id).then(row => {
+          const data = row?.data;
+          if (!data) return null;
+          const segments = data.transcript?.segments || data.transcript?.chunks || [];
+          return {
+            overview: data.overview, sections: data.sections,
+            evidence: data.evidence?.map(({ id, startMs }) => ({ id, startMs })),
+            transcript: { segments: segments.map(({ text, body, startMs, start }) => ({ text: text || body, startMs, start })) },
+          };
+        });
+        studyIndex.set(id, lookup);
+        lookup.catch(() => studyIndex.delete(id));
+      }
+      const data = await studyIndex.get(id);
+      if (data) studies.set(id, data);
+    }));
+  }
+  return searchCampus(query, { catalog, notes, studies, documents });
+}
+
+async function synthesizeKnowledge({ lectureIds, scopeType = 'meeting', semesterStartDate, scopeKey } = {}) {
+  if (!Array.isArray(lectureIds) || !lectureIds.length) throw new Error('请选择课时。');
+  const catalog = new Map(mediaLibrary.getCatalog().map(l => [String(l.NewID), l]));
+  const lectures = lectureIds.map(id => catalog.get(String(id)));
+  if (lectures.some(l => !l)) throw new Error('目录已更新，请重新选择课时。');
+  if (!['meeting', 'week', 'day', 'course', 'session', 'unit'].includes(scopeType)) throw new Error('不支持的总结范围。');
+  const job = scopeType + ':' + lectureIds.map(String).sort().join(',');
+  if (synthesisJobs.has(job)) throw new Error('正在整理这组课时。');
+  synthesisJobs.add(job);
+  const report = (phase, extra = {}) => send('knowledge:update', { job, phase, ...extra });
+  try {
+    report('loading');
+    const summaryService = getSummaryService();
+    const service = new WeeklySynthesisService({
+      repository: contentRepository, summaryService, gateway: summaryService.gateway,
+      textConfig: summaryService._providerConfig('text'), visionConfig: summaryService._providerConfig('vision'),
+      ffmpegPath: resolveBinary('ffmpeg'), vaultRoot: path.join(contentRepository.dataDir, 'vault'),
+    });
+    const date = sessionDate(lectures[0]);
+    const term = semesters.find(s => s.startDate <= date && date <= s.stopDate);
+    const row = await service.synthesize({
+      lectures, scopeType, semesterStartDate: semesterStartDate || term?.startDate,
+      scopeKey: scopeType === 'unit' ? String(scopeKey || '').trim() : undefined,
+      onEvent: ({ type, turn, name }) => report(type, { turn, name }),
+    });
+    report('saved', { docId: row.id, engine: row.engine });
+    return { id: row.id, engine: row.engine };
+  } catch (error) {
+    report('failed');
+    throw error;
+  } finally {
+    synthesisJobs.delete(job);
+  }
+}
+
+async function knowledgeList(query, options = {}) {
+  const result = [];
+  const limit = 100;
+  for (;;) {
+    const page = { ...options, offset: result.length, limit };
+    const rows = query ? await contentRepository.searchKnowledgeDocs(query, page) : await contentRepository.listKnowledgeDocs(page);
+    result.push(...rows.map(({ id, courseKey, courseName, scopeType, title, dateRange, engine }) =>
+      ({ id, courseKey, courseName, scopeType, title, dateRange, engine })));
+    if (rows.length < limit) return result;
+  }
+}
+
 function registerIpc() {
+  handle('semesters:list', listSemesters);
+  handle('timetable:get', meetingCatalog);
+  handle('search:global', searchGlobal);
+  handle('knowledge:list', options => knowledgeList('', options));
+  handle('knowledge:get', id => contentRepository.getKnowledgeDoc(id));
+  handle('knowledge:search', knowledgeList);
+  handle('knowledge:delete', id => contentRepository.deleteKnowledgeDoc(id));
+  handle('knowledge:synthesize', synthesizeKnowledge);
+  handle('knowledge:openVault', async () => {
+    const dir = path.join(contentRepository.dataDir, 'vault');
+    await fsp.mkdir(dir, { recursive: true });
+    const error = await shell.openPath(dir);
+    if (error) throw new Error(error);
+  });
+  handle('mcp:config', () => {
+    const dataDir = contentRepository.dataDir;
+    const cliCommand = 'buct-sc';
+    return {
+      cliCommand, dataDir, vaultDir: path.join(dataDir, 'vault'),
+      mcpJson: { mcpServers: { 'buct-smartclass': {
+        command: cliCommand, args: ['mcp'], env: { BUCT_APP_DATA_DIR: dataDir },
+      } } },
+    };
+  });
   handle('app:bootstrap', async () => {
     // Never block first paint on the network or on FFmpeg process startup.
     // The cached identity lets the local library render immediately; session
@@ -1310,6 +1461,7 @@ function registerIpc() {
     const engineSummary = mediaEngine ? await mediaEngine.getStorageSummary().catch(() => null) : null;
     return {
       groups,
+      meetings: campusMeetings(catalog, { semesters }).map(({ lectures, ...meeting }) => meeting),
       notes,
       favorites: favorites.map((item) => item.scopeId),
       storage: { dir: engineSummary?.cacheDir || mediaLibrary.cacheDir, ...mediaLibrary.cacheStats(cacheTasks, { engineSummary }) },
@@ -1567,7 +1719,10 @@ function registerIpc() {
   handle('summary:saveSettings', async (patch = {}) => getSummaryService().saveSettings(patch));
   handle('summary:models', async ({ role = 'text' } = {}) => getSummaryService().listModels(role));
   handle('summary:testProvider', async ({ role = 'text' } = {}) => getSummaryService().testProvider(role));
-  handle('summary:clear', async ({ newId } = {}) => getSummaryService().clearCache(newId || null));
+  handle('summary:clear', async ({ newId } = {}) => {
+    studyIndex.clear();
+    return getSummaryService().clearCache(newId || null);
+  });
 
   handle('study:export', async ({ newId, format = 'markdown' } = {}) => {
     const id = String(newId || '');
@@ -1735,6 +1890,9 @@ async function setup() {
   const dataPath = path.join(app.getPath('userData'), 'data');
   fs.mkdirSync(dataPath, { recursive: true });
   contentRepository = await createContentRepository({ dataDir: dataPath });
+  try {
+    semesters = normalizeSemesters(JSON.parse(await fsp.readFile(path.join(dataPath, 'semesters.json'), 'utf8')));
+  } catch { /* The first online sync will populate semester dates. */ }
   credentials = new CredentialStore(dataPath, safeStorage);
   favoritesStore = new JsonStore(path.join(dataPath, 'favorites.json'), () => []);
   settingsStore = new JsonStore(path.join(dataPath, 'settings.json'), () => ({

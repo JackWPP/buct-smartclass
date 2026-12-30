@@ -49,7 +49,7 @@ import {
   api,
   apiErrorText,
   courses,
-  searchCourses,
+  findLectureLocation,
   durations,
   preferences,
   savePreferences,
@@ -58,7 +58,9 @@ import {
   needLogin,
 } from './library.js'
 import { Login } from './login.jsx'
-import { connectVideo } from './playback.js'
+import { Timetable, weekOf } from './timetable.jsx'
+import { Vault, Finder, Synthesize } from './vault.jsx'
+import { connectVideo, prefetchNext } from './playback.js'
 import { Shell, Library } from './studio.jsx'
 import { WebVpnModal, SettingsModal } from './modals.jsx'
 import { StudyWorkbench } from './workbench.jsx'
@@ -83,6 +85,8 @@ const defaults = { theme: 'light', layout: 'list', speed: 1, auto: false, volume
 const pages = [
   ['library', '我的课程'],
   ['favorites', '我的收藏'],
+  ['timetable', '课程表'],
+  ['vault', '知识库'],
   ['notes', '课堂笔记'],
   ['tasks', '任务与缓存'],
 ]
@@ -124,15 +128,18 @@ function isTaskActive(state) {
   return ['queued', 'preparing', 'downloading', 'merging', 'running', 'retry_wait'].includes(state)
 }
 
-function App({ initial, account, online, refresh, initialTheme }) {
+function App({ initial, snapshot, account, online, refresh, initialTheme }) {
   const [state, set] = useState(() => ({
       ...defaults,
       ...preferences(),
       ...(initialTheme ? { theme: initialTheme } : {}),
-      ...initial,
+      ...initial.state,
       account,
       online,
     })),
+    [jobs, setJobs] = useState({}),
+    [knowledgeVersion, bumpKnowledge] = useState(0),
+    [terms, setTerms] = useState([]),
     [path, pathTo] = useState(route),
     [search, searchTo] = useState(false),
     [toast, flash] = useState(''),
@@ -142,7 +149,7 @@ function App({ initial, account, online, refresh, initialTheme }) {
     [downloads, setDownloads] = useState([]),
     [cacheTasks, setCacheTasks] = useState([]),
     [pipelineJobs, setPipelineJobs] = useState([]),
-    [storage, setStorage] = useState(initial?.storage || null),
+    [storage, setStorage] = useState(initial.state.storage || null),
     [summaryMap, setSummaryMap] = useState(() => Object.create(null)),
     [webvpn, setWebvpn] = useState(null),
     [settingsTab, setSettingsTab] = useState('general'),
@@ -161,6 +168,25 @@ function App({ initial, account, online, refresh, initialTheme }) {
     idx = +path[2]
   const playing = page === 'watch' && Boolean(c?.lessons?.[idx])
 
+  const previousSnapshot = useRef(initial.snapshot)
+  useEffect(() => {
+    // 播放期间保留当前目录编号，离开播放器后再应用最新快照。
+    if (previousSnapshot.current === snapshot || playing) return
+    previousSnapshot.current = snapshot
+    const next = adapt(snapshot)
+    set(old => ({ ...old, ...next }))
+    setStorage(next.storage)
+  }, [snapshot, playing])
+  useEffect(() => { set(old => ({ ...old, online, account })) }, [online, account])
+
+  useEffect(() => {
+    if (!online || !api?.listSemesters) return
+    let active = true
+    api.listSemesters().then(items => {
+      if (active && !items[0]?.inferred) setTerms(items)
+    }).catch(() => {})
+    return () => { active = false }
+  }, [online])
   const activeTasks = useMemo(() => {
     const dl = downloads.filter((t) => isTaskActive(t?.state)).length
     const ca = cacheTasks.filter((t) => isTaskActive(t?.state)).length
@@ -269,6 +295,23 @@ function App({ initial, account, online, refresh, initialTheme }) {
       }))
       unsubs.push(() => clearTimeout(mediaTimer))
     }
+    if (api?.onKnowledgeUpdate) {
+      unsubs.push(api.onKnowledgeUpdate(({ job, phase, turn, engine }) => {
+        const done = phase === 'saved' || phase === 'failed'
+        setJobs(old => {
+          const next = { ...old }
+          if (done) delete next[job]
+          else if (phase === 'error') next[job] = '整理本地摘录…'
+          else if (phase === 'complete') next[job] = '正在存档…'
+          else next[job] = turn ? '整理中 · 第 ' + turn + ' 轮' : '读取证据中…'
+          return next
+        })
+        if (phase === 'saved') {
+          bumpKnowledge(v => v + 1)
+          notify(engine === 'pi-agent' ? 'PI 总结已存入知识库' : '模型未完成总结，已保存本地摘录')
+        }
+      }))
+    }
     if (api?.onSummaryUpdate) {
       unsubs.push(api.onSummaryUpdate((payload) => {
         const id = String(payload?.newId || '')
@@ -303,7 +346,7 @@ function App({ initial, account, online, refresh, initialTheme }) {
     } catch {
       notify('无法保存当前偏好')
     }
-  }, [state.theme, state.layout, state.speed, state.auto, state.volume])
+  }, [state.theme, state.layout, state.speed, state.courseSpeeds, state.auto, state.volume])
 
   useEffect(() => {
     document.documentElement.dataset.theme = state.theme
@@ -358,6 +401,9 @@ function App({ initial, account, online, refresh, initialTheme }) {
     }
     const key = (e) => {
       if ((e.metaKey || e.ctrlKey) && e.code === 'KeyK') {
+        if (e.defaultPrevented || e.repeat || e.isComposing || e.target.isContentEditable ||
+          e.target.closest?.('input,textarea,select,[role=dialog],[role=menu]') ||
+          document.querySelector('[role=dialog],[role=menu]')) return
         e.preventDefault()
         panelTo('')
         searchTo((v) => !v)
@@ -456,6 +502,9 @@ function App({ initial, account, online, refresh, initialTheme }) {
       <ctx.Provider
         value={{
           state,
+          jobs,
+          terms,
+          knowledgeVersion,
           update,
           page,
           go,
@@ -497,7 +546,11 @@ function App({ initial, account, online, refresh, initialTheme }) {
       >
         <Shell>
           {playing ? (
-            <Player c={c} i={idx} />
+            <Player key={c.id} c={c} i={idx} />
+          ) : page === 'timetable' ? (
+            <Timetable />
+          ) : page === 'vault' ? (
+            <Vault docId={path[1]} />
           ) : page === 'notes' ? (
             <NotesPage />
           ) : page === 'tasks' ? (
@@ -547,77 +600,6 @@ function App({ initial, account, online, refresh, initialTheme }) {
   )
 }
 
-function Finder({ onClose }) {
-  const [q, setQ] = useState(''),
-    [sel, setSel] = useState(0),
-    { watch } = useApp()
-  const results = searchCourses(courses, q).map((c) => {
-    const trimmed = q.trim().toLowerCase()
-    const i = trimmed
-      ? c.lessons.findIndex((l) =>
-          [l.title, ...l.points].join(' ').toLowerCase().includes(trimmed),
-        )
-      : -1
-    return { c, i }
-  })
-  function pick(j) {
-    if (results[j]) {
-      const { c, i } = results[j]
-      watch(c, i < 0 ? undefined : i)
-    }
-  }
-  function key(e) {
-    if (e.key === 'Enter' && !e.nativeEvent.isComposing) pick(sel)
-    if (['ArrowDown', 'ArrowUp'].includes(e.key) && results.length) {
-      e.preventDefault()
-      const n = (sel + (e.key === 'ArrowDown' ? 1 : -1) + results.length) % results.length
-      setSel(n)
-      document.getElementById('result' + n)?.scrollIntoView({ block: 'nearest' })
-    }
-  }
-  return (
-    <Modal title="搜索课程" close={onClose} cls="finder">
-      <div className="query">
-        <Search />
-        <input
-          placeholder="搜索课程、教师或知识点"
-          value={q}
-          onChange={(e) => {
-            setQ(e.target.value)
-            setSel(0)
-          }}
-          onKeyDown={key}
-        />
-        <kbd>esc</kbd>
-      </div>
-      <small>{q ? '找到 ' + results.length + ' 门课程' : '所有课程'}</small>
-      <div className="scroll">
-        {results.map(({ c, i }, j) => (
-          <button
-            key={c.tile}
-            id={'result' + j}
-            className={'rec ' + (j === sel ? 'hi' : '')}
-            onMouseMove={() => setSel(j)}
-            onClick={() => pick(j)}
-          >
-            <Art c={c} />
-            <div>
-              <b>{c.name}</b>
-              <small>
-                {i < 0
-                  ? c.teacher + ' · ' + (c.place || '地点未记录')
-                  : '第 ' + (i + 1) + ' 讲 · ' + (c.lessons?.[i]?.title || '')}
-              </small>
-            </div>
-            <CornerDownLeft className="push" />
-          </button>
-        ))}
-        {!results.length && <p className="none">没有找到匹配的课程或课时，试试其他关键词。</p>}
-      </div>
-    </Modal>
-  )
-}
-
 function Panel({ type, close }) {
   const { state: s, watch } = useApp()
   const hist = Object.keys(s.logs || {}).sort((a, b) => (s.logs[b]?.when || 0) - (s.logs[a]?.when || 0))
@@ -658,6 +640,9 @@ function Panel({ type, close }) {
             ['快捷搜索', '⌘ / Ctrl + K'],
             ['播放或暂停', 'Space'],
             ['后退或前进 5 秒', '← / →'],
+            ['时间点笔记', 'N'],
+            ['截图', 'S'],
+            ['后退或前进 15 秒', 'J / L'],
             ['静音', 'M'],
             ['切换课件与教师画面', 'V'],
             ['全屏', 'F'],
@@ -691,6 +676,7 @@ function Player({ c, i }) {
     panelTo,
     notify,
     summaryMap,
+    terms,
     refreshPipeline,
     openSettings,
     lectureFavs = [],
@@ -708,6 +694,7 @@ function Player({ c, i }) {
     [noteTrigger, setNoteTrigger] = useState(null),
     [openDays, setOpenDays] = useState(() => Object.create(null))
 
+  const captureRef = useRef(null)
   const lesson = c?.lessons?.[i]
   const id = getID(c, i),
     box = useRef(),
@@ -904,7 +891,7 @@ function Player({ c, i }) {
     } catch {}
   }
   function startNote(n) {
-    setNoteTrigger({ note: n || null, nonce: Date.now() })
+    setNoteTrigger({ note: n || null, nonce: Date.now(), at: root.current?.currentTime || 0 })
     if (!focus) {
       setTab('课堂笔记')
       if (n) {
@@ -985,6 +972,11 @@ function Player({ c, i }) {
       <div className="study">
         <div className="left">
           <Screen
+            onNote={() => {
+              setFocus(false)
+              startNote()
+            }}
+            capture={() => captureRef.current?.()}
             key={id}
             c={c}
             i={i}
@@ -992,6 +984,7 @@ function Player({ c, i }) {
             onTimeUpdate={setCurrentSec}
           />
           <StudyWorkbench
+            captureRef={captureRef}
             c={c}
             i={i}
             lesson={lesson}
@@ -1037,6 +1030,8 @@ function Player({ c, i }) {
                 </section>
                 <div className="chapters">
                   {sessions.map((sess) => {
+                    const term = terms.find(t => t.startDate <= sess.date && sess.date <= t.stopDate)
+                    const week = term && weekOf(sess.date, term.startDate)
                     const expanded = isDayOpen(sess)
                     const multi = sess.lectureCount > 1
                     const durText = formatDuration(sess.totalDuration)
@@ -1050,18 +1045,19 @@ function Player({ c, i }) {
                           >
                             {expanded ? <ChevronDown /> : <ChevronRight />}
                             <span className="sessionTitle">
-                              <b>{sess.label}</b>
+                              <b>{week && !sess.teachingWeek ? '第 ' + week + ' 周 · ' : ''}{sess.label}</b>
                               <small className="num">
-                                {sess.lectureCount} 课时
+                                {sess.lectureCount} {multi ? "节连堂" : "节"}
                                 {durText !== '—' ? ' · ' + durText : ''}
                               </small>
                             </span>
                           </button>
                           <div className="sessionActions">
+                            <Synthesize meeting={sess} semesterStartDate={term?.startDate} />
                             {multi && (
                               <button
                                 className="pillBtn mini"
-                                title="按顺序连播当天所有课时"
+                                title="按顺序连播本次课全部课时"
                                 onClick={() => playSession(sess)}
                               >
                                 <Play fill="currentColor" />
@@ -1070,7 +1066,7 @@ function Player({ c, i }) {
                             )}
                             <button
                               className="pillBtn mini"
-                              title="下载当天全部课时"
+                              title="下载本次课全部课时"
                               onClick={() => enqueueSessionJob(sess, 'download')}
                             >
                               <Download />
@@ -1206,16 +1202,19 @@ function Range({ min = 0, max, value, label, onChange, cls }) {
   )
 }
 
-function Screen({ c, i, toggle, onTimeUpdate }) {
+function Screen({ c, i, toggle, onTimeUpdate, onNote, capture }) {
   const { state: s, update, root: r, watch, intent, notify, panelTo } = useApp(),
     k = getID(c, i),
     initDur = Number.isFinite(Number(durations[k])) && Number(durations[k]) > 0 ? Number(durations[k]) : 0,
     [d, setDuration] = useState(initDur),
     length = useRef(initDur),
     video = useRef(),
+    secondary = useRef(),
+    [viewMode, setViewMode] = useState('single'),
     raw = c.lessons[i].raw,
     latest = useRef(s)
-  latest.current = s
+  const speed = s.courseSpeeds?.[c.id] || s.speed
+  latest.current = { ...s, speed }
   const prevLogAt = s.logs[k]?.at || 0,
     initial = useRef(
       (intent.current.to === '/watch/' + c.tile + '/' + i ? intent.current.start : null) ??
@@ -1409,8 +1408,10 @@ function Screen({ c, i, toggle, onTimeUpdate }) {
     if (!video.current) return
     const auto = intent.current.auto && intent.current.to === '/watch/' + c.tile + '/' + i
     intent.current = {}
+    let prefetched = false
     const playback = connectVideo(video.current, raw, {
       start: initial.current,
+      single: () => setViewMode('single'),
       auto,
       settings: () => latest.current,
       stateChange(nextState) {
@@ -1434,6 +1435,10 @@ function Screen({ c, i, toggle, onTimeUpdate }) {
             setTimeout(() => { abSeeking.current = false }, 220)
             return
           }
+        }
+        if (!force && !prefetched && next && latest.current.auto && length.current > 0 && length.current - t <= 120) {
+          prefetched = true
+          prefetchNext(c.lessons[i + 1].raw)
         }
         save(t, force)
       },
@@ -1467,8 +1472,13 @@ function Screen({ c, i, toggle, onTimeUpdate }) {
   useEffect(() => {
     if (!video.current) return
     video.current.volume = s.volume
-    video.current.playbackRate = s.speed
-  }, [s.volume, s.speed])
+    video.current.playbackRate = speed
+  }, [s.volume, speed])
+  useEffect(() => {
+    const controller = r.current
+    if (viewMode !== 'single') controller?.attachSecondary(secondary.current)
+    return () => controller?.attachSecondary(null)
+  }, [viewMode])
   useEffect(() => {
     function key(e) {
       if (
@@ -1483,13 +1493,14 @@ function Screen({ c, i, toggle, onTimeUpdate }) {
       }
       if (
         (e.code === 'Space' &&
-          e.target.matches('button:focus-visible') &&
+          e.target.matches?.('button:focus-visible') &&
           !e.target.closest('.controls,.screen')) ||
-        e.metaKey ||
+        e.isComposing || e.target.isContentEditable || e.metaKey ||
+        (e.repeat && ['KeyS', 'KeyN', 'KeyV'].includes(e.code)) ||
         e.ctrlKey ||
         e.altKey ||
         e.defaultPrevented ||
-        e.target.closest('textarea,input,select,[contenteditable=true],[role=slider],[role=menu],[role=dialog]') ||
+        e.target.closest?.('textarea,input,select,[contenteditable=true],[role=slider],[role=menu],[role=dialog]') ||
         document.querySelector('[role=dialog],[role=menu]')
       )
         return
@@ -1497,6 +1508,10 @@ function Screen({ c, i, toggle, onTimeUpdate }) {
         Space: togglePlay,
         ArrowRight: () => seek((r.current?.currentTime || 0) + 5),
         ArrowLeft: () => seek((r.current?.currentTime || 0) - 5),
+        KeyN: onNote,
+        KeyS: capture,
+        KeyJ: () => seek((r.current?.currentTime || 0) - 15),
+        KeyL: () => seek((r.current?.currentTime || 0) + 15),
         KeyF: expand,
         KeyM: mute,
         KeyV: () => r.current?.changeView?.(),
@@ -1533,7 +1548,7 @@ function Screen({ c, i, toggle, onTimeUpdate }) {
         if (running) setShow(false)
       }}
     >
-      <div className="screenStage">
+      <div className={"screenStage views-" + viewMode}>
         <video
           className={started ? undefined : 'cover'}
           ref={video}
@@ -1549,6 +1564,10 @@ function Screen({ c, i, toggle, onTimeUpdate }) {
           }}
           onPause={() => run(false)}
         />
+        {viewMode !== 'single' && (
+          <video className="secondaryView" muted playsInline ref={secondary} aria-label="同步副画面"
+            title="点击互换主副视角" onClick={() => r.current?.swapViews()} />
+        )}
         {playerState.phase === 'error' ? (
           <div className="screenOverlay error">
             <AlertCircle />
@@ -1572,6 +1591,13 @@ function Screen({ c, i, toggle, onTimeUpdate }) {
         )}
       </div>
       <div className="controls">
+        {playerState.trackCount > 1 && (
+          <div className="viewModes" aria-label="画面布局">
+            {[['single', '单画面'], ['pip', '画中画'], ['compare', '并排对照']].map(([value, name]) =>
+              <button key={value} aria-pressed={viewMode === value} onClick={() => setViewMode(value)}>{name}</button>)}
+            <button title="互换主副视角 (V)" onClick={() => r.current?.swapViews()}>互换主副视角</button>
+          </div>
+        )}
         <div
           className="timelineWrap"
           ref={timelineWrap}
@@ -1659,9 +1685,9 @@ function Screen({ c, i, toggle, onTimeUpdate }) {
           )}
           {ctrl(s.volume ? '静音' : '取消静音', mute, s.volume ? <Volume2 /> : <VolumeX />)}
           <Range cls="volume" label="音量" max={1} value={s.volume} onChange={volume} />
-          <Pop label="播放速度" kind="speed" side="top" trigger={s.speed + '×'}>
+          <Pop label="播放速度" kind="speed" side="top" trigger={speed + '×'}>
             {[0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map((v) => (
-              <Choice key={v} active={v === s.speed} action={() => update({ speed: v })}>
+              <Choice key={v} active={v === speed} action={() => update(old => ({ courseSpeeds: { ...old.courseSpeeds, [c.id]: v } }))}>
                 {v}×
               </Choice>
             ))}
@@ -2498,63 +2524,39 @@ function TasksPage() {
 }
 
 const root = createRoot(document.getElementById('app'))
-let version = 0
 async function start() {
-  const { user, startupError } = await api.bootstrap()
+  const [bootstrap, cached, settings] = await Promise.all([
+    api.bootstrap(),
+    api.getCourseLibrary(),
+    api.getSettings?.().catch(() => null),
+  ])
+  const { user, startupError } = bootstrap
   if (startupError) throw new Error(startupError)
-  let initialTheme = null
-  try {
-    const savedSettings = await api.getSettings?.()
-    if (savedSettings?.uiTheme === 'dark' || savedSettings?.uiTheme === 'light') {
-      initialTheme = savedSettings.uiTheme
-      document.documentElement.dataset.theme = initialTheme
-    }
-  } catch {
-    // ignore
-  }
+  const theme = settings?.uiTheme
+  const initialTheme = theme === 'dark' || theme === 'light' ? theme : null
+  if (initialTheme) document.documentElement.dataset.theme = initialTheme
   let account = userName(user)
-  let touched = false
-  const touch = () => { touched = true }
-  function draw(snapshot, online) {
-    const initial = adapt(snapshot)
+  const initial = { state: adapt(cached), snapshot: cached }
+  let current = cached
+  function draw(online, snapshot) {
+    if (snapshot) current = snapshot
     root.render(
-      <App
-        key={++version}
-        initial={initial}
-        account={account}
-        online={online}
-        refresh={refresh}
-        initialTheme={initialTheme}
-      />,
+      <App initial={initial} snapshot={current} account={account} online={online} refresh={refresh} initialTheme={initialTheme} />,
     )
   }
   async function refresh(background = false) {
     await api.listCourses({ requireOnline: true })
     const snapshot = await api.getCourseLibrary()
-    if (background && touched) return
-    if (!background) {
-      account = userName((await api.bootstrap()).user)
-      history.replaceState(null, '', '#/library')
-    }
-    draw(snapshot, true)
+    if (!background) account = userName((await api.bootstrap()).user)
+    draw(true, snapshot)
   }
-  const cached = await api.getCourseLibrary()
-  draw(cached, false)
-  if (!account) return
-  // 用户已开始操作时不重排正在看的课程或销毁正在编辑的笔记。
-  window.addEventListener('pointerdown', touch, true)
-  window.addEventListener('keydown', touch, true)
-  try {
-    await refresh(true)
-  } catch (error) {
-    if (needLogin(error) && !touched) {
+  draw(false)
+  if (account) refresh(true).catch(error => {
+    if (needLogin(error)) {
       account = ''
-      draw(cached, false)
+      draw(false)
     }
-  } finally {
-    window.removeEventListener('pointerdown', touch, true)
-    window.removeEventListener('keydown', touch, true)
-  }
+  })
 }
 start().catch(() =>
   root.render(

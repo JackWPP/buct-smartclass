@@ -246,6 +246,7 @@ export function StudyWorkbench({
   onGenerateSummary,
   onCancelSummary,
   onOpenSettings,
+  captureRef,
   onRequestEditNote,
   onTagsChanged,
 }) {
@@ -335,9 +336,10 @@ export function StudyWorkbench({
     return () => { stopped = true }
   }, [lectureId, questionItems.length])
 
-  // Allow external trigger to open note editor
+  const focusNote = useRef(false)
   useEffect(() => {
     if (!onRequestEditNote) return
+    focusNote.current = true
     setTab('notes')
     if (onRequestEditNote.note) {
       setEditingNote(onRequestEditNote.note)
@@ -345,10 +347,15 @@ export function StudyWorkbench({
       setStamp(onRequestEditNote.note.at)
     } else {
       setEditingNote(null)
-      setStamp(currentTime || 0)
+      setStamp(onRequestEditNote.at ?? currentTime ?? 0)
     }
-    requestAnimationFrame(() => noteInputRef.current?.focus())
   }, [onRequestEditNote?.nonce])
+
+  useEffect(() => {
+    if (tab !== 'notes' || !focusNote.current) return
+    noteInputRef.current?.focus()
+    focusNote.current = false
+  }, [tab, onRequestEditNote?.nonce])
 
   // Transcript segments & follow
   const segments = summary?.transcript?.segments || []
@@ -398,6 +405,12 @@ export function StudyWorkbench({
       notify(apiErrorText(e, '保存笔记失败'))
     }
   }
+
+  useEffect(() => {
+    if (!captureRef) return
+    captureRef.current = handleCapture
+    return () => { captureRef.current = null }
+  })
 
   async function handleCapture() {
     if (capturing || !api?.captureScreenshot || !lectureId) return

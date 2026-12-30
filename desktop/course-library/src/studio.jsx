@@ -1,5 +1,7 @@
 import {
   BookOpen,
+  CalendarDays,
+  Layers,
   Bookmark,
   NotebookPen,
   History,
@@ -45,6 +47,8 @@ const byRecent = (s) =>
     .sort((a, b) => progress(b, s).recent - progress(a, s).recent)
 const sections = [
   ['library', '我的课程', BookOpen],
+  ['timetable', '课程表', CalendarDays],
+  ['vault', '知识库', Layers],
   ['history', '播放历史', History],
   ['favorites', '我的收藏', Bookmark],
   ['notes', '课堂笔记', NotebookPen],
@@ -253,7 +257,7 @@ export function Shell({ children }) {
           </Dialog.Portal>
         </Dialog.Root>
         <Identity />
-        <button className="mSearch" aria-label="搜索课程" onClick={() => searchTo(true)}>
+        <button className="mSearch" aria-label="全局搜索" onClick={() => searchTo(true)}>
           <Search />
         </button>
       </div>
@@ -282,9 +286,9 @@ function Title({ title }) {
         </p>
       </div>
       <div className="leadTools">
-        <button className="find" aria-label="搜索课程" onClick={() => searchTo(true)}>
+        <button className="find" aria-label="全局搜索" onClick={() => searchTo(true)}>
           <Search />
-          搜索课程、教师或知识点<kbd>{navigator.platform.includes('Mac') ? '⌘ K' : 'Ctrl K'}</kbd>
+          搜索课程、笔记与知识库<kbd>{navigator.platform.includes('Mac') ? '⌘ K' : 'Ctrl K'}</kbd>
         </button>
         <button
           className="roundButton"
@@ -342,7 +346,7 @@ function Row({ c }) {
   const name = ended ? '重新学习' : percent ? '继续播放' : '开始播放'
   const currentLesson = c?.lessons?.[index]
   const latestDate = c?.lessons?.at?.(-1)?.date
-  const dayCount = c?.sessions?.length || 0
+  const meetingCount = c?.sessions?.length || 0
   return (
     <article className="courseRow">
       <button className="courseInfo" aria-label={'打开' + c.name} onClick={() => watch(c)}>
@@ -353,7 +357,7 @@ function Row({ c }) {
             <small>
               {c.teacher}
               <i>·</i>共 {c.lessons.length} 讲
-              {dayCount > 0 && dayCount < c.lessons.length && <><i>·</i>{dayCount} 天</>}
+              {meetingCount > 0 && meetingCount < c.lessons.length && <><i>·</i>{meetingCount} 次课</>}
               {c.downloadCount > 0 && <span className="rowTag local">本地 {c.downloadCount}</span>}
               {!c.downloadCount && c.cacheCount > 0 && <span className="rowTag cached">缓存 {c.cacheCount}</span>}
             </small>

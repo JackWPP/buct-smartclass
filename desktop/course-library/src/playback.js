@@ -1,12 +1,71 @@
 import { api, apiErrorText, needLogin } from './library.js'
 
 // 沿用桌面版的分段时间轴和视角选择，React 的播放控件使用整讲时间。
+// 只保留下一讲的临时双机位会话，自动换讲时复用。
+let warm
+export function prefetchNext(raw) {
+  if (!raw?.NewID || (warm?.id === raw.NewID && Date.now() < warm.expires)) return
+  const entry = { id: raw.NewID, expires: Date.now() + 180000 }
+  warm = entry
+  const start = () => {
+    if (warm !== entry) return
+    entry.promise = api.startProgressive(raw, 'auto').catch(() => null)
+  }
+  if (window.requestIdleCallback) window.requestIdleCallback(start, { timeout: 1500 })
+  else setTimeout(start, 0)
+}
+
 export function connectVideo(video, raw, options) {
   const view = window.PlayerViewModel
   let closed = false, session = null, track = null, part = 0, duration = Number(raw?.Duration) || 0
   let target = Number.isFinite(Number(options.start)) ? Number(options.start) : 0
   let loading = true, playWhenReady = Boolean(options.auto), retried = false
   let failed = false, switching = false, request = 0
+  let secondary = null, secondaryUrl = '', previousTrack
+  const alternate = () => view.trackLayout(session?.tracks, track?.id, previousTrack, 'compare').secondary
+  function detach() {
+    if (!secondary) return
+    secondary.removeEventListener('loadedmetadata', syncSecondary)
+    secondary.removeEventListener('canplay', syncSecondary)
+    secondary.removeEventListener('error', secondaryFailed)
+    secondary.pause()
+    secondary.removeAttribute('src')
+    secondary.load()
+    secondary = null
+    secondaryUrl = ''
+  }
+  function secondaryFailed() {
+    detach()
+    options.single()
+    options.message('副画面暂时无法加载')
+  }
+  function syncSecondary() {
+    if (!secondary || closed) return
+    const other = alternate()
+    if (loading || failed || !other) {
+      secondary.pause()
+      return
+    }
+    const map = view.mapOverallToParts(position(), other.parts, other.duration || duration)
+    const url = other.parts[map.partIndex]?.url
+    if (!url) return secondaryFailed()
+    if (url !== secondaryUrl) {
+      secondary.pause()
+      secondaryUrl = url
+      secondary.src = url
+      return
+    }
+    if (!secondary.readyState) return
+    secondary.playbackRate = video.playbackRate
+    if (Math.abs(secondary.currentTime - map.time) > 0.35) secondary.currentTime = map.time
+    if (video.paused || video.ended || video.seeking || video.readyState < 3) secondary.pause()
+    else if (secondary.paused) {
+      const current = secondary
+      current.play().catch(e => {
+        if (secondary === current && url === secondaryUrl && e.name !== 'AbortError') secondaryFailed()
+      })
+    }
+  }
   const trackList = () => (session?.tracks || []).map((t) => ({
     id: t.id,
     label: view.partLabel(t, 0).replace('（课件轨回退）', ''),
@@ -27,6 +86,7 @@ export function connectVideo(video, raw, options) {
   const position = () => loading || !track ? target : view.overallPosition(track.parts, part, video.currentTime)
   const fail = (error) => {
     if (closed) return
+    secondary?.pause()
     failed = true
     loading = false
     emitState('error', { error: apiErrorText(error, '视频暂时无法播放，请重试') })
@@ -45,17 +105,20 @@ export function connectVideo(video, raw, options) {
     target = mapped.overall
     if (part === mapped.partIndex && !reload && video.readyState && !loading) {
       video.currentTime = mapped.time
+      syncSecondary()
       if (play && video.paused) resume()
       return
     }
     part = mapped.partIndex
     loading = true
     emitState('loading')
+    secondary?.pause()
     video.src = nextPart.url
   }
   const install = (source, selected) => {
     session = view.normalizeSource(source)
     track = view.trackLayout(session.tracks, selected).primary
+    if (session.tracks.length < 2 && secondary) { detach(); options.single() }
     if (!track) throw new Error('本讲暂无可播放的视频')
     duration = Number(track.duration || session.duration || duration) || 0
     if (duration > 0) options.duration(duration)
@@ -69,7 +132,10 @@ export function connectVideo(video, raw, options) {
     try {
       let source
       try {
-        const result = await api.startProgressive(raw, 'auto')
+        const entry = warm?.id === raw.NewID ? warm : null
+        if (entry) warm = null
+        const ready = entry && entry.expires > Date.now() && entry.promise ? await entry.promise : null
+        const result = ready || await api.startProgressive(raw, 'auto')
         source = result.local ? result.playback : result.stream
       } catch (error) {
         if (closed) return
@@ -84,12 +150,14 @@ export function connectVideo(video, raw, options) {
       if (!closed && !failed) emitState('loading')
     },
     waiting() {
+      secondary?.pause()
       if (!closed && !failed) emitState('buffering')
     },
     canplay() {
       if (!closed && !failed) emitState('ready')
     },
     playing() {
+      syncSecondary()
       if (!closed && !failed) emitState('ready')
     },
     loadedmetadata() {
@@ -103,19 +171,26 @@ export function connectVideo(video, raw, options) {
       video.playbackRate = options.settings().speed
       video.currentTime = Math.max(0, target - view.partOffset(track.parts, part))
       loading = false
+      syncSecondary()
       emitState('ready')
       if (playWhenReady) resume()
     },
-    play() { playWhenReady = true },
+    play() { playWhenReady = true; syncSecondary() },
+    seeked: syncSecondary,
+    seeking() { secondary?.pause() },
+    ratechange: syncSecondary,
     pause() {
+      secondary?.pause()
       if (loading || video.ended || closed) return
       playWhenReady = false
       options.progress(position(), true)
     },
     timeupdate() {
+      syncSecondary()
       if (!closed && !loading && track && !video.ended) options.progress(position(), false)
     },
     ended() {
+      secondary?.pause()
       if (closed || !track) return
       if (part + 1 < track.parts.length) {
         move(view.partOffset(track.parts, part + 1), true, true)
@@ -162,12 +237,27 @@ export function connectVideo(video, raw, options) {
         viewSessionId: session?.viewSessionId || null,
       }
     },
+    attachSecondary(element) {
+      detach()
+      if (!element || closed) return
+      secondary = element
+      secondary.muted = true
+      secondary.addEventListener('loadedmetadata', syncSecondary)
+      secondary.addEventListener('canplay', syncSecondary)
+      secondary.addEventListener('error', secondaryFailed)
+      syncSecondary()
+    },
+    swapViews() {
+      const next = alternate()
+      if (next) this.selectTrack(next.id)
+    },
     selectTrack(trackId) {
       if (closed || switching || loading || !session) return
       const next = (session.tracks || []).find((t) => t.id === trackId)
       if (!next || next === track) return
       switching = true
       target = position()
+      previousTrack = track.id
       track = next
       duration = Number(track.duration || session.duration || duration) || 0
       if (duration > 0) options.duration(duration)
@@ -191,20 +281,12 @@ export function connectVideo(video, raw, options) {
     changeView() {
       if (closed || switching || loading || !session) return
       if (session.tracks.length < 2) return options.message('本讲只有一个视角')
-      switching = true
-      const next = session.tracks[(session.tracks.indexOf(track) + 1) % session.tracks.length]
-      target = position()
-      track = next
-      duration = Number(track.duration || session.duration || duration) || 0
-      if (duration > 0) options.duration(duration)
-      move(target, playWhenReady, true)
-      const label = view.partLabel(track, part)
-      emitState('loading', { trackLabel: label })
-      options.message(label)
-      switching = false
+      const next = secondary ? alternate() : session.tracks[(session.tracks.indexOf(track) + 1) % session.tracks.length]
+      this.selectTrack(next.id)
     },
     close() {
       closed = true
+      detach()
       request++
       for (const [name, handler] of Object.entries(handlers)) video.removeEventListener(name, handler)
       video.pause()

@@ -644,6 +644,11 @@ class SmartClassClient {
     return data.Value || null;
   }
 
+  async getSchoolYears() {
+    const data = await this._json('/SchoolYear/Select', { csrf: true });
+    return normalizeSemesters(data.Value ?? data.Data ?? data);
+  }
+
   async getMyVideos({ sort = 'StartTime', order = 1, pageSize = 50 } = {}) {
     if (!this.hasAuthCookie()) throw new SessionExpired();
     const items = [];
@@ -781,7 +786,145 @@ function publicInfo(info) {
   };
 }
 
+function normalizeSemesters(payload) {
+  const list = value => {
+    if (Array.isArray(value)) return value;
+    const rows = value?.Data || value?.Rows || value?.SchoolYears || value?.SchoolYearList;
+    return Array.isArray(rows) ? rows : [];
+  };
+  const date = value => {
+    const match = String(value || '').match(/(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
+    if (!match) return '';
+    const iso = [match[1], ...match.slice(2).map(n => n.padStart(2, '0'))].join('-');
+    const day = new Date(iso + 'T00:00Z');
+    return Number.isFinite(day.getTime()) && day.toISOString().startsWith(iso) ? iso : '';
+  };
+  const semesters = new Map();
+  for (const year of list(payload)) {
+    if (!year) continue;
+    const children = year.Semesters || year.SemesterList || year.SemesterInfos || year.SemesterDtos || year.Semester || year.Children;
+    for (const item of Array.isArray(children) ? children : [year]) {
+      if (!item) continue;
+      const startDate = date(item.StartDate || item.StartTime || item.BeginDate || item.BeginTime || item.startDate);
+      const stopDate = date(item.StopDate || item.EndDate || item.EndTime || item.StopTime || item.stopDate || item.endDate);
+      if (!startDate || stopDate < startDate) continue;
+      const schoolYearName = String(item.SchoolYearName || year.SchoolYearName || year.SchoolYear || year.Name || year.schoolYearName || '');
+      const semesterName = String(item.SemesterName || item.semesterName || item.Name || '');
+      const semesterId = String(item.SemesterId ?? item.SemesterID ?? item.semesterId ?? item.ID ?? item.Id ?? item.Value ?? startDate);
+      semesters.set(startDate, { schoolYearName, semesterId, semesterName, startDate, stopDate });
+    }
+  }
+  return [...semesters.values()].sort((a, b) => b.startDate.localeCompare(a.startDate));
+}
+
+function catalogSemesters(catalog) {
+  const { sessionDate } = require('./aggregation');
+  const dates = [...new Set(catalog.map(item => sessionDate(item)))].filter(d => /^\d{4}-\d\d-\d\d$/.test(d)).sort();
+  const terms = [];
+  for (const date of dates) {
+    const prior = terms.at(-1);
+    if (!prior || Date.parse(date) - Date.parse(prior.stopDate) > 35 * 86400000) {
+      terms.push({ schoolYearName: '', semesterId: date, semesterName: '本机录播 · ' + date,
+        startDate: date, stopDate: date, inferred: true });
+    } else prior.stopDate = date;
+  }
+  return terms.reverse();
+}
+
+function campusMeetings(catalog, { semesterStartDate, semesterStopDate, week, semesters = [] } = {}) {
+  const { groupByMeeting, teachingWeek } = require('./weekly-synthesis-service');
+  const { deriveCourseName } = require('./aggregation');
+  const meetings = groupByMeeting(catalog, { semesterStartDate });
+  return meetings.flatMap(meeting => {
+    const { date, periods, lectures, block, classroom, stopTime } = meeting;
+    const term = semesters.find(s => s.startDate <= date && date <= s.stopDate);
+    const teaching = meeting.teachingWeek || teachingWeek(date, term?.startDate);
+    if ((semesterStartDate && date < semesterStartDate) || (semesterStopDate && date > semesterStopDate)
+      || (week && teaching !== Number(week))) return [];
+    const first = lectures[0];
+    const contiguous = periods.every((n, i) => n && n === periods[0] + i);
+    const periodRange = contiguous ? (periods.length > 1 ? periods[0] + '-' + periods.at(-1) : String(periods[0])) : '';
+    const seconds = lecture => Math.max(0, Number(lecture.Duration || lecture.media?.duration) || 0);
+    const totalDuration = lectures.reduce((sum, lecture) => sum + seconds(lecture), 0);
+    const played = lectures.reduce((sum, l) => {
+      const duration = seconds(l);
+      return sum + (l.media?.completed ? duration : Math.min(duration, Number(l.media?.position) || 0));
+    }, 0);
+    return [{
+      ...meeting, teachingWeek: teaching, courseName: deriveCourseName(first), teacher: first.Teachers || '',
+      room: [first.TeachingBuildingName, classroom].filter(Boolean).filter((v, i, a) => a.indexOf(v) === i).join(' '),
+      timeBand: ({ 上午: 'morning', 下午: 'afternoon', 晚上: 'evening' })[block] || 'morning',
+      periodRange, stopTime, totalDuration, progress: totalDuration ? Math.max(0, played / totalDuration) : 0,
+    }];
+  });
+}
+
+function searchCampus(query, { catalog, notes, studies, documents }) {
+  const { deriveCourseName, courseKey } = require('./aggregation');
+  const term = query.trim().toLowerCase();
+  if (!term) return [];
+  const byId = new Map(catalog.map(l => [String(l.NewID), l]));
+  const hits = [];
+  const matches = text => String(text || '').toLowerCase().includes(term);
+  function hit(kind, id, title, body, positionMs = 0, docId = null) {
+    const lectureId = String(id || '');
+    const lecture = byId.get(lectureId);
+    const text = String(body || '').replace(/\s+/g, ' ');
+    const start = Math.max(0, text.toLowerCase().indexOf(term) - 30);
+    hits.push({ kind, lectureId, courseKey: lecture ? courseKey(lecture) : '', title,
+      snippet: (start ? '…' : '') + text.slice(start, start + 110),
+      positionMs: Math.max(0, Math.round(positionMs) || 0), docId });
+  }
+  const seen = new Set();
+  for (const lecture of catalog) {
+    const title = deriveCourseName(lecture);
+    const key = courseKey(lecture);
+    const detail = [lecture.Teachers, lecture.Title, lecture.StartTime, lecture.ClassRoomName, lecture.Tags].join(' ');
+    if (seen.has(key) || !matches(title + ' ' + detail)) continue;
+    hit('course', lecture.NewID, title, detail);
+    seen.add(key);
+    if (seen.size >= 20) break;
+  }
+  for (const note of notes.filter(n => matches(n.body)).slice(0, 20)) {
+    hit('note', note.lectureId, deriveCourseName(byId.get(note.lectureId)) || '课堂笔记', note.body, note.positionMs);
+  }
+  let count = 0;
+  for (const [id, result] of studies) {
+    const title = deriveCourseName(byId.get(id));
+    const segments = result.transcript?.segments || result.transcript?.chunks || [];
+    for (const item of segments) {
+      if (!matches(item.text || item.body)) continue;
+      hit('transcript', id, title, item.text || item.body, item.startMs ?? item.start * 1000);
+      if (++count >= 24) break;
+    }
+    const section = result.sections?.find(s => matches([s.title, s.summary, s.body].join(' ')));
+    if (section || matches(result.overview)) {
+      const ref = result.evidence?.find(e => section?.evidence?.includes(e.id));
+      count++;
+      hit('summary', id, title, section ? [section.title, section.summary, section.body].join(' ') : result.overview,
+        section?.startMs ?? ref?.startMs ?? section?.start * 1000);
+    }
+    if (count >= 24) break;
+  }
+  for (const row of documents) {
+    const doc = row.doc || {};
+    const item = doc.evidence?.find(e => matches(e.text || e.caption));
+    const section = doc.sections?.find(s => matches(s.title + ' ' + s.body));
+    const match = section || [doc.glossary, doc.derivations, doc.conceptGraph, doc.quiz]
+      .flat().find(entry => entry && Object.values(entry).some(text => typeof text === 'string' && matches(text)));
+    const ref = item || doc.evidence?.find(e => match?.evidence?.includes(e.id)) || doc.evidence?.[0];
+    const passage = item ? item.text || item.caption : match && Object.values(match).filter(v => typeof v === 'string').join(' ');
+    hit('knowledge', ref?.lectureId || row.lectureIds[0], row.title, passage || doc.overview, ref?.startMs, row.id);
+    hits.at(-1).courseKey = row.courseKey;
+  }
+  return hits;
+}
+
 module.exports = {
+  catalogSemesters,
+  normalizeSemesters,
+  campusMeetings,
+  searchCampus,
   DEFAULT_BASE_URL,
   DEFAULT_CSRF_KEY,
   QR_PAYLOAD_TEMPLATE,
