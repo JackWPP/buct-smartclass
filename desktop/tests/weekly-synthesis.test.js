@@ -270,11 +270,12 @@ test('publishing restores the prior document and manifest if SQLite fails', asyn
 });
 
 test('local dual-track sampling, duplicate removal and offline cache reuse', async t => {
-  const { dataDir } = await fixture(t);
+  const workDir = await fs.mkdtemp(path.join(__dirname, '.weekly-pi-'));
+  t.after(() => fs.rm(workDir, { recursive: true, force: true }));
   const configured = resolveBinary('ffmpeg');
   const binary = await fs.access(configured).then(() => configured, () => 'ffmpeg');
-  const file = path.join(dataDir, 'lecture.mp4');
-  const cacheDir = path.join(dataDir, 'frames');
+  const file = path.join(workDir, 'lecture.mp4');
+  const cacheDir = path.join(workDir, 'frames');
   await promisify(execFile)(binary, ['-nostdin', '-loglevel', 'error', '-f', 'lavfi', '-i',
     'color=blue:s=112x112:r=2:d=3', '-pix_fmt', 'yuv420p', file], { windowsHide: true });
   const lectures = [{ id: 'class', duration: 3, tracks: { VGA: file, Video1: file } }];
