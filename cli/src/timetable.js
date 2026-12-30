@@ -24,9 +24,11 @@ const WEEKDAYS = [
   "星期六",
 ];
 const GAP_MS = 30 * 60 * 1000;
+const OVERLAP_MS = 120 * 1000;
 
 function dateTime(value) {
-  const parsed = new Date(String(value || "").replace(" ", "T"));
+  if (!value) return null;
+  const parsed = new Date(String(value).replace(" ", "T"));
   return Number.isFinite(parsed.getTime()) ? parsed : null;
 }
 
@@ -73,42 +75,63 @@ function localTime(date) {
   return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
 }
 
+function validateWeek(week) {
+  if (week === undefined || week === null || week === "") return null;
+  if (typeof week === "boolean") {
+    const err = new Error(`Invalid week: ${week}. Expected an integer between 1 and 53.`);
+    err.code = "INVALID_WEEK";
+    throw err;
+  }
+  const num = Number(week);
+  if (!Number.isInteger(num) || num < 1 || num > 53) {
+    const err = new Error(`Invalid week: ${week}. Expected an integer between 1 and 53.`);
+    err.code = "INVALID_WEEK";
+    throw err;
+  }
+  return num;
+}
+
 function buildTimetable(courses, { week } = {}) {
-  const ordered = courses
-    .map((course) => ({
-      course,
-      start: dateTime(course.StartTime || course.startTime),
-      stop: dateTime(course.StopTime || course.stopTime),
-    }))
-    .filter((item) => item.start)
+  const targetWeek = validateWeek(week);
+  const ordered = (Array.isArray(courses) ? courses : [])
+    .map((course) => {
+      const start = dateTime(course.StartTime || course.startTime);
+      if (!start) return null;
+      const explicitStop = dateTime(course.StopTime || course.stopTime);
+      const durationSec = Number(course.Duration ?? course.duration);
+      const stop =
+        explicitStop ||
+        (Number.isFinite(durationSec) && durationSec > 0
+          ? new Date(start.getTime() + durationSec * 1000)
+          : null);
+      return { course, start, stop };
+    })
+    .filter(Boolean)
     .sort((a, b) => a.start - b.start);
+
   const meetings = [];
+  const lastByKey = new Map();
 
   for (const item of ordered) {
     const date = localDate(item.start);
-    if (week !== undefined && isoWeek(item.start) !== Number(week)) continue;
+    if (targetWeek !== null && isoWeek(item.start) !== targetWeek) continue;
     const identity = meetingIdentity(item.course);
-    const previous = meetings.at(-1);
+    const key = `${date}\u0000${identity}`;
+    const previous = lastByKey.get(key);
     const gap = previous
       ? item.start.getTime() - previous.end.getTime()
       : Infinity;
-    if (
-      previous &&
-      previous.date === date &&
-      previous.identity === identity &&
-      gap >= 0 &&
-      gap <= GAP_MS
-    ) {
+    if (previous && gap >= -OVERLAP_MS && gap <= GAP_MS) {
       previous.lectures.push(item.course);
-      previous.end =
-        item.stop?.getTime() > previous.end.getTime()
-          ? item.stop
-          : new Date(Math.max(previous.end.getTime(), item.start.getTime()));
-      previous.lastStop = item.stop || previous.lastStop;
+      const candidateEnd = item.stop || item.start;
+      if (candidateEnd.getTime() > previous.end.getTime()) {
+        previous.end = candidateEnd;
+      }
+      if (item.stop) previous.lastStop = item.stop;
       continue;
     }
 
-    meetings.push({
+    const meeting = {
       identity,
       date,
       weekday: WEEKDAYS[item.start.getDay()],
@@ -116,33 +139,33 @@ function buildTimetable(courses, { week } = {}) {
       end: item.stop || new Date(item.start.getTime()),
       lastStop: item.stop || null,
       lectures: [item.course],
-    });
+    };
+    meetings.push(meeting);
+    lastByKey.set(key, meeting);
   }
 
-  return meetings
-    .map(({ identity, start, end, lectures, date, weekday }) => {
-      const finalStop =
-        lectures.length > 1
-          ? lectures.at(-1).StopTime
-            ? dateTime(lectures.at(-1).StopTime)
-            : end
-          : end;
-      return {
-        date,
-        weekday,
-        name: lectures[0].CourseName || lectures[0].Title || "未命名课程",
-        teacher: lectures[0].Teachers || "",
-        room:
-          lectures[0].ClassRoomName || lectures[0].TeachingBuildingName || "",
-        startTime: localTime(start),
-        stopTime: localTime(finalStop || end),
-        periods: `${periodFor(start)}-${periodFor(new Date((finalStop || end).getTime() - 25 * 60 * 1000))}`,
-        lectureIds: lectures.map((lecture) => lecture.NewID).filter(Boolean),
-        lectureCount: lectures.length,
-        _identity: identity,
-      };
-    })
-    .map(({ _identity, ...meeting }) => meeting);
+  return meetings.map(({ start, end, lectures, date, weekday }) => {
+    const effectiveEnd = end && end.getTime() >= start.getTime() ? end : start;
+    const startPeriod = periodFor(start);
+    const endRefMs = Math.max(
+      start.getTime(),
+      effectiveEnd.getTime() - 25 * 60 * 1000,
+    );
+    const endPeriod = Math.max(startPeriod, periodFor(new Date(endRefMs)));
+    return {
+      date,
+      weekday,
+      name: lectures[0].CourseName || lectures[0].Title || "未命名课程",
+      teacher: lectures[0].Teachers || "",
+      room:
+        lectures[0].ClassRoomName || lectures[0].TeachingBuildingName || "",
+      startTime: localTime(start),
+      stopTime: localTime(effectiveEnd),
+      periods: `${startPeriod}-${endPeriod}`,
+      lectureIds: lectures.map((lecture) => lecture.NewID).filter(Boolean),
+      lectureCount: lectures.length,
+    };
+  });
 }
 
 module.exports = { buildTimetable, isoWeek, periodFor, WEEKDAYS };

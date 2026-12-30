@@ -41,6 +41,7 @@ from buct_net import (
     DirectResolver,
     NetworkError,
     SmartClassError,
+    WebVpnAuthError,
     WebVpnAuthRequired,
     WebVpnError,
     WebVpnExpired,
@@ -96,7 +97,7 @@ USER_AGENT = (
 DEFAULT_CSRF_KEY = "s0k6e5a1t3i46kgl"
 QR_PAYLOAD_TEMPLATE = "https://test1.smartclass.cn:4430/scanLogin?guid={guid}&from=pc"
 TRACK_ORDER = ("Video1", "Video2", "Video3", "VGA")
-CLI_VERSION = "0.6.0"
+CLI_VERSION = "0.7.0"
 
 
 class SessionExpired(SmartClassError):
@@ -910,8 +911,21 @@ def _favorite_snapshot(item: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _read_catalog_items(path: Path) -> list[dict[str, Any]]:
+    try:
+        if path.exists():
+            data = json.loads(path.read_text("utf-8"))
+            if isinstance(data, list):
+                return [item for item in data if isinstance(item, dict)]
+            if isinstance(data, dict) and isinstance(data.get("items"), list):
+                return [item for item in data["items"] if isinstance(item, dict)]
+    except (OSError, ValueError):
+        pass
+    return []
+
+
 def _find_catalog_item(args: argparse.Namespace, ref: str) -> dict[str, Any] | None:
-    items = _read_json_list(args.catalog)
+    items = _read_catalog_items(args.catalog)
     if ref.isdigit():
         idx = int(ref)
         if 1 <= idx <= len(items):
@@ -1303,7 +1317,8 @@ def query_videos(
 
 
 def cmd_courses(client: SmartClassClient, args: argparse.Namespace) -> int:
-    if args.public:
+    is_public = bool(args.public or args.scope == "public")
+    if is_public:
         print("[列表] 读取公开录播（无需登录）...")
     else:
         if not client.has_auth_cookie():
@@ -1357,7 +1372,7 @@ def resolve_new_id(ref: str, catalog_path: Path) -> str:
         if not catalog_path.exists():
             raise SmartClassError(f"找不到缓存的课程列表 {catalog_path}；请先运行 courses。")
         data = json.loads(catalog_path.read_text("utf-8"))
-        items = data.get("items") or []
+        items = data if isinstance(data, list) else (data.get("items") or [] if isinstance(data, dict) else [])
         idx = int(value)
         if idx < 1 or idx > len(items):
             raise SmartClassError(f"序号 {idx} 超出课程列表范围（1..{len(items)}）")
@@ -1412,6 +1427,79 @@ def parse_index_json(text: str) -> dict[str, Any]:
     return json.loads(stripped)
 
 
+def deduplicate_resource_mode_segments(segments: list[Segment]) -> list[Segment]:
+    """剔除同讲次的重复 ResourceMode 备份分段（如二教 C/D 同时存在 ResourceMode=1 多机位高清与 ResourceMode=0 单画面备份）。"""
+    if len(segments) < 2:
+        return segments
+    groups: dict[int, list[Segment]] = {}
+    for seg in segments:
+        rm = seg.resource_mode
+        if rm is None or isinstance(rm, bool):
+            return segments
+        try:
+            key = int(rm)
+        except (TypeError, ValueError):
+            return segments
+        groups.setdefault(key, []).append(seg)
+    if len(groups) < 2:
+        return segments
+
+    entries = []
+    for mode, seg_list in groups.items():
+        if not all(s.duration is not None and s.duration > 0 for s in seg_list):
+            return segments
+        total_dur = sum(float(s.duration) for s in seg_list if s.duration is not None)
+        max_tracks = max((len(s.tracks) for s in seg_list), default=0)
+        total_tracks = sum(len(s.tracks) for s in seg_list)
+        has_vga = any(any(t.name == "VGA" for t in s.tracks) for s in seg_list)
+        entries.append((mode, seg_list, total_dur, max_tracks, total_tracks, has_vga))
+
+    max_dur = max(e[2] for e in entries)
+    min_dur = min(e[2] for e in entries)
+    if max_dur - min_dur > max(60.0, max_dur * 0.15):
+        return segments
+
+    entries.sort(
+        key=lambda e: (
+            1 if e[4] > 0 else 0,
+            1 if e[5] else 0,
+            e[3],
+            1 if e[0] == 1 else 0,
+            e[4],
+        ),
+        reverse=True,
+    )
+    winner = entries[0][1]
+    reindexed: list[Segment] = []
+    for idx, seg in enumerate(winner, start=1):
+        tracks = [
+            Track(
+                segment_index=idx,
+                name=t.name,
+                src=t.src,
+                url=t.url,
+                width=t.width,
+                height=t.height,
+                start_time=t.start_time,
+                size=t.size,
+                content_type=t.content_type,
+            )
+            for t in seg.tracks
+        ]
+        reindexed.append(
+            Segment(
+                index=idx,
+                seg_id=seg.seg_id,
+                duration=seg.duration,
+                resource_mode=seg.resource_mode,
+                index_url=seg.index_url,
+                tracks=tracks,
+                info_title=seg.info_title,
+            )
+        )
+    return reindexed
+
+
 def discover_segments(client: SmartClassClient, info: dict[str, Any]) -> tuple[list[Segment], dict[str, Any]]:
     raw_segments = info.get("VideoSegmentInfo") or []
     segments: list[Segment] = []
@@ -1462,7 +1550,7 @@ def discover_segments(client: SmartClassClient, info: dict[str, Any]) -> tuple[l
                 info_title=str(idx_info.get("Title") or ""),
             )
         )
-    return segments, manifests
+    return deduplicate_resource_mode_segments(segments), manifests
 
 
 def probe_track(client: SmartClassClient, track: Track) -> None:
@@ -1553,11 +1641,18 @@ def prepare_plan(
         for group in chosen:
             for track in group:
                 probe_track(client, track)
+    raw_duration = info.get("Duration")
+    seg_duration = sum(float(s.duration) for s in segments if s.duration is not None and s.duration > 0)
+    effective_duration = (
+        seg_duration
+        if seg_duration > 0 and (not raw_duration or float(raw_duration) > seg_duration * 1.25)
+        else raw_duration
+    )
     plan = {
         "new_id": info.get("NewID"),
         "video_id": info.get("VideoID"),
         "title": info.get("Title"),
-        "duration": info.get("Duration"),
+        "duration": effective_duration,
         "track_mode": track_mode,
         "selected_track_names": labels,
         "segments": [
@@ -2227,7 +2322,8 @@ def cmd_study(_client: Any, args: argparse.Namespace) -> int:
         }, ensure_ascii=False))
         return 1
     has_data_dir = any(item == "--data-dir" or item.startswith("--data-dir=") for item in forwarded)
-    if not has_data_dir and not os.environ.get("BUCT_APP_DATA_DIR"):
+    is_help_or_empty = not forwarded or any(item in ("help", "--help", "-h") for item in forwarded)
+    if not is_help_or_empty and not has_data_dir and not os.environ.get("BUCT_APP_DATA_DIR"):
         data_dir = default_desktop_study_data_dir()
         if data_dir:
             forwarded.extend(["--data-dir", str(data_dir)])
@@ -2402,17 +2498,22 @@ def main(argv: list[str] | None = None) -> int:
         except KeyboardInterrupt:
             return 130
     dns_spec: Any = "system" if getattr(args, "no_direct_dns", False) else args.dns_server
-    client = SmartClassClient(
-        base_url=args.base_url,
-        session_path=args.session,
-        csrf_key=args.csrf_key,
-        timeout=args.timeout,
-        verbose=args.verbose,
-        webvpn=getattr(args, "webvpn", False),
-        dns_servers=dns_spec,
-    )
     try:
-        if args.command in {"whoami", "courses", "inspect", "download", "favorites"}:
+        client = SmartClassClient(
+            base_url=args.base_url,
+            session_path=args.session,
+            csrf_key=args.csrf_key,
+            timeout=args.timeout,
+            verbose=args.verbose,
+            webvpn=getattr(args, "webvpn", False),
+            dns_servers=dns_spec,
+        )
+        needs_clock_sync = args.command in {"whoami", "courses", "inspect", "download"} or (
+            args.command == "favorites"
+            and getattr(args, "favorites_command", None) == "add"
+            and _find_catalog_item(args, args.ref) is None
+        )
+        if needs_clock_sync:
             client._sync_clock()
         return int(args.func(client, args) or 0)
     except KeyboardInterrupt:

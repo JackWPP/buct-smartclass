@@ -3,8 +3,9 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { createContentRepository } = require('./content-repository');
-const { displayStamp, buildMindmap } = require('./study-document');
+const { displayStamp, buildMindmap, mindmapToMarkdown, transcriptToVtt, transcriptToSrt } = require('./study-document');
 const { safeName, writeStudyExport } = require('./study-export');
+const { knowledgeToObsidianMarkdown, buildKnowledgeMindmap } = require('./knowledge-vault');
 
 const SCHEMA_VERSION = 1;
 const EXPORT_FORMATS = new Set(['markdown', 'obsidian', 'zip', 'json']);
@@ -39,8 +40,8 @@ function loadCache(dataDir) {
 
 function sensitiveKey(key) {
   const normalized = String(key).replace(/[^0-9a-z]/gi, '').toLowerCase();
-  return /(?:url|uri|path|cookie|token|secret|apikey|authorization|credential|signature|fingerprint)$/.test(normalized)
-    || ['session', 'sessionid', 'webvpn', 'ticket', 'evidencefiles', 'workdir'].includes(normalized);
+  return /(?:urls?|uris?|paths?|cookies?|tokens?|secrets?|apikeys?|authorizations?|credentials?|signatures?|fingerprints?)$/.test(normalized)
+    || ['session', 'sessions', 'sessionid', 'sessionids', 'webvpn', 'ticket', 'tickets', 'evidencefiles', 'workdir'].includes(normalized);
 }
 
 function safeValue(value) {
@@ -146,26 +147,45 @@ async function openRepository(dataDir) {
   return createContentRepository({ dataDir });
 }
 
+async function findKnowledgeDoc(repository, id) {
+  if (!repository) return null;
+  const target = String(id);
+  const direct = await repository.getKnowledgeDoc(target);
+  if (direct) return direct;
+  const all = await repository.listKnowledgeDocs();
+  const matches = (all || []).filter((doc) => Array.isArray(doc.lectureIds) && doc.lectureIds.includes(target));
+  if (!matches.length) return null;
+  const scopeRank = { meeting: 0, session: 1, day: 2, week: 3, unit: 4, course: 5 };
+  matches.sort((a, b) =>
+    (scopeRank[a.scopeType] ?? 9) - (scopeRank[b.scopeType] ?? 9)
+    || String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+  return matches[0];
+}
+
 async function withStudyData(dataDir, newId, callback) {
   const cache = loadCache(dataDir);
   const repository = await openRepository(dataDir);
   try {
-    const entry = cache[String(newId)];
-    const course = repository ? await repository.getCourse(String(newId)) : null;
+    const target = String(newId);
+    const entry = cache[target];
+    const course = repository ? await repository.getCourse(target) : null;
     if (entry?.result && !entry.result.mindmap && entry.result.sections?.length) {
       entry.result.mindmap = buildMindmap(entry.result, course?.Title || entry.result.title || '课程复习');
     }
-    const noteRows = repository ? await repository.listNotes(String(newId)) : [];
-    const screenshotRows = repository ? await repository.listScreenshots(String(newId)) : [];
-    return await callback({ cache, entry, course, noteRows, screenshotRows, repository });
+    const knowledgeDoc = !entry?.result ? await findKnowledgeDoc(repository, target) : null;
+    const aiState = !entry?.result && repository ? await repository.getAiState(`summary:${target}`) : null;
+    const noteRows = repository ? await repository.listNotes(target) : [];
+    const screenshotRows = repository ? await repository.listScreenshots(target) : [];
+    return await callback({ cache, entry, knowledgeDoc, aiState, course, noteRows, screenshotRows, repository });
   } finally {
     if (repository) await repository.close();
   }
 }
 
-function requireEntry(entry, newId) {
-  if (!entry?.result) throw new StudyCliError('STUDY_NOT_FOUND', `找不到 NewID=${newId} 的已生成学习文档。`);
-  return entry;
+function requireEntry(entry, newId, { knowledgeDoc = null, aiState = null } = {}) {
+  if (entry?.result) return entry;
+  if (knowledgeDoc || aiState?.data?.transcript?.used) return null;
+  throw new StudyCliError('STUDY_NOT_FOUND', `找不到 NewID=${newId} 的已生成学习文档。`);
 }
 
 function transcriptSegmentCount(result) {
@@ -174,7 +194,47 @@ function transcriptSegmentCount(result) {
   return 0;
 }
 
-function makeShowPayload({ newId, entry, course, noteRows, screenshotRows, dataDir }) {
+function makeKnowledgeShowPayload({ newId, knowledgeDoc, aiState, course, noteRows, screenshotRows, dataDir }) {
+  const attachments = screenshotAttachments(screenshotRows, dataDir);
+  const safeDoc = knowledgeDoc?.doc ? safeValue(knowledgeDoc.doc) : null;
+  const transcript = safeValue(aiState?.data?.transcript || null);
+  const fallbackCourse = course || {
+    NewID: String(newId),
+    Title: knowledgeDoc?.title || aiState?.data?.meta?.title || '',
+    CourseName: knowledgeDoc?.courseName || aiState?.data?.meta?.courseName || '',
+    Duration: aiState?.data?.meta?.duration ?? null,
+  };
+  const evidenceImages = (Array.isArray(safeDoc?.evidence) ? safeDoc.evidence : [])
+    .filter((item) => item && item.asset)
+    .map((item) => ({
+      id: String(item.id),
+      source: String(item.source || ''),
+      positionMs: Math.max(0, Math.round(Number(item.startMs ?? Number(item.time) * 1000) || 0)),
+      asset: String(item.asset),
+    }));
+  return {
+    schemaVersion: SCHEMA_VERSION,
+    newId: String(newId),
+    source: knowledgeDoc ? 'knowledge_doc' : 'ai_state',
+    documentId: knowledgeDoc ? String(knowledgeDoc.id) : null,
+    scopeType: knowledgeDoc ? String(knowledgeDoc.scopeType || '') : null,
+    scopeKey: knowledgeDoc ? String(knowledgeDoc.scopeKey || '') : null,
+    lectureIds: knowledgeDoc ? [...(knowledgeDoc.lectureIds || [])] : [String(newId)],
+    course: courseMetadata(fallbackCourse, newId),
+    summaryCreatedAt: knowledgeDoc?.updatedAt || knowledgeDoc?.createdAt || aiState?.updatedAt || null,
+    summary: safeDoc,
+    markdown: knowledgeDoc?.markdown || null,
+    transcript,
+    notes: safeNotes(noteRows),
+    screenshots: screenshotMetadata(screenshotRows, attachments),
+    evidenceImages,
+  };
+}
+
+function makeShowPayload({ newId, entry, knowledgeDoc, aiState, course, noteRows, screenshotRows, dataDir }) {
+  if (!entry?.result) {
+    return makeKnowledgeShowPayload({ newId, knowledgeDoc, aiState, course, noteRows, screenshotRows, dataDir });
+  }
   const result = safeValue(entry.result);
   const transcript = result.transcript || null;
   const summary = { ...result };
@@ -201,7 +261,9 @@ async function listStudies(dataDir) {
   try {
     const courses = repository ? await repository.getCourseMap(ids) : {};
     const items = [];
+    const seen = new Set();
     for (const newId of ids) {
+      seen.add(newId);
       const entry = cache[newId];
       const noteRows = repository ? await repository.listNotes(newId) : [];
       const screenshotRows = repository ? await repository.listScreenshots(newId) : [];
@@ -218,6 +280,31 @@ async function listStudies(dataDir) {
           evidenceImages: Object.keys(evidenceImageFiles(entry, dataDir)).length,
         },
       });
+    }
+    if (repository) {
+      const knowledgeDocs = await repository.listKnowledgeDocs();
+      for (const doc of knowledgeDocs || []) {
+        if (!doc?.id || seen.has(String(doc.id))) continue;
+        seen.add(String(doc.id));
+        const evidence = Array.isArray(doc.doc?.evidence) ? doc.doc.evidence : [];
+        items.push({
+          newId: String(doc.id),
+          source: 'knowledge_doc',
+          scopeType: doc.scopeType,
+          scopeKey: doc.scopeKey,
+          lectureIds: Array.isArray(doc.lectureIds) ? doc.lectureIds : [],
+          course: courseMetadata({ NewID: doc.id, Title: doc.title, CourseName: doc.courseName }, doc.id),
+          summaryCreatedAt: doc.updatedAt || doc.createdAt || null,
+          artifacts: {
+            summary: true,
+            sections: Array.isArray(doc.doc?.sections) ? doc.doc.sections.length : 0,
+            transcriptSegments: evidence.filter((item) => item.source === 'transcript').length,
+            notes: evidence.filter((item) => item.source === 'note').length,
+            screenshots: evidence.filter((item) => item.source === 'student_screenshot').length,
+            evidenceImages: evidence.filter((item) => Boolean(item.asset)).length,
+          },
+        });
+      }
     }
     return { schemaVersion: SCHEMA_VERSION, count: items.length, items };
   } finally {
@@ -268,17 +355,238 @@ function appendMarkdownAttachments(target, { entry, result, notes, screenshots, 
   return { evidenceImages: Object.keys(evidenceFiles).length, screenshots: screenshots.filter((shot) => shot.available).length };
 }
 
+function rewriteKnowledgeAssetLinks(markdown, assetBase) {
+  if (!markdown || !assetBase) return markdown;
+  const cleanBase = String(assetBase).replace(/\\/g, '/').replace(/\/+$/, '');
+  return String(markdown).replace(/(!\[[^\]]*\]\()assets\/([^)\s]+)(\))/g, (_match, prefix, rel, suffix) => {
+    const dest = `${cleanBase}/${rel}`;
+    const wrapped = /[\s()]/.test(dest) ? `<${dest}>` : dest;
+    return `${prefix}${wrapped}${suffix}`;
+  });
+}
+
+function copyKnowledgeAssets(target, { vaultDir, evidenceImages, attachments }) {
+  const assetBase = `${safeName(path.basename(target, path.extname(target)))}.assets`;
+  const assetRoot = path.join(path.dirname(target), assetBase);
+  let copiedEvidence = 0;
+  if (vaultDir && Array.isArray(evidenceImages) && evidenceImages.length) {
+    for (const item of evidenceImages) {
+      if (!item?.asset) continue;
+      const src = imageFile(vaultDir, path.join(vaultDir, item.asset));
+      if (!src) continue;
+      const rel = String(item.asset).replace(/\\/g, '/').replace(/^assets\//, '');
+      const dest = path.resolve(assetRoot, rel);
+      if (!isInside(assetRoot, dest)) continue;
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.copyFileSync(src, dest);
+      copiedEvidence += 1;
+    }
+  }
+  let copiedScreenshots = 0;
+  const shotLines = [];
+  if (Array.isArray(attachments) && attachments.length) {
+    for (const shot of attachments) {
+      const name = `${safeName(shot.id)}${path.extname(shot.filePath).toLowerCase()}`;
+      const dest = path.join(assetRoot, 'notes', name);
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.copyFileSync(shot.filePath, dest);
+      copiedScreenshots += 1;
+      const positionMs = Math.max(0, Math.round(Number(shot.positionMs) || 0));
+      shotLines.push(`### ${displayStamp(positionMs)} · ${safeName(shot.id)}`, '', `![课堂截图 ${safeName(shot.id)}](<${markdownLink(`${assetBase}/notes`, name)}>)`, '');
+    }
+  }
+  return { assetBase, copiedEvidence, copiedScreenshots, shotLines };
+}
+
+async function collectKnowledgeExtras(repository, knowledgeDoc, fallbackNotes, fallbackShots, dataDir) {
+  const lectureIds = Array.isArray(knowledgeDoc?.lectureIds) && knowledgeDoc.lectureIds.length
+    ? knowledgeDoc.lectureIds.map(String)
+    : [];
+  const transcripts = [];
+  const allNotes = [...(fallbackNotes || [])];
+  const allShots = [...(fallbackShots || [])];
+  const seenNoteIds = new Set(allNotes.map((n) => String(n.id)));
+  const seenShotIds = new Set(allShots.map((s) => String(s.id)));
+  if (repository && lectureIds.length) {
+    for (let i = 0; i < lectureIds.length; i += 1) {
+      const lecId = lectureIds[i];
+      const state = await repository.getAiState(`summary:${lecId}`).catch(() => null);
+      const tr = state?.data?.transcript;
+      if (tr?.segments?.length) {
+        transcripts.push({ ref: `L${i + 1}`, lectureId: lecId, transcript: tr });
+      }
+      const notes = await repository.listNotes(lecId).catch(() => []);
+      for (const note of notes) {
+        if (!seenNoteIds.has(String(note.id))) {
+          seenNoteIds.add(String(note.id));
+          allNotes.push(note);
+        }
+      }
+      const shots = await repository.listScreenshots(lecId).catch(() => []);
+      for (const shot of shots) {
+        if (!seenShotIds.has(String(shot.id))) {
+          seenShotIds.add(String(shot.id));
+          allShots.push(shot);
+        }
+      }
+    }
+  }
+  const attachments = screenshotAttachments(allShots, dataDir);
+  return { transcripts, notes: safeNotes(allNotes), attachments };
+}
+
 async function exportStudy(dataDir, newId, format, output) {
-  return withStudyData(dataDir, newId, async ({ entry, course, noteRows, screenshotRows }) => {
-    requireEntry(entry, newId);
+  return withStudyData(dataDir, newId, async ({ entry, knowledgeDoc, aiState, course, noteRows, screenshotRows, repository }) => {
+    requireEntry(entry, newId, { knowledgeDoc, aiState });
+    const target = path.resolve(output);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    if (!entry?.result) {
+      const payload = makeKnowledgeShowPayload({ newId, knowledgeDoc, aiState, course, noteRows, screenshotRows, dataDir });
+      const vaultDir = knowledgeDoc?.vaultPath ? path.dirname(knowledgeDoc.vaultPath) : null;
+      const extras = await collectKnowledgeExtras(repository, knowledgeDoc, noteRows, screenshotRows, dataDir);
+      if (format === 'json') {
+        fs.writeFileSync(target, JSON.stringify(payload, null, 2), 'utf8');
+        return {
+          schemaVersion: SCHEMA_VERSION,
+          newId: String(newId),
+          format,
+          output: { path: target, bytes: fs.statSync(target).size },
+          attachments: { evidenceImages: payload.evidenceImages.length, screenshots: payload.screenshots.filter((s) => s.available).length },
+        };
+      }
+      if (format === 'markdown' || format === 'obsidian') {
+        const { assetBase, copiedEvidence, copiedScreenshots, shotLines } = copyKnowledgeAssets(target, {
+          vaultDir,
+          evidenceImages: payload.evidenceImages,
+          attachments: extras.attachments,
+        });
+        const mergedDoc = knowledgeDoc?.doc
+          ? {
+            title: knowledgeDoc.title,
+            courseName: knowledgeDoc.courseName,
+            scopeType: knowledgeDoc.scopeType,
+            scopeKey: knowledgeDoc.scopeKey,
+            dateRange: knowledgeDoc.dateRange,
+            lectureIds: knowledgeDoc.lectureIds,
+            engine: knowledgeDoc.engine,
+            ...safeValue(knowledgeDoc.doc),
+          }
+          : null;
+        let md = '';
+        if (format === 'obsidian' && mergedDoc) {
+          md = knowledgeToObsidianMarkdown(mergedDoc, {
+            exportedAt: new Date(),
+            assetPrefix: copiedEvidence > 0 ? assetBase : '',
+          });
+        } else if (knowledgeDoc?.markdown) {
+          md = copiedEvidence > 0
+            ? rewriteKnowledgeAssetLinks(knowledgeDoc.markdown, assetBase)
+            : knowledgeDoc.markdown;
+          if (format === 'obsidian' && !/^tags:/m.test(md)) {
+            const title = payload.course.title || newId;
+            md = [
+              '---',
+              `title: ${JSON.stringify(title)}`,
+              `exported_at: ${JSON.stringify(new Date().toISOString())}`,
+              'tags:',
+              '  - BUCT智慧课堂',
+              '  - AI复习笔记',
+              '---',
+              '',
+              md.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n*/, ''),
+            ].join('\n');
+          }
+        } else if (payload.transcript?.text) {
+          const title = payload.course.title || newId;
+          md = format === 'obsidian'
+            ? `---\ntitle: ${JSON.stringify(title)}\nexported_at: ${JSON.stringify(new Date().toISOString())}\ntags:\n  - BUCT智慧课堂\n  - AI复习笔记\n---\n\n# ${title}\n\n## 语音转写\n\n${payload.transcript.text}\n`
+            : `# ${title}\n\n## 语音转写\n\n${payload.transcript.text}\n`;
+        }
+        const appendix = [];
+        if (extras.notes.length && !md.includes('## 个人笔记')) {
+          appendix.push('', '## 个人笔记', '');
+          for (const note of extras.notes) {
+            appendix.push(`### ${displayStamp(note.positionMs)}${note.draft ? '（草稿）' : ''}`, '', note.body, '');
+          }
+        }
+        if (shotLines.length) {
+          appendix.push('', '## 课堂截图', '', ...shotLines);
+        }
+        fs.writeFileSync(target, appendix.length ? `${md.trimEnd()}\n${appendix.join('\n')}` : md, 'utf8');
+        return {
+          schemaVersion: SCHEMA_VERSION,
+          newId: String(newId),
+          format,
+          output: { path: target, bytes: fs.statSync(target).size },
+          attachments: { evidenceImages: copiedEvidence, screenshots: copiedScreenshots },
+        };
+      }
+      const JSZip = require('jszip');
+      const zip = new JSZip();
+      if (knowledgeDoc?.markdown) zip.file('index.md', knowledgeDoc.markdown);
+      if (knowledgeDoc?.doc) {
+        const safeDoc = {
+          title: knowledgeDoc.title,
+          courseName: knowledgeDoc.courseName,
+          scopeType: knowledgeDoc.scopeType,
+          scopeKey: knowledgeDoc.scopeKey,
+          dateRange: knowledgeDoc.dateRange,
+          lectureIds: knowledgeDoc.lectureIds,
+          engine: knowledgeDoc.engine,
+          ...safeValue(knowledgeDoc.doc),
+        };
+        zip.file('obsidian.md', knowledgeToObsidianMarkdown(safeDoc, { exportedAt: new Date() }));
+        zip.file('mindmap.md', mindmapToMarkdown(buildKnowledgeMindmap(safeDoc, payload.course.title || newId)));
+      }
+      zip.file('study-document.json', JSON.stringify(payload, null, 2));
+      let zippedEvidence = 0;
+      if (vaultDir) {
+        for (const item of payload.evidenceImages) {
+          const src = imageFile(vaultDir, path.join(vaultDir, item.asset));
+          if (src) {
+            zip.file(item.asset, fs.readFileSync(src));
+            zippedEvidence += 1;
+          }
+        }
+      }
+      let zippedScreenshots = 0;
+      for (const shot of extras.attachments) {
+        if (shot?.filePath && fs.existsSync(shot.filePath)) {
+          zip.file(`assets/notes/${safeName(shot.id)}${path.extname(shot.filePath).toLowerCase() || '.png'}`, fs.readFileSync(shot.filePath));
+          zippedScreenshots += 1;
+        }
+      }
+      if (extras.notes.length) {
+        zip.file('personal-notes.json', JSON.stringify(extras.notes, null, 2));
+      }
+      if (extras.transcripts.length === 1) {
+        zip.file('transcript.vtt', transcriptToVtt(extras.transcripts[0].transcript));
+        zip.file('transcript.srt', transcriptToSrt(extras.transcripts[0].transcript));
+      } else if (extras.transcripts.length > 1) {
+        for (const item of extras.transcripts) {
+          zip.file(`transcripts/${item.ref}-${safeName(item.lectureId)}.vtt`, transcriptToVtt(item.transcript));
+          zip.file(`transcripts/${item.ref}-${safeName(item.lectureId)}.srt`, transcriptToSrt(item.transcript));
+        }
+      } else if (payload.transcript?.segments?.length) {
+        zip.file('transcript.vtt', transcriptToVtt(payload.transcript));
+        zip.file('transcript.srt', transcriptToSrt(payload.transcript));
+      }
+      const buffer = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+      fs.writeFileSync(target, buffer);
+      return {
+        schemaVersion: SCHEMA_VERSION,
+        newId: String(newId),
+        format,
+        output: { path: target, bytes: fs.statSync(target).size },
+        attachments: { evidenceImages: zippedEvidence, screenshots: zippedScreenshots },
+      };
+    }
     const result = safeValue(entry.result);
     const notes = safeNotes(noteRows);
     const evidenceFiles = evidenceImageFiles(entry, dataDir);
     const attachments = screenshotAttachments(screenshotRows, dataDir);
     const screenshots = screenshotMetadata(screenshotRows, attachments);
     const metadata = courseMetadata(course, newId);
-    const target = path.resolve(output);
-    fs.mkdirSync(path.dirname(target), { recursive: true });
     const exported = await writeStudyExport({
       result,
       evidenceFiles,
@@ -360,11 +668,32 @@ function helpText() {
   ].join('\n');
 }
 
+function extractExplicitDataDir(argv) {
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = String(argv[i] || '');
+    if (arg === '--data-dir' && i + 1 < argv.length) return String(argv[i + 1]);
+    if (arg.startsWith('--data-dir=')) return arg.slice('--data-dir='.length);
+  }
+  return '';
+}
+
+function redactDataDir(message, dirs) {
+  let redacted = message;
+  for (const dir of dirs) {
+    if (!dir) continue;
+    const resolved = path.resolve(dir);
+    redacted = redacted.replaceAll(resolved, '<data-dir>');
+    if (dir !== resolved) redacted = redacted.replaceAll(dir, '<data-dir>');
+  }
+  return redacted;
+}
+
 async function runStudyCli(argv, { stdout = process.stdout, stderr = process.stderr } = {}) {
-  if (argv.length === 1 && ['--help', '-h', 'help'].includes(argv[0])) {
+  if (argv.includes('--help') || argv.includes('-h') || argv[0] === 'help') {
     stdout.write(`${helpText()}\n`);
     return 0;
   }
+  const explicitDataDir = extractExplicitDataDir(argv);
   try {
     const options = parseArguments(argv);
     const dataDir = path.resolve(options.dataDir);
@@ -375,7 +704,7 @@ async function runStudyCli(argv, { stdout = process.stdout, stderr = process.std
     if (options.command === 'list') payload = await listStudies(dataDir);
     else if (options.command === 'show') {
       payload = await withStudyData(dataDir, options.newId, (context) => {
-        requireEntry(context.entry, options.newId);
+        requireEntry(context.entry, options.newId, context);
         return makeShowPayload({ ...context, dataDir, newId: options.newId });
       });
     } else payload = await exportStudy(dataDir, options.newId, options.format, options.output);
@@ -383,8 +712,10 @@ async function runStudyCli(argv, { stdout = process.stdout, stderr = process.std
     return 0;
   } catch (error) {
     const code = error.code || 'STUDY_CLI_ERROR';
-    let message = String(error.message || error);
-    if (process.env.BUCT_APP_DATA_DIR) message = message.replaceAll(path.resolve(process.env.BUCT_APP_DATA_DIR), '<data-dir>');
+    const message = redactDataDir(
+      String(error.message || error),
+      [explicitDataDir, process.env.BUCT_APP_DATA_DIR],
+    );
     stderr.write(`${JSON.stringify({ schemaVersion: SCHEMA_VERSION, error: { code, message } })}\n`);
     return Number(error.exitCode) || 1;
   }

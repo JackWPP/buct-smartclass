@@ -92,6 +92,29 @@ class ResolverAndRedirectTest(unittest.TestCase):
             with self.assertRaises(net.WebVpnAuthError):
                 vpn.import_ticket("foo=bar; another=1")
 
+    def test_verbose_sso_browser_logs_to_stderr_not_stdout(self):
+        import io
+
+        class DummyResp:
+            status = 200
+            headers = mock.Mock(get_all=lambda _k: [])
+            def read(self):
+                return b"ok"
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                return False
+
+        resolver = net.DirectResolver([])
+        browser = net._SsoBrowser(resolver, verbose=True)
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(browser.opener, "open", return_value=DummyResp()):
+            with mock.patch("sys.stdout", out), mock.patch("sys.stderr", err):
+                browser.raw(f"https://{net.SSO_HOST}/login?secret=1")
+        self.assertEqual(out.getvalue(), "")
+        self.assertIn("[webvpn-http]", err.getvalue())
+        self.assertNotIn("secret=1", err.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,6 +1,6 @@
 # BUCT 智慧课堂 Agent Skill 使用说明
 
-新增 Node Agent CLI：Node 20+ 可用 `npm install -g ./cli`，随后执行 `buct-sc --help`；也可运行 `scripts/install-node-cli.ps1` 或 `.sh`。`buct-sc courses --json`、`buct-sc study list` 和 `buct-sc doctor --json` 支持独立调用，`buct-sc mcp` 启动 stdio MCP，`buct-sc mcp config` 输出宿主配置。配置位于 `~/.buct-smartclass/config.json`（`BUCT_SC_CONFIG` 可覆盖），`vpn config` 可设置 direct/auto/WebVPN、校园 DNS、代理及数据目录。详细命令见 `docs/cli.md`。
+新增 Node Agent CLI：Node 22.5+ 可用 `npm install -g ./cli`（因为 MCP 与本地 SQLite 查询依赖内置 `node:sqlite`），随后执行 `buct-sc --help`；也可运行 `scripts/install-node-cli.ps1` 或 `.sh`。`buct-sc courses --json`、`buct-sc study list` 和 `buct-sc doctor --json` 支持独立调用，`buct-sc mcp` 启动 stdio MCP，`buct-sc mcp config` 输出宿主配置。配置位于 `~/.buct-smartclass/config.json`（`BUCT_SC_CONFIG` 可覆盖），`vpn config` 可设置 direct/auto/WebVPN、校园 DNS、代理及数据目录。详细命令见 `docs/cli.md`。
 
 [← 返回文档中心](README.md)
 
@@ -134,7 +134,7 @@ pwsh -File .\skills\buct-smartclass\scripts\verify-download.ps1 -Path "D:\BUCT\<
 关键约定（详见 `SKILL.md` 与 `references/cli-reference.md`）：
 
 - **会话与隐私**：`.smartclass/session.json` 是登录凭据，Agent 不打印、不复制、不提交、不手工编辑；只有你明确要求退出/清理时才删除。`.smartclass/`、`downloads/`、`artifacts/` 已在 `.gitignore` 中。
-- **断点续传**：下载中的文件是 `*.part`，重跑同一条命令会用 HTTP `Range` 续传；不要删改 `.part` 或手工拼接分段。已经完成的段文件不会跳过，只有 `.part` 才会续传。
+- **跳过已完成与断点续传**：下载中的文件是 `*.part`，重跑同一条命令会用 HTTP `Range` 续传；不要删改 `.part` 或手工拼接分段。已完成且大小匹配的段文件/成片（以及时长校验正常的多段合并成片）默认直接跳过复用；传 `--force` 才会强制重新下载。
 - **支持的轨道**：`auto`/`Video1`、`VGA`、`Video2`、`Video3`、`all` 或逗号优先级列表；`all` 与 `--no-merge` 不会合并。
 - **网络与校外访问**：默认直接查询校园 DNS `202.4.130.101` 并绕过 `HTTP(S)_PROXY`，可对抗 Clash 伪 IP；`doctor --json` 可解析诊断结果。校外先由用户本人 `webvpn login`，之后命令加 `--webvpn`；Agent 不代输密码/短信验证码。
 - **不支持的情况**：播放密码/答题类录播、纯云端点播（无本地分段）、只提供 `DownFileUrl` 单文件的资源。CLI 会明确报错，Agent 会如实汇报，不会伪造产物。

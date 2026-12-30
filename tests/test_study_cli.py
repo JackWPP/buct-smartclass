@@ -50,6 +50,37 @@ class StudyCliWrapperTest(unittest.TestCase):
             self.assertEqual(completed.returncode, 0, completed.stderr)
             self.assertEqual(json.loads(completed.stdout), {"schemaVersion": 1, "count": 0, "items": []})
 
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required for the study CLI")
+    def test_study_help_and_no_args_do_not_append_data_dir(self):
+        env = dict(os.environ)
+        env.pop("BUCT_APP_DATA_DIR", None)
+        help_res = subprocess.run(
+            [sys.executable, str(ROOT / "smartclass.py"), "study", "help"],
+            cwd=ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=30,
+            check=False,
+        )
+        self.assertEqual(help_res.returncode, 0, help_res.stderr)
+        self.assertIn("用法", help_res.stdout)
+
+        empty_res = subprocess.run(
+            [sys.executable, str(ROOT / "smartclass.py"), "study"],
+            cwd=ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=30,
+            check=False,
+        )
+        self.assertEqual(empty_res.returncode, 2)
+        self.assertEqual(json.loads(empty_res.stderr)["error"]["code"], "INVALID_ARGUMENTS")
+        self.assertNotIn("--data-dir", empty_res.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

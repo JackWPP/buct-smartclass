@@ -8,7 +8,7 @@ Node 22.5 or newer is required because the MCP server reads SQLite through Node'
 buct-sc login
 buct-sc whoami --json
 buct-sc courses --search 数学 --by-day --json
-buct-sc vpn config --mode webvpn --dnsServers 202.4.130.101,223.5.5.5
+buct-sc vpn config --mode webvpn --dns-servers 202.4.130.101,223.5.5.5
 buct-sc vpn login
 buct-sc vpn login --cookie 'wengine_vpn_ticket...=...'
 buct-sc doctor --json
@@ -16,7 +16,7 @@ buct-sc mcp
 buct-sc mcp config
 ```
 
-Configuration defaults to `~/.buct-smartclass/config.json`; `BUCT_SC_CONFIG` selects another file. It supports `mode`, `dnsServers`, `webvpnHost`, `proxyUrl`, `dataDir`, `downloadDir`, and `vaultDir`. The session path defaults to `<dataDir>/session.json`; session and WebVPN credential files are written with owner-only permissions where supported. `--json` emits one JSON value to stdout. Configure MCP clients with the snippet from `buct-sc mcp config` and the executable path if needed.
+Configuration defaults to `~/.buct-smartclass/config.json`; `BUCT_SC_CONFIG` selects another file. It supports `mode`, `dnsServers`, `webvpnHost`, `proxyUrl`, `dataDir`, `downloadDir`, and `vaultDir` (CLI accepts both kebab-case and camelCase flags). `dataDir` respects `BUCT_APP_DATA_DIR` and detects an existing desktop `userData/data` directory; `sessionPath` checks `BUCT_SESSION_PATH`, `<dataDir>/session.json`, `<repo>/.smartclass/session.json`, and `~/.buct-smartclass/data/session.json` so Desktop MCP and Python CLI sessions interoperate cleanly. Session and WebVPN credential files are written with owner-only permissions where supported. `--json` emits one JSON value to stdout. Configure MCP clients with the snippet from `buct-sc mcp config` and the executable path if needed.
 
 MCP exposes course, session, study, notes, tags, doctor, export, and vault resource interfaces over JSON-RPC stdio. Local study queries use the desktop `dataDir` and vault documents under `vaultDir`.
 
@@ -51,7 +51,7 @@ cd buct-smartclass
 ```bash
 # 推荐：uv 锁定环境（跨平台，仓库根执行）
 uv sync --locked
-uv run --frozen buct-smartclass --version     # BUCT SmartClass CLI 0.5.0
+uv run --frozen buct-smartclass --version     # BUCT SmartClass CLI 0.6.0
 uv run --frozen buct-smartclass doctor
 uv run --frozen buct-smartclass login
 uv run --frozen buct-smartclass courses --search "概率论" --limit 10

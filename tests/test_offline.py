@@ -140,6 +140,111 @@ class HelpersTest(unittest.TestCase):
         self.assertEqual(sc.display_user({"Name": "测试用户", "ID": 10001, "UserType": 2}), "测试用户，UserID=10001，UserType=2")
         self.assertEqual(sc.display_user(None), "未知用户")
 
+    def test_corrupt_session_exits_1_without_traceback(self):
+        import subprocess
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bad_session = Path(tmp) / "session.json"
+            bad_session.write_text("{corrupt", encoding="utf-8")
+            proc = subprocess.run(
+                [sys.executable, str(ROOT / "smartclass.py"), "--session", str(bad_session), "whoami"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 1)
+            self.assertNotIn("Traceback", proc.stderr)
+            self.assertIn("会话文件损坏", proc.stderr)
+
+    def test_find_catalog_item_supports_dict_and_list(self):
+        import argparse
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p_dict = Path(tmp) / "dict.json"
+            p_dict.write_text(json.dumps({"items": [{"NewID": "a" * 32, "Title": "One"}]}), encoding="utf-8")
+            found = sc._find_catalog_item(argparse.Namespace(catalog=p_dict), "1")
+            self.assertIsNotNone(found)
+            self.assertEqual(found["Title"], "One")
+
+            p_list = Path(tmp) / "list.json"
+            p_list.write_text(json.dumps([{"NewID": "b" * 32, "Title": "Two"}]), encoding="utf-8")
+            found2 = sc._find_catalog_item(argparse.Namespace(catalog=p_list), "1")
+            self.assertIsNotNone(found2)
+            self.assertEqual(found2["Title"], "Two")
+
+    def test_courses_scope_public_works_without_auth_cookie(self):
+        import argparse
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            client = sc.SmartClassClient(session_path=Path(tmp) / "missing.json")
+            args = argparse.Namespace(
+                public=False,
+                scope="public",
+                search="",
+                limit=5,
+                page_size=10,
+                sort="StartTime",
+                order=1,
+                include_public=None,
+                json=True,
+                catalog=Path(tmp) / "courses.json",
+            )
+            with mock.patch.object(sc, "query_videos", return_value=[{"NewID": "1" * 32, "Title": "Pub"}]) as qv:
+                with mock.patch("sys.stdout", new_callable=io.StringIO):
+                    code = sc.cmd_courses(client, args)
+            self.assertEqual(code, 0)
+            qv.assert_called_once()
+
+    def test_local_commands_skip_sync_clock(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            session_file = Path(tmp) / "session.json"
+            catalog_file = Path(tmp) / "courses.json"
+            with mock.patch.object(sc.SmartClassClient, "_sync_clock", side_effect=AssertionError("should not sync clock")):
+                with mock.patch("sys.stdout", new_callable=io.StringIO):
+                    self.assertEqual(
+                        sc.main(["--session", str(session_file), "--catalog", str(catalog_file), "favorites", "list", "--json"]),
+                        0,
+                    )
+                    self.assertEqual(
+                        sc.main(["--session", str(session_file), "--catalog", str(catalog_file), "history", "--json"]),
+                        0,
+                    )
+
+    def test_deduplicate_resource_mode_segments(self):
+        def mk_seg(idx, seg_id, dur, rm, names):
+            tracks = [sc.Track(segment_index=idx, name=n, src=f"{n}.mp4", url=f"https://x/{n}.mp4") for n in names]
+            return sc.Segment(index=idx, seg_id=seg_id, duration=dur, resource_mode=rm, index_url="https://x/Index.json", tracks=tracks)
+
+        # Building 2 C/D duplicate rm=1 multi-view + rm=0 single-view backup -> keep rm=1 only
+        dup = [
+            mk_seg(1, "39010720", 2698.0, 1, ["Video1", "Video2", "VGA"]),
+            mk_seg(2, "39010734", 2699.0, 0, ["Video1"]),
+        ]
+        res = sc.deduplicate_resource_mode_segments(dup)
+        self.assertEqual(len(res), 1)
+        self.assertEqual(res[0].resource_mode, 1)
+        self.assertEqual(res[0].seg_id, "39010720")
+
+        # Genuine same-mode continuation is preserved
+        cont = [
+            mk_seg(1, "a", 1350.0, 1, ["Video1", "VGA"]),
+            mk_seg(2, "b", 1348.0, 1, ["Video1", "VGA"]),
+        ]
+        self.assertEqual(len(sc.deduplicate_resource_mode_segments(cont)), 2)
+
+        # Different durations across mixed modes are preserved
+        mixed = [
+            mk_seg(1, "a", 600.0, 1, ["Video1", "VGA"]),
+            mk_seg(2, "b", 2100.0, 0, ["Video1"]),
+        ]
+        self.assertEqual(len(sc.deduplicate_resource_mode_segments(mixed)), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

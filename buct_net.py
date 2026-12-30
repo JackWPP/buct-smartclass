@@ -25,6 +25,7 @@ import secrets
 import socket
 import ssl
 import struct
+import sys
 import time
 import urllib.error
 import urllib.parse
@@ -652,7 +653,7 @@ class _SsoBrowser:
             hdrs.setdefault("Content-Type", "application/json")
         req = urllib.request.Request(url, data=data, headers=hdrs, method=method)
         if self.verbose:
-            print(f"[webvpn-http] {method} {url.split('?')[0]}", flush=True)
+            print(f"[webvpn-http] {method} {url.split('?')[0]}", file=sys.stderr, flush=True)
         try:
             with self.opener.open(req, timeout=self.timeout) as resp:
                 status = resp.status
@@ -1036,7 +1037,7 @@ class WebVpnManager:
                 if not message:
                     message = "验证码仍在有效期内，请直接输入已收到的验证码"
                 if self.verbose:
-                    print(f"[webvpn] {message}", flush=True)
+                    print(f"[webvpn] {message}", file=sys.stderr, flush=True)
             prompt = masked
             if sms_callback is None:
                 sms_code = getpass.getpass(f"请输入发送到 {prompt} 的短信验证码（不回显）：").strip()
