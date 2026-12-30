@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- macOS 13+ Apple Silicon 本地包对齐 0.6.0：打包后检查 TinyASR WASM、SenseVoice/`sherpa-onnx-darwin-arm64` 解包文件和内置 FFmpeg/FFprobe；ASR 子进程在 macOS 上同样降低优先级。发行产物仍由维护者本地构建与分发。
+
 ## [0.6.0] - 2026-12-30
 
 ### Added

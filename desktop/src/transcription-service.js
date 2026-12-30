@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { ffprobeDuration } = require('./download-manager');
-const { SenseVoiceSidecar } = require('./sensevoice-sidecar');
+const { SenseVoiceSidecar, unpackedPath } = require('./sensevoice-sidecar');
 const { TinyAsrSidecar } = require('./tinyasr-sidecar');
 const { providerError } = require('./model-providers');
 const { mediaInputArguments } = require('./online-study-input');
@@ -182,7 +182,7 @@ class TranscriptionService {
     const root = config.modelRoot || process.env.BUCT_TINYASR_MODEL_DIR || path.join(this.dataDir, 'models', 'tinyasr-zh');
     const modelPath = config.modelPath || path.join(root, 'zh.tzf');
     const vadPath = config.vadPath || process.env.BUCT_TINYASR_VAD_PATH || path.join(root, 'silero_vad.onnx');
-    const runtimeDir = path.join(__dirname, '..', 'vendor', 'tinyasr');
+    const runtimeDir = unpackedPath(path.join(__dirname, '..', 'vendor', 'tinyasr'));
     if (![modelPath, vadPath, path.join(runtimeDir, 'tinyasr-relaxed.wasm'), path.join(runtimeDir, 'tinyasr-mt-relaxed.wasm')].every((target) => fs.existsSync(target))) return null;
     return new TinyAsrSidecar({ modelPath, vadPath, numThreads: config.numThreads || 2 });
   }

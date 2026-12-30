@@ -25,9 +25,9 @@
     "dist:win:portable": "npm run prepare:win-launcher && electron-builder --win portable --x64 --publish never -c.electronDist=build/electron-dist-win-x64",
     "release:win": "pwsh -NoProfile -File ../scripts/build-windows-release.ps1",
     "prepack:mac": "sh ../scripts/fetch-mac-media-tools.sh",
-    "pack:mac": "electron-builder --mac dir --arm64 --publish never",
+    "pack:mac": "electron-builder --mac dir --arm64 --publish never && node ../scripts/verify-macos-package.mjs --app \"../release/mac-arm64/BUCT SmartClass.app\"",
     "predist:mac": "sh ../scripts/fetch-mac-media-tools.sh",
-    "dist:mac": "electron-builder --mac --arm64 --publish never",
+    "dist:mac": "electron-builder --mac --arm64 --publish never && node ../scripts/verify-macos-package.mjs --app \"../release/mac-arm64/BUCT SmartClass.app\" --dist-dir ../release",
     "benchmark:media": "node ../scripts/media-baseline.mjs",
     "benchmark:study": "node ../scripts/study-real-course.mjs",
     "test": "node --test --test-concurrency=1 tests/core.test.js tests/webvpn.test.js tests/library.test.js tests/summary.test.js tests/summary-evidence.test.js tests/model-providers.test.js tests/transcription-service.test.js tests/study-document.test.js tests/study-pipeline.test.js tests/study-export.test.js tests/upstream-fixture.test.js tests/fetch-scheduler.test.js tests/media-cache-service.test.js tests/media-engine-repository.test.js tests/media-library-repository.test.js tests/content-repository.test.js tests/screenshot-service.test.js tests/download-manager-v2.test.js tests/player-view-model.test.js tests/multi-view-stream.test.js tests/media-cache-multiview.test.js tests/timeline-frame-service.test.js tests/study-cli.test.js tests/online-study-input.test.js tests/online-study-flow.test.js tests/online-frames.test.js tests/vision-fallback.test.js tests/visual-summary-fallback.test.js tests/sensevoice-sidecar.test.js tests/study-truncation.test.js tests/alignment-batches.test.js tests/tinyasr.test.js tests/tinyasr-sidecar.test.js tests/asr-provider-check.test.js"
@@ -149,11 +149,15 @@
         "main.js",
         "preload.js",
         "src/**/*",
+        "vendor/**/*",
         "renderer/**/*",
         "assets/**/*",
         "package.json",
         "!node_modules/ffmpeg-static${/*}",
-        "!node_modules/ffprobe-static${/*}"
+        "!node_modules/ffprobe-static${/*}",
+        "!node_modules/sherpa-onnx-win-*/**",
+        "!node_modules/sherpa-onnx-linux-*/**",
+        "!node_modules/sherpa-onnx-darwin-x64/**"
       ],
       "extraResources": [
         {
