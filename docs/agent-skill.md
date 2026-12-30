@@ -1,5 +1,7 @@
 # BUCT 智慧课堂 Agent Skill 使用说明
 
+新增 Node Agent CLI：Node 20+ 可用 `npm install -g ./cli`，随后执行 `buct-sc --help`；也可运行 `scripts/install-node-cli.ps1` 或 `.sh`。`buct-sc courses --json`、`buct-sc study list` 和 `buct-sc doctor --json` 支持独立调用，`buct-sc mcp` 启动 stdio MCP，`buct-sc mcp config` 输出宿主配置。配置位于 `~/.buct-smartclass/config.json`（`BUCT_SC_CONFIG` 可覆盖），`vpn config` 可设置 direct/auto/WebVPN、校园 DNS、代理及数据目录。详细命令见 `docs/cli.md`。
+
 [← 返回文档中心](README.md)
 
 本仓库提供了可移植的 Agent Skill：`skills/buct-smartclass/`。它把命令行工具（Windows `sc.cmd`，macOS/Linux/WSL `./sc` 或 `uv run --frozen buct-smartclass`）的完整能力——网络诊断、直连 DNS 绕过、WebVPN 认证、扫码登录、检索课程、解析录播轨道、跳过已完成/断点续传下载、多段合并与校验——整理成一份 AI Agent 和人类都能照着执行的说明，并附带几个很小的 PowerShell 助手脚本。
