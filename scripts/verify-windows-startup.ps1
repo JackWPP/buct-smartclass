@@ -76,7 +76,8 @@ function Start-Launcher([int]$DebugPort = 0) {
   $psi = [Diagnostics.ProcessStartInfo]::new()
   $psi.FileName = $launcherPath
   $psi.Arguments = $arguments
-  if ($DebugPort -gt 0) { $psi.Arguments = ($arguments + ' --remote-debugging-port=' + $DebugPort).Trim() }
+  if ($env:GITHUB_ACTIONS -eq 'true') { $psi.Arguments = ($psi.Arguments + ' --disable-gpu').Trim() }
+  if ($DebugPort -gt 0) { $psi.Arguments = ($psi.Arguments + ' --remote-debugging-port=' + $DebugPort).Trim() }
   $psi.WorkingDirectory = $root
   $psi.UseShellExecute = $false
   $psi.RedirectStandardOutput = $true

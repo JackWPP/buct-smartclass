@@ -752,7 +752,15 @@ function createWindow() {
       spellcheck: false,
     },
   });
-  mainWindow.once('ready-to-show', () => mainWindow.show());
+  const showWindow = () => {
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) mainWindow.show();
+  };
+  mainWindow.once('ready-to-show', showWindow);
+  mainWindow.webContents.once('did-finish-load', showWindow);
+  const showFallbackTimer = setTimeout(showWindow, 3000);
+  if (typeof showFallbackTimer.unref === 'function') showFallbackTimer.unref();
+  mainWindow.once('show', () => clearTimeout(showFallbackTimer));
+  mainWindow.once('closed', () => clearTimeout(showFallbackTimer));
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   mainWindow.webContents.on('will-navigate', (event, url) => {
     if (!url.startsWith('file:')) event.preventDefault();
