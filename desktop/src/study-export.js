@@ -2,7 +2,6 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const JSZip = require('jszip');
 const {
   summaryToMarkdown,
   transcriptToVtt,
@@ -56,6 +55,7 @@ async function writeStudyExport({ result, evidenceFiles = {}, notes = [], attach
   } else if (['markdown', 'obsidian'].includes(format)) {
     fs.writeFileSync(target, markdownFor(result, { ...context, obsidian: format === 'obsidian', includeTranscript: true }), 'utf8');
   } else if (format === 'zip') {
+    const JSZip = require('jszip');
     const zip = new JSZip();
     zip.file(`${safeName(context.title)}.md`, markdownFor(result, { ...context, includeTranscript: true }));
     zip.file('study-document.json', JSON.stringify({ ...result, notes }, null, 2));
