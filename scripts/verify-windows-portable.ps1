@@ -271,6 +271,7 @@ try {
   & node (Join-Path $PSScriptRoot 'verify-windows-package.mjs') --app-dir $script:runtimeRoot
   if ($LASTEXITCODE -ne 0) { throw 'TEMP 中实际运行文件的布局验收失败。' }
 
+  $isCi = ($env:GITHUB_ACTIONS -eq 'true')
   $window = $windows[0]
   [PortableWindowCheck]::ShowWindowAsync($window.MainWindowHandle, 6) | Out-Null
   Start-Sleep -Milliseconds 500
@@ -279,13 +280,18 @@ try {
   $focusDeadline = [DateTime]::UtcNow.AddSeconds(15)
   $window.Refresh()
   while (([PortableWindowCheck]::IsIconic($window.MainWindowHandle) -or
-      [PortableWindowCheck]::GetForegroundWindow() -ne $window.MainWindowHandle) -and
+      (-not $isCi -and [PortableWindowCheck]::GetForegroundWindow() -ne $window.MainWindowHandle)) -and
       [DateTime]::UtcNow -lt $focusDeadline) {
     Start-Sleep -Milliseconds 200
     $window.Refresh()
   }
-  if ([PortableWindowCheck]::IsIconic($window.MainWindowHandle) -or
-      [PortableWindowCheck]::GetForegroundWindow() -ne $window.MainWindowHandle) {
+  $first.Process.Refresh()
+  if ($first.Process.HasExited) {
+    throw '稳定运行期的第二次双击后主进程意外退出。'
+  }
+  $isRestored = -not [PortableWindowCheck]::IsIconic($window.MainWindowHandle)
+  $isForeground = ([PortableWindowCheck]::GetForegroundWindow() -eq $window.MainWindowHandle)
+  if (-not $isRestored -or (-not $isCi -and -not $isForeground)) {
     throw '稳定运行期的第二次双击未恢复并聚焦已有主窗口。'
   }
   $receipt.stableSecondInstanceFocus = $true

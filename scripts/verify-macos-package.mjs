@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // 对最终 macOS .app 做结构验收，防止 0.6.0 的 ASR / 媒体工具在本地打包时漏装。
-import { existsSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
@@ -40,6 +40,7 @@ const required = [
   'Contents/MacOS/BUCT SmartClass',
   'Contents/Info.plist',
   'Contents/Resources/app.asar',
+  'Contents/Resources/icon.icns',
   'Contents/Resources/LICENSE',
   'Contents/Resources/THIRD_PARTY_NOTICES.md',
   'Contents/Resources/media-tools/ffmpeg',
@@ -50,6 +51,10 @@ const required = [
 ];
 for (const relative of required) {
   assertFile(path.join(appRoot, ...relative.split('/')), relative);
+}
+const licensesDir = path.join(appRoot, 'Contents', 'Resources', 'licenses');
+if (!existsSync(licensesDir) || !statSync(licensesDir).isDirectory() || readdirSync(licensesDir).length === 0) {
+  throw new Error(`macOS 包缺少有效的 licenses 目录：${licensesDir}`);
 }
 
 const plist = path.join(appRoot, 'Contents', 'Info.plist');
@@ -65,8 +70,23 @@ if (asarBytes > maxAsarBytes) {
   throw new Error(`app.asar 体积异常（${asarBytes} 字节 > ${maxAsarBytes}），可能重复打入构建目录或 Electron 运行时。`);
 }
 const entries = asar.listPackage(asarPath).map((entry) => entry.replace(/\\/g, '/'));
-for (const relative of ['/main.js', '/preload.js', '/package.json', '/renderer/index.html', '/vendor/tinyasr/tinyasr-relaxed.wasm']) {
+for (const relative of [
+  '/main.js',
+  '/preload.js',
+  '/package.json',
+  '/renderer/index.html',
+  '/renderer/player-view-model.js',
+  '/renderer/course-library/index.html',
+  '/renderer/course-library/app.js',
+  '/renderer/course-library/ink.css',
+  '/renderer/course-library/favicon.svg',
+  '/vendor/tinyasr/tinyasr-relaxed.wasm',
+]) {
   if (!entries.includes(relative)) throw new Error(`app.asar 缺少 ${relative}`);
+}
+const packagedManifest = JSON.parse(asar.extractFile(asarPath, 'package.json').toString('utf8').replace(/^\uFEFF/, ''));
+if (String(packagedManifest.version || '') !== String(version || '')) {
+  throw new Error(`app.asar 中 package.json 版本 (${packagedManifest.version}) 与 desktop/package.json (${version}) 不一致。`);
 }
 const forbidden = entries.filter((entry) =>
   /^\/(build|tests)(\/|$)/.test(entry) ||
@@ -85,12 +105,21 @@ const unpackedRequired = [
   'src/content-repository-worker.js',
   'src/sensevoice-worker.js',
   'src/tinyasr-worker.js',
+  'src/pipeline-service.js',
+  'src/session-timeline.js',
+  'src/pi-agent-runtime.js',
+  'src/visual-evidence-collector.js',
+  'src/weekly-synthesis-service.js',
+  'src/knowledge-vault.js',
+  'src/mp4-audio-extractor.js',
   'vendor/tinyasr/worker.js',
   'vendor/tinyasr/threads.js',
   'vendor/tinyasr/helper.js',
   'vendor/tinyasr/source.json',
   'vendor/tinyasr/tinyasr-relaxed.wasm',
   'vendor/tinyasr/tinyasr-mt-relaxed.wasm',
+  'node_modules/sherpa-onnx-node/package.json',
+  'node_modules/sherpa-onnx-node/sherpa-onnx.js',
   'node_modules/sherpa-onnx-darwin-arm64/sherpa-onnx.node',
   'node_modules/sherpa-onnx-darwin-arm64/libsherpa-onnx-c-api.dylib',
   'node_modules/sherpa-onnx-darwin-arm64/libonnxruntime.dylib',
@@ -119,13 +148,23 @@ for (const relative of [
   'Contents/Resources/media-tools/ffmpeg',
   'Contents/Resources/media-tools/ffprobe',
   'Contents/Resources/app.asar.unpacked/node_modules/sherpa-onnx-darwin-arm64/sherpa-onnx.node',
+  'Contents/Resources/app.asar.unpacked/node_modules/sherpa-onnx-darwin-arm64/libsherpa-onnx-c-api.dylib',
+  'Contents/Resources/app.asar.unpacked/node_modules/sherpa-onnx-darwin-arm64/libonnxruntime.dylib',
 ]) {
   const file = path.join(appRoot, ...relative.split('/'));
   const info = run('file', [file]);
   if (!/arm64/.test(info)) throw new Error(`${relative} 不是 arm64：${info.trim()}`);
 }
 
-run('codesign', ['--verify', '--verbose=2', appRoot]);
+for (const tool of ['ffmpeg', 'ffprobe']) {
+  const toolPath = path.join(appRoot, 'Contents', 'Resources', 'media-tools', tool);
+  const output = run(toolPath, ['-version']);
+  if (!new RegExp(`\\b${tool}\\s+version\\b`, 'i').test(output)) {
+    throw new Error(`打包后的 ${tool} -version 输出异常：${output.slice(0, 200)}`);
+  }
+}
+
+run('codesign', ['--verify', '--deep', '--strict', '--verbose=2', appRoot]);
 
 if (distDir) {
   for (const name of [

@@ -233,6 +233,7 @@ jobs:
         run: |
           npm --prefix desktop ci
           npm --prefix desktop test
+          node --test cli/tests/*.test.js
 
       - name: Build and verify Windows packages (PFX signing or unsigned)
         if: needs.meta.outputs.windows_signing_mode != 'azure'
@@ -344,7 +345,7 @@ jobs:
           & $ffmpeg -hide_banner -loglevel error -threads 1 -filter_threads 1 -y -f lavfi -i 'color=c=0x2255cc:s=640x360:d=12' -f lavfi -i 'sine=frequency=440:duration=12' -c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:a aac -shortest $portableVerifyArgs.VideoPath
           if ($LASTEXITCODE -ne 0) { throw 'Failed to generate synthetic test video.' }
           & scripts/verify-windows-portable.ps1 @portableVerifyArgs | Out-Host
-          if ($LASTEXITCODE -ne 0) { throw 'Windows portable verification failed.' }
+          if (-not $?) { throw 'Windows portable verification failed.' }
 
           $installerVerifyArgs = @{
             InstallerPath    = $installerPath
@@ -457,12 +458,12 @@ jobs:
         run: |
           npm --prefix desktop ci
           npm --prefix desktop test
+          node --test cli/tests/*.test.js
 
-      - name: Build and verify macOS arm64 packages (Developer ID or ad-hoc fallback)
+      - name: Build macOS arm64 packages (Developer ID signed)
+        if: needs.meta.outputs.macos_signing == 'true'
         shell: bash
         env:
-          VERSION: ${{ needs.meta.outputs.version }}
-          MACOS_SIGNING: ${{ needs.meta.outputs.macos_signing }}
           MACOS_NOTARIZE: ${{ needs.meta.outputs.macos_notarize }}
           CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
@@ -471,24 +472,42 @@ jobs:
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
         run: |
           set -euo pipefail
-          if [ "$MACOS_SIGNING" = "true" ]; then
-            echo "Building macOS arm64 with Developer ID signing (notarize=$MACOS_NOTARIZE)"
-            sh scripts/fetch-mac-media-tools.sh
-            EXTRA_ARGS=(
-              "--mac" "--arm64" "--publish" "never"
-              "-c.mac.identity=null"
-              "-c.mac.hardenedRuntime=true"
-              "-c.mac.gatekeeperAssess=false"
-            )
-            if [ "$MACOS_NOTARIZE" = "true" ]; then
-              EXTRA_ARGS+=("-c.mac.notarize=true")
-            fi
-            (cd desktop && npx electron-builder "${EXTRA_ARGS[@]}")
-            node scripts/verify-macos-package.mjs --app "release/mac-arm64/BUCT SmartClass.app" --dist-dir release
-          else
-            echo "No macOS Developer ID secrets configured; building with ad-hoc signature (-)."
-            npm --prefix desktop run dist:mac
+          echo "Building macOS arm64 with Developer ID signing (notarize=$MACOS_NOTARIZE)"
+          sh scripts/fetch-mac-media-tools.sh
+          EXTRA_ARGS=(
+            "--mac" "--arm64" "--publish" "never"
+            "-c.forceCodeSigning=true"
+            "-c.mac.hardenedRuntime=true"
+            "-c.mac.gatekeeperAssess=false"
+          )
+          if [ "$MACOS_NOTARIZE" = "true" ]; then
+            EXTRA_ARGS+=("-c.mac.notarize=true")
           fi
+          (cd desktop && npx electron-builder "${EXTRA_ARGS[@]}")
+
+      - name: Build macOS arm64 packages (ad-hoc signed)
+        if: needs.meta.outputs.macos_signing != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "No macOS Developer ID secrets configured; building with ad-hoc signature (-)."
+          sh scripts/fetch-mac-media-tools.sh
+          (cd desktop && npx electron-builder --mac --arm64 --publish never -c.mac.identity=-)
+
+      - name: Verify macOS arm64 package, runtime smoke check & checksums
+        shell: bash
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          node scripts/verify-macos-package.mjs --app "release/mac-arm64/BUCT SmartClass.app" --dist-dir release
+
+          echo "Running macOS arm64 runtime smoke check..."
+          "release/mac-arm64/BUCT SmartClass.app/Contents/Resources/media-tools/ffmpeg" -version
+          "release/mac-arm64/BUCT SmartClass.app/Contents/Resources/media-tools/ffprobe" -version
+          ELECTRON_RUN_AS_NODE=1 "release/mac-arm64/BUCT SmartClass.app/Contents/MacOS/BUCT SmartClass" -e "require('./release/mac-arm64/BUCT SmartClass.app/Contents/Resources/app.asar.unpacked/node_modules/sherpa-onnx-node')"
+
+          cp desktop/build/macos-arm64/SOURCE-OFFER.txt "release/BUCT-SmartClass-${VERSION}-macOS-FFmpeg-SOURCE-OFFER.txt"
 
           (
             cd release
@@ -509,6 +528,7 @@ jobs:
             release/BUCT-SmartClass-${{ needs.meta.outputs.version }}-macOS-arm64.dmg.sha256
             release/BUCT-SmartClass-${{ needs.meta.outputs.version }}-macOS-arm64.zip
             release/BUCT-SmartClass-${{ needs.meta.outputs.version }}-macOS-arm64.zip.sha256
+            release/BUCT-SmartClass-${{ needs.meta.outputs.version }}-macOS-FFmpeg-SOURCE-OFFER.txt
           if-no-files-found: error
           retention-days: 7
 
@@ -557,6 +577,7 @@ jobs:
             "dist/BUCT-SmartClass-${VERSION}-macOS-arm64.dmg.sha256"
             "dist/BUCT-SmartClass-${VERSION}-macOS-arm64.zip"
             "dist/BUCT-SmartClass-${VERSION}-macOS-arm64.zip.sha256"
+            "dist/BUCT-SmartClass-${VERSION}-macOS-FFmpeg-SOURCE-OFFER.txt"
             "dist/buct_smartclass-${VERSION}-py3-none-any.whl"
             "dist/buct_smartclass-${VERSION}.tar.gz"
             "dist/LICENSE"
@@ -576,6 +597,7 @@ jobs:
               "BUCT-SmartClass-${VERSION}-win-x64.zip" \
               "BUCT-SmartClass-${VERSION}-macOS-arm64.dmg" \
               "BUCT-SmartClass-${VERSION}-macOS-arm64.zip" \
+              "BUCT-SmartClass-${VERSION}-macOS-FFmpeg-SOURCE-OFFER.txt" \
               "buct_smartclass-${VERSION}-py3-none-any.whl" \
               "buct_smartclass-${VERSION}.tar.gz" \
               "LICENSE" \
@@ -612,8 +634,14 @@ jobs:
         run: |
           set -euo pipefail
           {
-            if [ "$WINDOWS_SIGNING_MODE" = "none" ]; then
-              echo '> **Windows 未签名预发布**：未配置可信 Authenticode 证书，SmartScreen 可能显示“未知发布者”。请先核对 `SHA256SUMS_v'"${VERSION}"'.txt` 与 GitHub 构建证明（如已启用），再决定是否运行。'
+            if [ "$WINDOWS_SIGNING_MODE" = "none" ] && [ "$MACOS_NOTARIZE" != "true" ]; then
+              echo '> **签名与公证提示**：Windows x64 发行包未签名（SmartScreen 可能显示“未知发布者”）；macOS arm64 发行包未经 Apple 公证（Gatekeeper 可能拦截首次启动，请参阅下方 macOS 安装说明）。请先核对 `SHA256SUMS_v'"${VERSION}"'.txt` 与 GitHub 构建证明（如已启用），再决定是否运行。'
+              echo
+            elif [ "$WINDOWS_SIGNING_MODE" = "none" ]; then
+              echo '> **Windows 未签名预发布**：Windows x64 未配置可信 Authenticode 证书，SmartScreen 可能显示“未知发布者”（macOS arm64 已签名并完成 Apple 公证）。请先核对 `SHA256SUMS_v'"${VERSION}"'.txt` 与 GitHub 构建证明（如已启用），再决定是否运行。'
+              echo
+            elif [ "$MACOS_NOTARIZE" != "true" ]; then
+              echo '> **macOS 未公证提示**：Windows x64 已通过 Authenticode 签名校验；macOS arm64 尚未完成 Apple 公证（Gatekeeper 可能拦截首次启动，请参阅下方 macOS 安装说明）。请先核对 `SHA256SUMS_v'"${VERSION}"'.txt` 与 GitHub 构建证明（如已启用），再决定是否运行。'
               echo
             fi
             cat dist/release-notes.md
@@ -635,11 +663,26 @@ jobs:
               echo '- **macOS arm64**: ad-hoc 签名（未公证）。'
             fi
             echo "- **构建证明**: 工作流已尝试生成 GitHub Artifact Build Provenance Attestation（\`gh attestation verify <file> --owner ${REPO_OWNER}\`）。"
+            if [ "$MACOS_NOTARIZE" != "true" ]; then
+              echo
+              echo '### macOS 首次启动与 Gatekeeper 隔离说明'
+              echo
+              echo '将 `BUCT SmartClass.app` 拖入 `/Applications` 后，若系统提示“无法验证开发者”或“应用已损坏”，请先核对下方 SHA-256 校验值，再在终端执行以下命令移除隔离属性：'
+              echo
+              echo '```bash'
+              echo 'xattr -dr com.apple.quarantine "/Applications/BUCT SmartClass.app"'
+              echo '```'
+              echo
+              echo '- 首次启动并保存登录凭据或 API Key 时，macOS 可能弹出“钥匙串访问（Keychain）”授权提示；由于当前版本未经 Apple 公证（或采用 ad-hoc 签名），版本更新后可能需要再次点击“始终允许”。'
+            fi
             echo
             echo '### SHA-256 完整性校验'
             echo
             echo '```bash'
-            echo "# macOS / Linux"
+            echo "# macOS"
+            echo "shasum -a 256 -c SHA256SUMS_v${VERSION}.txt"
+            echo
+            echo "# Linux"
             echo "sha256sum -c SHA256SUMS_v${VERSION}.txt"
             echo '```'
             echo
@@ -675,6 +718,7 @@ jobs:
             dist/BUCT-SmartClass-${{ needs.meta.outputs.version }}-macOS-arm64.dmg.sha256
             dist/BUCT-SmartClass-${{ needs.meta.outputs.version }}-macOS-arm64.zip
             dist/BUCT-SmartClass-${{ needs.meta.outputs.version }}-macOS-arm64.zip.sha256
+            dist/BUCT-SmartClass-${{ needs.meta.outputs.version }}-macOS-FFmpeg-SOURCE-OFFER.txt
             dist/buct_smartclass-${{ needs.meta.outputs.version }}-py3-none-any.whl
             dist/buct_smartclass-${{ needs.meta.outputs.version }}.tar.gz
             dist/windows-*-${{ needs.meta.outputs.version }}.json

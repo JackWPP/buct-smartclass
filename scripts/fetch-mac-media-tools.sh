@@ -52,7 +52,7 @@ validate_binary() {
     echo "$name contains --enable-nonfree and must not be redistributed" >&2
     return 1
   fi
-  if otool -L "$binary" | awk '/^\// && $0 !~ /:$/ {print $1}' | grep -Ev '^/(usr/lib|System/Library)/' | grep -q .; then
+  if otool -L "$binary" | tail -n +2 | awk '{print $1}' | grep -Ev '^/(usr/lib|System/Library)/' | grep -q .; then
     echo "$name has a non-system dynamic library dependency" >&2
     otool -L "$binary" >&2
     return 1

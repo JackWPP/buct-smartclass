@@ -90,6 +90,39 @@ function parsePyproject(text) {
   return result;
 }
 
+function parseUvLockPackageVersion(text, packageName) {
+  const packages = [];
+  let current = null;
+  let inPackage = false;
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    if (line === '[[package]]') {
+      current = {};
+      packages.push(current);
+      inPackage = true;
+      continue;
+    }
+    if (/^\[/.test(line)) {
+      inPackage = false;
+      continue;
+    }
+    if (!inPackage || !current) continue;
+    const pair = /^([A-Za-z0-9_-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')\s*(?:#.*)?$/.exec(line);
+    if (!pair) continue;
+    const key = pair[1];
+    const value = pair[2] ?? pair[3];
+    if (key === 'name' || key === 'version') current[key] = value;
+  }
+  const matches = packages.filter((entry) => entry.name === packageName);
+  if (matches.length === 0) return null;
+  const versions = [...new Set(matches.map((entry) => entry.version).filter(Boolean))];
+  if (versions.length !== 1) {
+    throw new Error(`uv.lock 中包 ${packageName} 的 version 数量异常（找到 ${versions.length} 个）`);
+  }
+  return versions[0];
+}
+
 function changelogHeadings(lines) {
   const headings = [];
   for (let index = 0; index < lines.length; index += 1) {
@@ -162,6 +195,15 @@ function buildManifest({ pkg, project, tag, version, notes, sources, requireInst
   const portableName = expand(firstString(build.portable?.artifactName) || `${winExecutableName}-${version}-portable.\${ext}`, { ...baseVars, ext: 'exe' });
   if (build.portable?.unpackDirName !== true) throw new Error('portable.unpackDirName 必须为 true：electron-builder 26.18.0 会省略 UNPACK_DIR_NAME，使用每次启动唯一的 $PLUGINSDIR；false 会生成固定目录名');
 
+  const macBuild = build.mac;
+  if (!macBuild || typeof macBuild !== 'object') throw new Error('desktop/package.json 缺少 build.mac 配置');
+  if (!existsSync(path.join(repoRoot, 'scripts/fetch-mac-media-tools.sh'))) {
+    throw new Error('缺少 macOS 媒体工具拉取脚本：scripts/fetch-mac-media-tools.sh');
+  }
+  const macBaseVars = { version, productName, name: pkg.name || productName, arch: 'arm64' };
+  const macDmgName = expand(firstString(macBuild.artifactName) || `BUCT-SmartClass-${version}-macOS-\${arch}.\${ext}`, { ...macBaseVars, ext: 'dmg' });
+  const macZipName = expand(firstString(macBuild.artifactName) || `BUCT-SmartClass-${version}-macOS-\${arch}.\${ext}`, { ...macBaseVars, ext: 'zip' });
+
   if (!project.name) throw new Error('pyproject.toml [project].name 缺失，无法推算 Python 资产名');
   const normalizedProjectName = project.name.toLowerCase().replace(/[-_.]+/g, '_');
   const wheelName = safeFilename(`${normalizedProjectName}-${version}-py3-none-any.whl`, 'wheel 文件名');
@@ -187,6 +229,10 @@ function buildManifest({ pkg, project, tag, version, notes, sources, requireInst
     { id: 'windows-installer-sha256', platform: 'windows', kind: 'checksum', name: `${installerName}.sha256`, buildPath: `${outputRel}/${installerName}.sha256` },
     { id: 'windows-portable-sha256', platform: 'windows', kind: 'checksum', name: `${portableName}.sha256`, buildPath: `${outputRel}/${portableName}.sha256` },
     { id: 'windows-zip-sha256', platform: 'windows', kind: 'checksum', name: `${zipName}.sha256`, buildPath: `${outputRel}/${zipName}.sha256` },
+    { id: 'macos-dmg', platform: 'macos', kind: 'primary', name: macDmgName, buildPath: `${outputRel}/${macDmgName}` },
+    { id: 'macos-zip', platform: 'macos', kind: 'fallback', name: macZipName, buildPath: `${outputRel}/${macZipName}` },
+    { id: 'macos-dmg-sha256', platform: 'macos', kind: 'checksum', name: `${macDmgName}.sha256`, buildPath: `${outputRel}/${macDmgName}.sha256` },
+    { id: 'macos-zip-sha256', platform: 'macos', kind: 'checksum', name: `${macZipName}.sha256`, buildPath: `${outputRel}/${macZipName}.sha256` },
     { id: 'python-wheel', platform: 'python', kind: 'primary', name: wheelName, buildPath: `${outputRel}/${wheelName}` },
     { id: 'python-sdist', platform: 'python', kind: 'primary', name: sdistName, buildPath: `${outputRel}/${sdistName}` },
   ];
@@ -212,6 +258,11 @@ function buildManifest({ pkg, project, tag, version, notes, sources, requireInst
       installerVerification: 'release/windows-installer-<version>.json',
       portableExePath: `${outputRel}/${portableName}`,
       portableVerification: 'release/windows-portable-<version>.json',
+    },
+    macos: {
+      dmgPath: `${outputRel}/${macDmgName}`,
+      zipPath: `${outputRel}/${macZipName}`,
+      mediaToolsScript: 'scripts/fetch-mac-media-tools.sh',
     },
     warnings,
   };
@@ -240,7 +291,9 @@ function main() {
   const errors = [];
   const warnings = [];
   let pkg = null;
+  let desktopLock = null;
   let project = null;
+  let uvLockVersion = null;
   let cliVersion = null;
   let changelogText = null;
 
@@ -250,9 +303,22 @@ function main() {
     errors.push(`无法读取/解析 desktop/package.json：${error.message}`);
   }
   try {
+    desktopLock = JSON.parse(readRepoFile('desktop/package-lock.json'));
+  } catch (error) {
+    errors.push(`无法读取/解析 desktop/package-lock.json：${error.message}`);
+  }
+  try {
     project = parsePyproject(readRepoFile('pyproject.toml'));
   } catch (error) {
     errors.push(`无法读取/解析 pyproject.toml：${error.message}`);
+  }
+  try {
+    uvLockVersion = parseUvLockPackageVersion(readRepoFile('uv.lock'), project?.name || 'buct-smartclass');
+    if (!uvLockVersion) {
+      errors.push(`uv.lock 中未找到根包 ${project?.name || 'buct-smartclass'} 的 version 定义`);
+    }
+  } catch (error) {
+    errors.push(`无法读取/解析 uv.lock：${error.message}`);
   }
   try {
     const matches = [...readRepoFile('smartclass.py').matchAll(/^CLI_VERSION\s*=\s*(["'])([^"']+)\1\s*(?:#.*)?$/gm)];
@@ -269,11 +335,14 @@ function main() {
   }
 
   const desktopVersion = typeof pkg?.version === 'string' ? pkg.version : null;
+  const desktopLockVersion = typeof desktopLock?.version === 'string' ? desktopLock.version : null;
+  const desktopLockRootVersion = typeof desktopLock?.packages?.['']?.version === 'string' ? desktopLock.packages[''].version : null;
   const projectVersion = typeof project?.version === 'string' ? project.version : null;
   const rawTag = options.tag !== null ? options.tag.trim() : (desktopVersion ? `v${desktopVersion}` : null);
 
   if (!desktopVersion) errors.push('desktop/package.json 缺少 version 字段');
   else if (!SEMVER_PATTERN.test(desktopVersion)) errors.push(`desktop/package.json version 不是受支持的语义化版本：${desktopVersion}`);
+  if (!desktopLockVersion) errors.push('desktop/package-lock.json 缺少顶层 version 字段');
   if (!projectVersion) errors.push('pyproject.toml [project].version 缺失');
   if (!cliVersion) errors.push('smartclass.py CLI_VERSION 缺失');
   if (!rawTag || !TAG_PATTERN.test(rawTag)) {
@@ -281,8 +350,17 @@ function main() {
   } else if (desktopVersion && rawTag !== `v${desktopVersion}`) {
     errors.push(`tag ${rawTag} 与 desktop/package.json version ${desktopVersion} 不一致（应为 v${desktopVersion}）`);
   }
+  if (desktopLockVersion && desktopVersion && desktopLockVersion !== desktopVersion) {
+    errors.push(`desktop/package-lock.json version ${desktopLockVersion} 与 desktop/package.json version ${desktopVersion} 不一致`);
+  }
+  if (desktopLockRootVersion && desktopVersion && desktopLockRootVersion !== desktopVersion) {
+    errors.push(`desktop/package-lock.json packages[""].version ${desktopLockRootVersion} 与 desktop/package.json version ${desktopVersion} 不一致`);
+  }
   if (projectVersion && desktopVersion && projectVersion !== desktopVersion) {
     errors.push(`pyproject.toml [project].version ${projectVersion} 与 desktop/package.json version ${desktopVersion} 不一致`);
+  }
+  if (uvLockVersion && desktopVersion && uvLockVersion !== desktopVersion) {
+    errors.push(`uv.lock 包 ${project?.name || 'buct-smartclass'} version ${uvLockVersion} 与 desktop/package.json version ${desktopVersion} 不一致`);
   }
   if (cliVersion && desktopVersion && cliVersion !== desktopVersion) {
     errors.push(`smartclass.py CLI_VERSION ${cliVersion} 与 desktop/package.json version ${desktopVersion} 不一致`);
@@ -326,13 +404,17 @@ function main() {
 
   const sources = {
     desktopPackage: 'desktop/package.json',
+    desktopLock: 'desktop/package-lock.json',
     pythonProject: 'pyproject.toml',
+    uvLock: 'uv.lock',
     cli: 'smartclass.py',
     changelog: 'CHANGELOG.md',
     tag: rawTag,
     changelogFound,
     desktopVersion,
+    desktopLockVersion,
     projectVersion,
+    uvLockVersion,
     cliVersion,
   };
 
@@ -366,16 +448,20 @@ function main() {
   }
 
   console.log(`Release preflight OK: ${manifest.tag} (version ${manifest.version})`);
-  console.log(`  desktop/package.json: ${sources.desktopVersion}`);
-  console.log(`  pyproject.toml:       ${sources.projectVersion}`);
-  console.log(`  smartclass.py:        ${sources.cliVersion}`);
-  console.log(`  CHANGELOG.md:         ${sources.changelogFound ? `## [${desktopVersion}]` : 'missing'}`);
-  console.log(`  release notes:        ${manifest.releaseNotes.source}`);
-  console.log('  Windows build script: dist:win (portable EXE + NSIS installer + green ZIP)');
-  console.log(`  NSIS installer:       ${manifest.assets.find((asset) => asset.id === 'windows-installer')?.buildPath}`);
-  console.log(`  portable EXE:         ${manifest.assets.find((asset) => asset.id === 'windows-portable')?.buildPath}`);
-  console.log(`  green ZIP fallback:   ${manifest.assets.find((asset) => asset.id === 'windows-zip')?.buildPath}`);
-  console.log(`  checksum file:        ${manifest.checksumFile}`);
+  console.log(`  desktop/package.json:      ${sources.desktopVersion}`);
+  console.log(`  desktop/package-lock.json: ${sources.desktopLockVersion}`);
+  console.log(`  pyproject.toml:            ${sources.projectVersion}`);
+  console.log(`  uv.lock:                   ${sources.uvLockVersion}`);
+  console.log(`  smartclass.py:             ${sources.cliVersion}`);
+  console.log(`  CHANGELOG.md:              ${sources.changelogFound ? `## [${desktopVersion}]` : 'missing'}`);
+  console.log(`  release notes:             ${manifest.releaseNotes.source}`);
+  console.log('  Windows build script:      dist:win (portable EXE + NSIS installer + green ZIP)');
+  console.log(`  NSIS installer:            ${manifest.assets.find((asset) => asset.id === 'windows-installer')?.buildPath}`);
+  console.log(`  portable EXE:              ${manifest.assets.find((asset) => asset.id === 'windows-portable')?.buildPath}`);
+  console.log(`  green ZIP fallback:        ${manifest.assets.find((asset) => asset.id === 'windows-zip')?.buildPath}`);
+  console.log(`  macOS arm64 DMG:           ${manifest.assets.find((asset) => asset.id === 'macos-dmg')?.buildPath}`);
+  console.log(`  macOS arm64 ZIP:           ${manifest.assets.find((asset) => asset.id === 'macos-zip')?.buildPath}`);
+  console.log(`  checksum file:             ${manifest.checksumFile}`);
   console.log('  expected release assets:');
   for (const asset of manifest.assets) console.log(`    - ${asset.name} (${asset.platform}/${asset.kind})`);
   for (const entry of manifest.legal) console.log(`    - ${entry.name} (repository legal file)`);

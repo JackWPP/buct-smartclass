@@ -4,13 +4,29 @@
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-31
+
 ### Added
 
-- 新增“打开的书本 + 播放按钮”矢量标识、合成双视角与复习截图、六页小红书连载、朋友圈宣传图及 README 横幅，提供 `render-brand.mjs`、`capture-promo.mjs`、`capture-cli-promo.mjs`、`render-promo.mjs` 串行生成流程和分享文案；采用无二维码布局。CLI 页使用真实 `sc study list/export` 输出和实际生成的 Markdown 展示 Agent 知识库。
+- **纯音频虚拟 MP4 直取与零缓存转写（`/stream-audio/`）**：新增纯 JS `mp4-audio-extractor.js`，直接解析远端 MP4 的 `moov`/`stco`/`co64` 音轨偏移表并重建紧凑纯音频流送入转写，常规课程仅拉取约 **2.4% 流量**（省流 ~97.6%）、**0 本地 MP4 缓存落盘**、转写完成或取消后自动清理临时 WAV；内置首包 `multipart/byteranges` 逐字节一致性自检与小分片宏合并自适应调度，兼容智慧课堂不同 VOD 节点的限速与边界特性。
+- **PI Agent Runtime 内核与“一次课”多模态知识体系化**：新增 `pi-agent-runtime.js`、`visual-evidence-collector.js`、`weekly-synthesis-service.js` 与 `knowledge-vault.js`，以**一次课（连堂 2–4 节）**为第一主单元，融合全部课节转写、`VGA` 课件与 `Video1` 板书实拍帧，生成含章节讲义、跨讲概念图谱、公式推导、考前自测、术语表与可点击内联证据锚点的本地 Markdown 知识库（`vault/`）与 SQLite `knowledge_docs` 索引。
+- **VideoAgent 式免下载双机位抽帧与实时按需抓帧**：在线课程无需下载视频，通过 HTTP Range `-noaccurate_seek -ss` 前置跳转按需抽取 `VGA` 与 `Video1` 关键帧，结合 16×16 RGB 感知去重与 RAM 头部缓存大幅削减带宽；向 PI Agent 开放 `capture_video_frame` 实时补帧工具，遇到关键公式或板书推导时现场按时间戳抓取高清单帧送 VLM 核验。
+- **暖纸墨韵旗舰主界面与校园网核心体验**：正式将暖纸墨韵（`course-library`）设为默认主界面；新增 **7 天交互课表（`#/timetable`）**（直连官方 `/SchoolYear/Select` 学期与 BUCT 错峰作息节次、每卡代表一次课、支持一键连播/整次课下载/PI 总结）、**双画面同步回放**（单画面/画中画/并排对照/一键互换）、**本地知识库（`#/vault`）** 与跨课程 `Cmd/Ctrl+K` 全局检索。
+- **Agent-native 可安装 Node CLI 与内置 MCP Server（`buct-sc`）**：新增 `cli/` 独立包与 `scripts/install-node-cli.{ps1,sh}`，支持终端扫码登录、`doctor`、`whoami`、`courses --by-day/--by-week`、`timetable`、`inspect`、`study`、`pipeline` 以及标准 stdio MCP Server（`buct-sc mcp`），向第三方 Agent 安全暴露课程、课表、转写与知识库。
+- **全格式学习包导出与品牌视觉重构**：`study-cli` 与 MCP 完整打通一次课 `knowledge_docs` 的 `markdown`（自动拷贝配图）、`obsidian`（专属 YAML frontmatter 与 Callouts）、`json`、`DEFLATE zip`（含 `index.md`、`obsidian.md`、`mindmap.md`、逐节 `.vtt`/`.srt` 与图片资产）4 种导出；同步重绘暖纸墨韵矢量图标、1024×1024 Retina 图标、7 尺寸 `.ico` 与全套宣传素材。
+- **Windows x64 + macOS arm64 双平台自动构建与发布**：恢复并加固 GitHub Actions CI & Release 双端流水线，同时发布 Windows 安装版（NSIS 自定义目录）、便携单文件 EXE、绿色 ZIP、macOS arm64 DMG/ZIP、Python wheel/sdist 及统一 `SHA256SUMS` 与构建证明。
 
 ### Changed
 
-- macOS 13+ Apple Silicon 本地包对齐 0.6.0：打包后检查 TinyASR WASM、SenseVoice/`sherpa-onnx-darwin-arm64` 解包文件和内置 FFmpeg/FFprobe；ASR 子进程在 macOS 上同样降低优先级。发行产物仍由维护者本地构建与分发。
+- **SenseVoice 本地多核提速与转写清洗**：解除本地 SenseVoice 默认单线程与 2 线程硬上限（8 核及以上自动扩展至 4 线程，实测 49 分钟课程提速 2.36×）；新增 `<|...|>` 特殊标记清洗、短语气词过滤、跨窗去重与短句合并，句段数量精简约 45%–52%。
+- **PI Agent 长课上下文压缩与截断自愈**：新增无损传输层消息压缩、4 路并发只读工具调度、默认输出上限提升至 16384（遇截断自动升至 32768 并拆分重试）、中途空响应原生重试与重复章节拦截，3 课时多模态总结累计 Token 下降 54.6%、轮次减少近半。
+- **长程批量任务稳定性升级**：`PipelineService` 新增运行期 8 分钟自动会话保活心跳、取消/暂停即时中断与进度归零、`transcribeOnly` 自动落盘 SQLite `ai_states`、流式会话句柄严格关闭（0 泄漏），通过两门课 12 课时（约 9 小时）含暂停恢复与模拟崩溃重启的端到端压测。
+
+### Fixed
+
+- **修复第二教学楼 C/D 栋 19.2% 课程时长翻倍问题（JS + Python 双端）**：自动识别并去重 `ResourceMode: 1` 与 `ResourceMode: 0` 重复录播分段，准确还原 45 分钟单节时长并避免重复下载与转写；跳过已过期 404 的冗余分段。
+- **修复 macOS 第二实例启动卡死与 App Translocation 兼容**：`desktop/main.js` 在非 Windows 平台改用 `fs.lstatSync` 检测 Chromium `SingletonLock` 软链；`tinyasr-worker.js` 改用 `require.main === module` 避免 `/var` → `/private/var` 路径不匹配；修复 `fetch-mac-media-tools.sh` 的 `otool -L` 非系统动态库检查，修复 `release.yml` macOS ad-hoc / Developer ID 签名分支配置与 Gatekeeper 提示。
+- **修复 Windows 打包、FFmpeg 取消锁竞争与 CLI/MCP 多项缺陷**：修复 `runProcess` 取消时不等子进程退出导致的 Windows `EPERM` 临时文件残留；修复 `buct-sc inspect`、`login` 二维码渲染、`vpn login` 密码回显、`mcp-server` 非对象 JSON 崩溃、`smartclass_get_session` 参数与路径脱敏，以及 `smartclass.py` 损坏会话报错与 `study help` 转发问题。
 
 ## [0.6.0] - 2026-12-30
 

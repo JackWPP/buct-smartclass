@@ -1,6 +1,6 @@
 {
   "name": "buct-smartclass-desktop",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "BUCT 智慧课堂播放与复习助手：课程下载、流媒体播放、本地 ASR、证据化总结与复习导出",
   "main": "main.js",
   "author": "Jack Wang",
@@ -28,12 +28,12 @@
     "dist:win:installer": "electron-builder --win nsis --x64 --publish never --prepackaged ../release/win-unpacked",
     "release:win": "pwsh -NoProfile -File ../scripts/build-windows-release.ps1",
     "prepack:mac": "sh ../scripts/fetch-mac-media-tools.sh",
-    "pack:mac": "electron-builder --mac dir --arm64 --publish never && node ../scripts/verify-macos-package.mjs --app \"../release/mac-arm64/BUCT SmartClass.app\"",
+    "pack:mac": "npm run build:ui && electron-builder --mac dir --arm64 --publish never -c.mac.identity=- && node ../scripts/verify-macos-package.mjs --app \"../release/mac-arm64/BUCT SmartClass.app\"",
     "predist:mac": "sh ../scripts/fetch-mac-media-tools.sh",
-    "dist:mac": "electron-builder --mac --arm64 --publish never && node ../scripts/verify-macos-package.mjs --app \"../release/mac-arm64/BUCT SmartClass.app\" --dist-dir ../release",
+    "dist:mac": "npm run build:ui && electron-builder --mac --arm64 --publish never -c.mac.identity=- && node ../scripts/verify-macos-package.mjs --app \"../release/mac-arm64/BUCT SmartClass.app\" --dist-dir ../release",
     "benchmark:media": "node ../scripts/media-baseline.mjs",
     "benchmark:study": "node ../scripts/study-real-course.mjs",
-    "test": "node --test --test-concurrency=1 tests/core.test.js tests/webvpn.test.js tests/library.test.js tests/summary.test.js tests/summary-evidence.test.js tests/model-providers.test.js tests/transcription-service.test.js tests/study-document.test.js tests/study-pipeline.test.js tests/study-export.test.js tests/upstream-fixture.test.js tests/fetch-scheduler.test.js tests/media-cache-service.test.js tests/media-engine-repository.test.js tests/media-library-repository.test.js tests/content-repository.test.js tests/screenshot-service.test.js tests/download-manager-v2.test.js tests/player-view-model.test.js tests/multi-view-stream.test.js tests/media-cache-multiview.test.js tests/timeline-frame-service.test.js tests/study-cli.test.js tests/online-study-input.test.js tests/online-study-flow.test.js tests/online-frames.test.js tests/vision-fallback.test.js tests/visual-summary-fallback.test.js tests/sensevoice-sidecar.test.js tests/study-truncation.test.js tests/alignment-batches.test.js tests/tinyasr.test.js tests/tinyasr-sidecar.test.js tests/asr-provider-check.test.js tests/aggregation-day.test.js tests/session-timeline.test.js tests/media-cache-nocache.test.js tests/pipeline-service.test.js tests/wav-streaming.test.js tests/asr-reliability.test.js tests/perf-optimizations.test.js tests/pi-agent-runtime.test.js tests/weekly-synthesis.test.js tests/campus-ux.test.js"
+    "test": "node --test --test-concurrency=1 tests/core.test.js tests/webvpn.test.js tests/library.test.js tests/summary.test.js tests/summary-evidence.test.js tests/model-providers.test.js tests/transcription-service.test.js tests/study-document.test.js tests/study-pipeline.test.js tests/study-export.test.js tests/upstream-fixture.test.js tests/fetch-scheduler.test.js tests/media-cache-service.test.js tests/media-engine-repository.test.js tests/media-library-repository.test.js tests/content-repository.test.js tests/screenshot-service.test.js tests/download-manager-v2.test.js tests/player-view-model.test.js tests/multi-view-stream.test.js tests/media-cache-multiview.test.js tests/timeline-frame-service.test.js tests/study-cli.test.js tests/online-study-input.test.js tests/online-study-flow.test.js tests/online-frames.test.js tests/vision-fallback.test.js tests/visual-summary-fallback.test.js tests/sensevoice-sidecar.test.js tests/study-truncation.test.js tests/alignment-batches.test.js tests/tinyasr.test.js tests/tinyasr-sidecar.test.js tests/asr-provider-check.test.js tests/aggregation-day.test.js tests/session-timeline.test.js tests/media-cache-nocache.test.js tests/mp4-audio-extractor.test.js tests/pipeline-service.test.js tests/wav-streaming.test.js tests/asr-reliability.test.js tests/perf-optimizations.test.js tests/pi-agent-runtime.test.js tests/weekly-synthesis.test.js tests/visual-evidence-online.test.js tests/campus-ux.test.js"
   },
   "dependencies": {
     "ffmpeg-static": "5.3.0",
@@ -118,6 +118,11 @@
         }
       ],
       "icon": "assets/icon.ico",
+      "signExts": [
+        ".exe",
+        ".dll",
+        ".node"
+      ],
       "signtoolOptions": {
         "signingHashAlgorithms": [
           "sha256"
@@ -169,7 +174,6 @@
       "artifactName": "BUCT-SmartClass-${version}-macOS-${arch}.${ext}",
       "category": "public.app-category.education",
       "minimumSystemVersion": "13.0",
-      "identity": "-",
       "hardenedRuntime": false,
       "gatekeeperAssess": false,
       "notarize": false,
