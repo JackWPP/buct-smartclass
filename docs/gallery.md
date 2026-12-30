@@ -1,162 +1,127 @@
-# 产品图库
+# 产品图库 · Paper & Ink
 
-[← 返回文档中心](README.md) · [用户指南](user-guide.md) · [项目主页](../README.md)
+[← 返回项目主页](../README.md) · [用户指南](user-guide.md) · [分享文案](promo.md)
 
-## 当前版本：播放器与复习助手
+本版图库来自**真实 React 纸墨界面**，由 `scripts/capture-promo.mjs` 在隔离 BrowserWindow 中加载生产页面与合成 API 数据后捕获。课程、教师字段、教室、日期、进度、笔记、自测、任务和人物均为合成内容；没有校园账号、Cookie、学号、真实姓名或私有课堂画面。
 
-以下三张来自 **0.6.0 真实 Electron 界面**，使用合成课程和明确标注的复习示例。双视角视频、复习问答状态与证据图片均实际加载生成，不包含真实账号、真实人物或私有课程数据。
+## 1. 我的课程
 
-### 1. 聚合双视角与同步播放
+![纸墨风课程库](assets/promo/sources/courses.png)
 
-![聚合双视角播放器](assets/promo/sources/player.png)
+- 课程按名称与教师聚合，列表呈现讲数、天数、当前课时、进度、标签和本地状态。
+- 支持搜索、进度筛选、标签筛选、排序、列表 / 网格视图、收藏与继续学习。
+- 浅色纸面、`#141513` 墨色文字、1px 分隔线和植物青柠标记与桌面旗舰 UI 一致。
 
-- 课件大画面与教师小窗同步显示，可切换单视角、聚合、等分对照并交换主次画面。
-- 截图中的两路视频均实际解码加载，教师为矢量人物，课件为合成示例。
-- 播放进度、倍速、AB 循环、标签与复习工作台使用真实控件，保留完整控制栏。
+## 2. 按天课程与极简播放器
 
-### 2. 自测问答与可回跳依据
+![按天课程目录与播放器](assets/promo/sources/player.png)
 
-![自测问答与复习依据](assets/promo/sources/study.png)
+- 同一天的三节课自动归为一组，直接看到课时数与总时长。
+- 日期组提供 **连播 / 下载 / 总结**，无需逐节重复操作。
+- 播放控制包含倍速、A/B 循环、音量、课件 / 教师视角切换与全屏；下方连接五页签学习工作台。
+- 视频是本地生成的合成课件，截图前会等待真实解码完成和加载层消失。
 
-- 问题和答案清晰展示，可查看对应原句或课件帧，并标记“已掌握 / 再复习”。
-- 图中的复习状态通过生产接口写入隔离的 SQLite 数据目录，不是后期叠加的文字。
-- 支持全文搜索、逐句回跳、单课追问，以及 Markdown、Obsidian、完整学习包、SRT/VTT 和 Markmap 导出。
-- 独立的真实长课验收另取得 14 个章节、35 个知识点、32 道自测题，零降级节点；该指标与合成界面示例分开说明。
+## 3. AI 导读与证据关键帧
 
-### 3. 课件画面证据
+![AI 导读、知识点和证据关键帧](assets/promo/sources/study.png)
 
-![课件画面证据](assets/promo/sources/evidence.png)
+- 导读组织概览、知识点、课堂时间线、术语与限制说明。
+- `F001` / `F002` 是真实读取的合成课件帧，`T001` 等是带时间的原句编号。
+- 点击证据可回到对应播放位置；AI 内容仍需与课堂原文核对。
 
-- 课件帧由生产截图服务从合成视频的第 4 秒实际提取，不是播放器控制条截图。
-- 证据图、转写、总结和个人笔记可保存在本机数据目录与 SQLite，未完整下载课程时也能生成。
-- 多段课程按实际分段长度采样并精确取帧，导出时使用包内相对资源。
+## 4. 笔记、截图与课时标签
 
-### 4. 收藏、标签与续播
+![时间点笔记、课堂截图和课时标签](assets/promo/sources/notes.png)
 
-![收藏、标签与继续播放](assets/promo/sources/courses.png)
+- 笔记与截图共享当前播放时间，可从记录回跳源画面。
+- 截图不是播放器控制条，而是视频源画面的合成课件内容。
+- 标签用于课程库筛选与搜索，收藏课程和收藏单节录播互不影响。
 
-- 三张真实课程卡片显示收藏状态、重点/待复习/难点标签和继续播放入口。
-- 收藏和标签通过生产接口写入隔离的 SQLite 数据目录，不是后期叠加的徽章。
-- 支持在线课程、已下载、已缓存和收藏筛选，便于按复习需要组织内容。
+## 5. 可搜索逐字稿
 
-### 5. 下载与断点续传
+![逐字稿与句级时间](assets/promo/sources/transcript.png)
 
-![下载与断点续传](assets/promo/sources/downloads.png)
+- 显示证据 ID、起止时间与逐句文本，支持关键词过滤和跟随播放。
+- 本地 TinyASR / SenseVoice 可提供句级时间；云端块级时间与本地校订模式在数据中明确区分。
+- 可导出 SRT / WebVTT，或交给 CLI 继续检索。
 
-- 下载管理展示已完成、已暂停与失败任务，进度条和当前文件进度来自实际界面。
-- 暂停与失败记录保留已有进度，可继续下载；普通下载和播放缓存分开管理。
-- 图片中的保存位置使用 `D:/Courses/Demo` 演示路径，不包含本机用户名或真实下载目录。
+## 6. 交互思维导图
 
-### 6. 可搜索逐字稿与句级时间
+![可折叠思维导图](assets/promo/sources/mindmap.png)
 
-![可搜索逐字稿](assets/promo/sources/transcript.png)
+- 分支可展开、折叠；带时间的节点可回跳。
+- 导图与导读、自测、逐字稿来自同一份合成学习结果，不是后期叠加的装饰图。
+- 支持 Markmap Markdown、SVG 和 PNG 导出。
 
-- 真实搜索“根节点”后显示 2 / 3 句结果，保留 T001、T002 证据 ID 和时间按钮。
-- 支持按句搜索、原句回跳、SRT 和 VTT 导出，句级与块级时间明确区分。
-- 本地 TinyASR / SenseVoice 可用于离线转写，DeepSeek 校订保留本地时间轴。
+## 7. 自测卡与课程问答
 
-### 7. 思维导图与复习路径
+![自测卡、答案与依据](assets/promo/sources/review.png)
 
-![思维导图与复习路径](assets/promo/sources/mindmap.png)
+- 自测卡显示答案与 `T…` / `F…` 依据，并记录“已掌握 / 再复习”。
+- 课程追问优先检索已有转写与总结，模型引用不可信时应保留原文与限制说明。
+- 图为明确标注的合成复习示例，不冒充真实模型基准结果。
 
-- 三个分支展示先序遍历、中序遍历和复习路径，来自真实 Markmap 渲染。
-- 节点文字与连线在布局稳定后捕获，避免过渡阶段的节点重叠。
-- 支持节点折叠、缩放、回跳，以及 Markmap、SVG 和 PNG 导出。
+## 8. 统一任务与夜间批处理
 
-### 8. CLI 与 Agent 知识库
+![统一下载、缓存与批量流水线](assets/promo/sources/tasks.png)
 
-![CLI 与 Agent 知识库](assets/promo/sources/cli.png)
+- 下载、分块缓存、转写、总结和导出统一展示，不再分散在多个队列。
+- `免下载流式` 标记对应 `stream-no-cache`：在线按需读取音频与关键帧，不要求先保存整课。
+- 日期组可一次创建多课时批处理，支持暂停、恢复、取消、失败重试和缓存清理。
 
-- 实际执行 `sc study list` 和 `sc study export`，展示转写句段、证据图片和导出统计。
-- Markdown 由生产导出模块真实生成，包含课程概览、核心知识点、章节与证据 ID。
-- 其他 Agent 可通过 `sc study list/show/export` 复用桌面端成果，继续组建整门课知识库。
+## 9. 课件证据源帧
 
-## 历史界面：合成演示数据
+![合成课件证据帧](assets/promo/sources/evidence.png)
 
-以下截图沿用旧版真实界面，课程、教师、时间、路径、进度、账号和 WebVPN 状态均为合成演示，二维码已失效。它们用于说明仍然保留的课程库和下载能力；播放器、标签、数据存储与 AI 功能以当前版本和上面的截图为准。
+- 1280×720 合成课件由 `render-brand.mjs` 生成，同时用于视频与 `F001` 证据图。
+- 采用与品牌一致的纸面、墨色、青柠色和细线，不使用真实课件或真实人物。
 
-### 9. 课程库 · 首页
+## 10. CLI 与外部 Agent 知识库
 
-![课程库首页](assets/screenshot-courses.webp)
+![纸墨风 CLI 学习成果查询与导出](assets/promo/sources/cli.png)
 
-支持课程搜索、排序、收藏、分批加载、导入 CLI 会话和下载目录管理。当前版本的“学习中心”是默认主入口，在线课程与本地媒体在这里统一组织。
+- `capture-cli-promo.mjs` 实际执行 `sc study list` 与 `sc study export`，再使用真实 JSON / Markdown 输出渲染纸墨终端。
+- 其他 Agent 可通过 `sc study list/show/export` 复用转写、总结、证据和笔记，输出 Markdown、Obsidian、JSON 或完整学习包。
+- 支持 shell 工具的 MCP 客户端可调用 CLI；**本仓库不内置 MCP Server**。学习接口不读取会话或 API Key。
 
-### 10. 即时搜索 · 筛选结果
+## 宣传成品与尺寸
 
-![即时搜索](assets/screenshot-search.webp)
+| 用途 | 文件 | 尺寸 |
+|---|---|---|
+| README 横幅 | `readme-banner.jpg` | 1600×800（2:1） |
+| 小红书 01 · 按天课程封面 | `xiaohongshu-01-cover.png` | 1242×1656（3:4） |
+| 小红书 02 · 连播与极简播放器 | `xiaohongshu-02-player.png` | 1242×1656（3:4） |
+| 小红书 03 · 五页签 AI 工作台 | `xiaohongshu-03-asr.png` | 1242×1656（3:4） |
+| 小红书 04 · 统一任务与夜间批处理 | `xiaohongshu-04-review.png` | 1242×1656（3:4） |
+| 小红书 05 · 思维导图、自测与问答 | `xiaohongshu-05-evidence.png` | 1242×1656（3:4） |
+| 小红书 06 · CLI + Agent 知识库 | `xiaohongshu-06-agent.png` | 1242×1656（3:4） |
+| 朋友圈 01 · 按天连播 | `moments-01-player.png` | 1080×1080 |
+| 朋友圈 02 · 证据化复习 | `moments-02-review.png` | 1080×1080 |
 
-按课程名、教师、教室或标签即时筛选，支持一键清空和键盘导航。
+成品统一使用纸白 / 米白表面、墨色排版、植物青柠和 1px 细线；仅 Agent 页使用规范中的深墨色主题。无蓝紫渐变、重投影、二维码或真实个人信息。
 
-### 11. 我的收藏
+## 重新生成
 
-![我的收藏](assets/screenshot-favorites.webp)
+```bash
+node scripts/render-brand.mjs
+node scripts/capture-promo.mjs
+node scripts/capture-cli-promo.mjs
+node scripts/render-promo.mjs
 
-收藏可跨页面筛选，当前版本持久化到 SQLite；取消收藏不会删除任何下载文件。
+# 单张重建
+node scripts/render-promo.mjs --only xiaohongshu-01-cover
+```
 
-### 12. 录播详情 · 主画面
+- `render-brand.mjs`：品牌 SVG、1024px 文档图标、512px 应用图标、16/24/32/48/64/128/256 多尺寸 ICO、favicon、合成课件帧与本地视频。
+- `capture-promo.mjs`：真实纸墨 UI + 隔离合成 API；`capture-docs.mjs` 是同一管线的兼容入口，不连接真实账号。
+- `capture-cli-promo.mjs`：真实 CLI 查询与导出，输入仍为合成学习成果。
+- `render-promo.mjs`：检查图片加载、文字横向溢出和元素画布越界，并输出固定尺寸成品。
 
-![录播详情 - 主画面](assets/screenshot-detail.webp)
+依赖项目已有 Electron、FFmpeg 和系统 CJK 字体，不使用专有 HEYTEA 字体，不需要 Pillow。生成后仍须逐张检查文字、裁切、加载状态和隐私信息。
 
-详情面板展示分段、轨道、文件数和实际探测体积，可直接播放、仅缓存或加入普通下载队列。
+## 隐私维护
 
-### 13. 录播详情 · 课件录屏优先
-
-![录播详情 - 课件录屏优先](assets/screenshot-detail-vga.webp)
-
-课件录屏缺失的分段回退主画面。当前播放器进一步利用两条原始轨道，不再要求先合并成单个视频。
-
-### 14. 下载管理 · 状态总览
-
-![下载管理 - 状态总览](assets/screenshot-downloads.webp)
-
-队列显示进行中、已暂停、已完成与排队状态，区分普通下载和播放缓存，互不误删。
-
-### 15. 实时下载 · 速度与进度
-
-![实时下载进度](assets/screenshot-downloading.webp)
-
-实时显示速度、百分比、预计剩余时间和文件序号；支持暂停、断点续传、失败恢复和时长校验。
-
-### 16. 下载完成 · 打开与播放
-
-![下载完成记录](assets/screenshot-completed.webp)
-
-完成后可播放、定位文件或移除记录；“移除记录”不删除视频文件。
-
-### 17. 扫码登录
-
-![扫码登录页](assets/screenshot-login.webp)
-
-手机扫码确认，二维码过期自动刷新；会话由系统安全存储加密保存，不保存账号密码。
-
-### 18. 校外访问 · WebVPN
-
-![校外访问 · WebVPN 设置弹窗](assets/screenshot-webvpn.webp)
-
-支持统一身份认证、短信二次认证和浏览器 ticket 导入。认证后课程接口、录播解析、在线播放和下载均可使用 WebVPN。
-
-## 分享与宣传素材
-
-`docs/assets/promo/` 提供可直接用于分享的成品图，统一使用新矢量标识、0.6.0 真实界面与合成课程，不包含二维码。可直接复制的 [小红书与朋友圈文案](promo.md) 也已提供：
-
-| 页码 / 用途 | 文件与尺寸 |
-|---|---|
-| README 横幅 | `readme-banner.jpg`，1600×640 |
-| 小红书 01 · 复习库封面 | `xiaohongshu-01-cover.png`，1242×1656（3:4） |
-| 小红书 02 · 双视角播放 | `xiaohongshu-02-player.png`，1242×1656（3:4） |
-| 小红书 03 · ASR 与总结 | `xiaohongshu-03-asr.png`，1242×1656（3:4） |
-| 小红书 04 · 收藏标签下载 | `xiaohongshu-04-review.png`，1242×1656（3:4） |
-| 小红书 05 · 证据化复习 | `xiaohongshu-05-evidence.png`，1242×1656（3:4） |
-| 小红书 06 · Agent 知识库 | `xiaohongshu-06-agent.png`，1242×1656（3:4） |
-| 朋友圈双视角 | `moments-01-player.png`，1080×1080 |
-| 朋友圈证据与导出 | `moments-02-review.png`，1080×1080 |
-
-在仓库根目录依次运行 `node scripts/render-brand.mjs`、`node scripts/capture-promo.mjs`、`node scripts/capture-cli-promo.mjs`、`node scripts/render-promo.mjs` 可重新生成，使用项目已有 Electron 和系统字体，不访问校园账号，也不需要 Pillow。`render-promo.mjs --only <名称>` 可单独生成某张。生成后仍需逐张检查文字、裁切和隐私信息。
-
-## 截图维护与隐私
-
-- 新版宣传与界面图使用合成课程和明确标注的复习示例；真实课程验收仅描述指标，不把合成示例冒充真实模型生成结果。
-- 新版播放器、复习和证据图由 `scripts/capture-promo.mjs` 从 0.6.0 真实 Electron 页面捕获；旧版课件图由 `scripts/capture-docs.mjs` 捕获，分别说明素材来源。
-- 旧版界面图统一使用 WebP；新版宣传图使用 PNG，README 横幅使用 JPEG，优先保证文字与课件清晰度。
-- 不提交真实姓名、学号、账号 ID、Cookie、ticket、有效二维码、学生正脸或私有课程画面。报告问题时应先遮盖这些信息。
-- 详细流程见 [开发与发布指南](development.md#7-文档与截图规范)。
+- 不提交真实姓名、学号、账号 ID、Cookie、ticket、有效二维码、学生正脸或私有课程画面。
+- 不把本机绝对路径、真实下载目录或真实 Release 验收数据带入合成截图。
+- 图库中的 AI 内容明确标为合成示例；真实模型指标只能在对应验收文档中单独陈述。
+- `docs/assets/promo/promo.zip` 不属于提交内容；`artifacts/`、`desktop/build/` 与测试数据目录保持 Git 忽略。

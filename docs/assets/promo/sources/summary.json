@@ -1,10 +1,10 @@
 {
   "title": "数据结构 · 树与图",
-  "overview": "用两个视角理解树的遍历，再把重点变成可以回跳、可以自测的复习资料。",
+  "overview": "用访问顺序理解树的遍历，再把原句、课件帧和个人笔记组织成可以回跳的复习路径。",
   "keyPoints": [
     "先序遍历先访问根节点",
-    "中序遍历适合检查有序结构",
-    "将算法步骤与课件帧关联复习"
+    "中序遍历遵循左、根、右",
+    "用画面与原句核对算法步骤"
   ],
   "keyPointItems": [
     {
@@ -14,13 +14,13 @@
       ]
     },
     {
-      "text": "中序遍历适合检查有序结构",
+      "text": "中序遍历遵循左、根、右",
       "evidence": [
         "T002"
       ]
     },
     {
-      "text": "将算法步骤与课件帧关联复习",
+      "text": "用画面与原句核对算法步骤",
       "evidence": [
         "F001",
         "T003"
@@ -95,7 +95,7 @@
     }
   ],
   "transcript": {
-    "engine": "demo",
+    "engine": "synthetic-demo",
     "timePrecision": "segment",
     "segments": [
       {
@@ -164,12 +164,12 @@
       "endMs": 12000
     }
   ],
-  "limitations": "",
+  "limitations": "本页面使用明确标注的合成学习内容，仅用于界面演示。",
   "meta": {
-    "model": "功能演示",
+    "model": "合成复习示例",
     "frameCount": 2,
     "transcriptUsed": true,
-    "createdAt": "2026-12-30T11:07:56.731Z"
+    "createdAt": "2026-09-15T08:00:00.000Z"
   },
   "mindmap": {
     "title": "树的遍历",
@@ -218,13 +218,13 @@
         ],
         "children": [
           {
-            "title": "双视角"
+            "title": "课件关键帧"
           },
           {
             "title": "原句回跳"
           },
           {
-            "title": "自测导出"
+            "title": "自测与导出"
           }
         ]
       }
