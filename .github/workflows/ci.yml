@@ -86,6 +86,9 @@ jobs:
       - name: Run desktop unit tests
         run: npm --prefix desktop test
 
+      - name: Run Node CLI and MCP tests
+        run: node --test cli/tests/*.test.js
+
   python:
     name: Python tests & package build
     runs-on: ubuntu-latest

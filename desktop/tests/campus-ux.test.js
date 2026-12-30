@@ -27,6 +27,26 @@ test('select school years with CSRF and flatten nested semesters into ISO dates'
   }]);
 });
 
+test('normalize BUCT SchoolYear/Select ChildList and SemeSterID/SemeSterName fields', async () => {
+  const client = new SmartClassClient();
+  client._json = async (url, options) => {
+    assert.equal(url, '/SchoolYear/Select');
+    assert.equal(options.csrf, true);
+    assert.match(options.referer, /CourseCenter\.aspx$/);
+    return { Value: [{
+      SchoolYearName: '2026-2027',
+      ChildList: [
+        { SemeSterID: 70981, SemeSterName: '1', StartTime: '2026-08-31 00:00:00', StopTime: '2027-01-17 23:59:59' },
+        { SemeSterID: 70982, SemeSterName: '2', StartTime: '2027-02-22 00:00:00', StopTime: '2027-07-04 23:59:59' },
+      ],
+    }] };
+  };
+  assert.deepEqual(await client.getSchoolYears(), [
+    { schoolYearName: '2026-2027', semesterId: '70982', semesterName: '第 2 学期', startDate: '2027-02-22', stopDate: '2027-07-04' },
+    { schoolYearName: '2026-2027', semesterId: '70981', semesterName: '第 1 学期', startDate: '2026-08-31', stopDate: '2027-01-17' },
+  ]);
+});
+
 test('offline term fallback ignores undated entries and separates long breaks', () => {
   const terms = catalogSemesters([...catalog, {}, { StartTime: '2026-04-13 10:40:00' }]);
   assert.deepEqual(terms.map(t => t.startDate), ['2026-12-21', '2026-04-13']);

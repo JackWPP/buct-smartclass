@@ -603,6 +603,9 @@ class SmartClassClient {
       } catch {
         throw new SmartClassError(`接口返回了无法解析的内容（${path}）。`);
       }
+      if (data && String(data.status) === '302' && /login\.aspx/i.test(String(data.localtion || data.location || ''))) {
+        throw new SessionExpired();
+      }
       if (data && data.Success === false) {
         const message = String(data.Message || '接口请求失败');
         if (attempt === 0 && csrf && message.includes('验证')) {
@@ -645,7 +648,10 @@ class SmartClassClient {
   }
 
   async getSchoolYears() {
-    const data = await this._json('/SchoolYear/Select', { csrf: true });
+    const data = await this._json('/SchoolYear/Select', {
+      csrf: true,
+      referer: `${this.baseUrl}/UserSpace/CourseCenter.aspx`,
+    });
     return normalizeSemesters(data.Value ?? data.Data ?? data);
   }
 
@@ -789,7 +795,7 @@ function publicInfo(info) {
 function normalizeSemesters(payload) {
   const list = value => {
     if (Array.isArray(value)) return value;
-    const rows = value?.Data || value?.Rows || value?.SchoolYears || value?.SchoolYearList;
+    const rows = value?.Value || value?.Data || value?.Rows || value?.SchoolYears || value?.SchoolYearList;
     return Array.isArray(rows) ? rows : [];
   };
   const date = value => {
@@ -802,15 +808,16 @@ function normalizeSemesters(payload) {
   const semesters = new Map();
   for (const year of list(payload)) {
     if (!year) continue;
-    const children = year.Semesters || year.SemesterList || year.SemesterInfos || year.SemesterDtos || year.Semester || year.Children;
+    const children = year.ChildList || year.Semesters || year.SemesterList || year.SemesterInfos || year.SemesterDtos || year.Semester || year.Children;
     for (const item of Array.isArray(children) ? children : [year]) {
       if (!item) continue;
       const startDate = date(item.StartDate || item.StartTime || item.BeginDate || item.BeginTime || item.startDate);
       const stopDate = date(item.StopDate || item.EndDate || item.EndTime || item.StopTime || item.stopDate || item.endDate);
       if (!startDate || stopDate < startDate) continue;
       const schoolYearName = String(item.SchoolYearName || year.SchoolYearName || year.SchoolYear || year.Name || year.schoolYearName || '');
-      const semesterName = String(item.SemesterName || item.semesterName || item.Name || '');
-      const semesterId = String(item.SemesterId ?? item.SemesterID ?? item.semesterId ?? item.ID ?? item.Id ?? item.Value ?? startDate);
+      const rawSemName = String(item.SemeSterName || item.SemesterName || item.semesterName || item.ShowName || item.Name || '');
+      const semesterName = /^\d+$/.test(rawSemName) ? `第 ${rawSemName} 学期` : rawSemName;
+      const semesterId = String(item.SemeSterID ?? item.SemesterId ?? item.SemesterID ?? item.semesterId ?? item.ID ?? item.Id ?? item.Value ?? startDate);
       semesters.set(startDate, { schoolYearName, semesterId, semesterName, startDate, stopDate });
     }
   }

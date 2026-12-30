@@ -2,12 +2,12 @@
   <img src="docs/assets/icon.png" width="84" alt="Classroom Recast 纸墨标识">
   <h1>BUCT 智慧课堂 · Classroom Recast</h1>
   <p><strong>把课堂录播，读成自己的知识。</strong></p>
-  <p>按天连播 · 五页签 AI 学习工作台 · 本地 / 云端转写 · CLI + Agent 知识库</p>
+  <p>周课表连堂聚合 · 纸墨双视角播放 · PI 单次课知识库 · Node CLI + MCP</p>
   <p>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.0-466A0A.svg" alt="License: MITNC-1.0"></a>
     <a href="https://github.com/JackWPP/buct-smartclass/releases/latest"><img src="https://img.shields.io/badge/Release-latest-141513.svg" alt="Latest release"></a>
     <a href="#下载与安装"><img src="https://img.shields.io/badge/Desktop-Windows%20%7C%20macOS-8BC41C.svg" alt="Windows and macOS desktop"></a>
-    <a href="smartclass.py"><img src="https://img.shields.io/badge/CLI-Python%203.10%2B-71736E.svg" alt="Python 3.10+ CLI"></a>
+    <a href="cli/"><img src="https://img.shields.io/badge/CLI%20%2B%20MCP-Node%2022%2B%20%7C%20Python%203.10%2B-71736E.svg" alt="Node CLI, MCP Server, and Python CLI"></a>
   </p>
   <p>
     <a href="https://github.com/JackWPP/buct-smartclass/releases/latest"><strong>下载最新版本</strong></a> ·
@@ -46,25 +46,23 @@ Classroom Recast 不只是下载器。它把**找课、看课、转写、整理�
 
 > AI 输出仅供复习参考。关键公式、数字、术语和结论应核对课堂原文与画面。
 
-## Agent-native 开放知识库
+## Agent-native 开放知识库（Node CLI + MCP）
 
-学习成果不只留在播放器里。桌面端把转写、章节、证据图、笔记与复习状态保存在本机；可安装 Python CLI 和 Agent Skill 让这些成果成为外部 AI 工具可复用的本地知识库。
+学习成果不只留在播放器里。桌面端通过嵌入式 **PI Agent Runtime** 将一次完整课（含连堂多节）的逐字稿、PPT 关键帧、老师板书截图与个人笔记合成结构化知识文档，持久化到本地 SQLite 与可移植 Markdown 知识库；外部 AI Agent 可通过**可安装 Node CLI（`buct-sc`）**、**内置 stdio MCP Server（`buct-sc mcp`）**或 Python CLI 直接访问：
 
 ```powershell
-# 发现已有学习成果（纯 JSON）
-.\sc.cmd study list --data-dir "<桌面 userData/data>"
+# 安装 Node CLI（含终端扫码、课表聚合与内置 MCP Server）
+.\scripts\install-node-cli.ps1
 
-# 读取完整原句、章节、证据、自测和笔记
-.\sc.cmd study show "<NewID>" --data-dir "<桌面 userData/data>"
-
-# 导出 Markdown / Obsidian / JSON / 完整 ZIP 学习包
-.\sc.cmd study export "<NewID>" --format obsidian --output "D:\vault\lesson.md" --data-dir "<桌面 userData/data>"
+# 查看课表聚合与本地知识库（纯 JSON 输出）
+buct-sc timetable --json
+buct-sc mcp config      # 输出可直接粘贴到 Claude / Codex / OpenCode / Cursor 的 MCP 配置
+buct-sc mcp             # 启动标准 stdio MCP Server
 ```
 
-- `list` / `show` 只读已有成果；`export` 只写指定输出文件与附件。
-- 不读取或解密会话、Cookie、WebVPN ticket、API Key，不重复调用 ASR 或 LLM。
-- Agent Skill 提供安装、后台扫码、只读校验和命令参考，见 **[Agent Skill 说明](docs/agent-skill.md)**。
-- **MCP 边界**：支持 shell / 进程工具的 MCP 客户端可以调用这套 CLI；本仓库当前不内置 MCP Server，不把 CLI 接口伪装成 MCP 服务。
+- **桌面端一键接入**：纸墨界面「知识库」页支持直接预览/检索全部 PI 知识文档（点击跨讲证据直跳精确秒数）、打开本地 Markdown 知识库目录、并一键复制 MCP 配置。
+- **隐私与只读边界**：CLI / MCP 查询工具只读已有学习成果，不读取或输出会话 Cookie、WebVPN ticket 或 API Key，不重复调用 ASR / LLM。
+- 详细命令与 Python CLI / Agent Skill 用法见 **[CLI 手册](docs/cli.md)** 与 **[Agent Skill 说明](docs/agent-skill.md)**。
 
 ## 下载与安装
 
