@@ -98,8 +98,10 @@ function Start-Launcher([int]$DebugPort = 0) {
 
 function Get-AppProcesses {
   return @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
-    ($_.Name -eq 'BUCT-SmartClass.exe' -or $_.Name -eq 'BUCT-SmartClass-Electron.exe') -and
-    $_.ExecutablePath -and $_.ExecutablePath.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)
+    if ($_.Name -ne 'BUCT-SmartClass.exe' -and $_.Name -ne 'BUCT-SmartClass-Electron.exe') { return $false }
+    if (-not $_.ExecutablePath) { return $false }
+    $exe = try { [IO.Path]::GetFullPath(([string]$_.ExecutablePath).Replace('"', '')) } catch { ([string]$_.ExecutablePath).Replace('"', '') }
+    $exe.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)
   })
 }
 

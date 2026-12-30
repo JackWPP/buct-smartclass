@@ -135,10 +135,15 @@ function Start-Portable([int]$DebugPort = 0) {
   return $item
 }
 
+function Normalize-LongPath([string]$p) {
+  if (-not $p) { return '' }
+  try { return [IO.Path]::GetFullPath($p.Replace('"', '')) } catch { return $p.Replace('"', '') }
+}
+
 function Get-CoreProcesses {
   $debugFlag = if ($script:activeDebugPort -gt 0) { "--remote-debugging-port=$($script:activeDebugPort)" } else { '' }
   $all = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | ForEach-Object {
-    $executable = ([string]$_.ExecutablePath).Replace('"', '')
+    $executable = Normalize-LongPath ([string]$_.ExecutablePath)
     $cmdLine = [string]$_.CommandLine
     if ($_.Name -eq 'BUCT-SmartClass-Electron.exe' -and $executable -and (
       ($script:runtimeRoot -and $executable.StartsWith($script:runtimeRoot, [StringComparison]::OrdinalIgnoreCase)) -or
@@ -149,11 +154,11 @@ function Get-CoreProcesses {
   if (-not $script:runtimeRoot -and $all.Count) {
     $primary = $all | Where-Object { -not $debugFlag -or ([string]$_.CommandLine).IndexOf($debugFlag, [StringComparison]::OrdinalIgnoreCase) -ge 0 } | Select-Object -First 1
     if ($primary) {
-      $script:runtimeRoot = [IO.Path]::GetFullPath((Split-Path -Parent $primary.ExecutablePath.Replace('"', ''))).TrimEnd('\')
+      $script:runtimeRoot = (Normalize-LongPath (Split-Path -Parent (Normalize-LongPath ([string]$primary.ExecutablePath)))).TrimEnd('\')
     }
   }
   return @($all | Where-Object {
-    -not $script:runtimeRoot -or $_.ExecutablePath.Replace('"', '').StartsWith($script:runtimeRoot, [StringComparison]::OrdinalIgnoreCase)
+    -not $script:runtimeRoot -or (Normalize-LongPath ([string]$_.ExecutablePath)).StartsWith($script:runtimeRoot, [StringComparison]::OrdinalIgnoreCase)
   })
 }
 
