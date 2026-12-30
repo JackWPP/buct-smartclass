@@ -172,7 +172,7 @@ npm run release:win   # -> ..\release\BUCT-SmartClass-<version>-portable.exe + �
 
 > Windows portable 需要可写、可执行的 TEMP；遇到 `Error writing temporary file` 时改用完整解压的绿色 ZIP。绿色版双击根目录 **`BUCT-SmartClass.exe`**；同目录 `BUCT-SmartClass-Electron.exe` 是内部核心，不要直接启动。原生启动器处理高完整性/UAC 环境，`Start-BUCT-SmartClass.cmd` 仅作备用。仓库内开发也可双击 `sc-gui.cmd`，它会优先查找最新 portable。
 
-Windows 一键构建需要 Node.js 24+；脚本兼容 PowerShell 7 与 Windows PowerShell 5.1（含中文 `.ps1` 保留 UTF-8 BOM）。某些 npm 配置会禁止安装脚本，导致 Electron 二进制缺失；此时执行 `node node_modules\electron\install.js`。推送 `v*` 标签或手动运行统一 **Release** 工作流可构建并发布 Windows portable EXE + 绿色 ZIP；环境、CI/CD、实际启动验收和签名细节见 **[开发与发布指南](docs/development.md)**。
+Windows 一键构建需要 Node.js 24+；脚本兼容 PowerShell 7 与 Windows PowerShell 5.1（含中文 `.ps1` 保留 UTF-8 BOM）。某些 npm 配置会禁止安装脚本，导致 Electron 二进制缺失；此时执行 `node node_modules\electron\install.js`。项目已停用 GitHub Actions，Release 由维护者本地构建、验收后通过 `gh release` 直接上传；环境、实际启动验收、签名与发布步骤见 **[开发与发布指南](docs/development.md)**。
 
 ### 方式 C：Python CLI
 

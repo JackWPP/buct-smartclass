@@ -302,7 +302,7 @@ Renderer（首屏立即读取 bootstrap 本地快照）
 - **下载与缓存任务**：主进程把引擎填充任务投影为现有 `media:cacheUpdate` 任务结构，支持暂停（取消排队并中止顺序填充）、继续与移除；已完成资源出现在媒体库并可离线播放。新入队的 `DownloadManager` 任务（`engineVersion=2`）改由同一引擎分块取流，完成后用 `exportPart` 写出单段或分段文件，再复用原有 FFmpeg concat 与时长校验；下载进行中可通过 `downloads:playbackSource` 边下边播。升级前已存在的旧任务和分块保留旧实现路径，继续使用 `.part` 断点续传。
 - **笔记与截图**：`notes`/`screenshots` 表只记录时间点、正文与索引；截图文件由主进程调用 FFmpeg 在源视频定位时间点生成 PNG，路径校验限定在 `<userData>/data/screenshots/`。渲染进程只拿令牌/索引和 data URL，不接触任意文件路径。
 - **AI 摘要**：`SummaryService` 为每次内容与配置签名建立稳定工作目录，场景抽帧、统一转写、画面笔记和知识块 Map 分别落盘复用；长课分层 Reduce，正式章节通过证据编号（`F###`/`T###`）计算并校验时间。摘要任务写入 `ai_jobs` 表；本地 SenseVoice 由独立低优先级 sidecar 执行，whisper.cpp 仍可经 `BUCT_WHISPER_CLI`/`BUCT_WHISPER_MODEL` 配置。
-- **发布**：CI 在 PR/main 上跑 Python、Windows/Ubuntu 桌面单元与 Windows 构包冒烟；标签发布由统一工作流汇集 Windows portable EXE、绿色 ZIP 和 CLI 包，不运行 macOS CI/CD。macOS 保留本地构建，详细见 [releasing.md](releasing.md) 与 [windows-startup.md](windows-startup.md)。
+- **发布**：项目已停用 GitHub Actions。Python/Node 测试、Windows EXE/ZIP 构建与真实验收均在维护者本机执行，使用 `gh release` 直接上传 portable EXE、绿色 ZIP 和 CLI 包。macOS 保留本地构建，详细见 [releasing.md](releasing.md) 与 [windows-startup.md](windows-startup.md)。
 
 - **自动路线恢复**：分块请求在连续网络失败后调用一次轻量 `onTransportFailure` 回调；主进程用 HEAD 探测校园直连，或验证已保存 WebVPN ticket，再切换 `webvpnEnabled`、通知渲染层并刷新媒体签名地址，随后重试原请求。两个方向都受 15 秒冷却保护，避免抖动。
 

@@ -2,7 +2,7 @@
 
 欢迎使用 **BUCT 智慧课堂 · Classroom Recast**。项目提供三种互补的使用方式：面向普通用户的 Electron 桌面端、面向自动化的 Python CLI，以及让 AI Agent 端到端执行流程的 Agent Skill。
 
-> 当前版本：**v0.6.0**。Windows 主产物为双击运行的 portable EXE，绿色 ZIP 为 TEMP 受限环境的回退，CLI 提供 wheel/sdist；macOS 由维护者本地生成 Apple Silicon DMG/ZIP，不走 GitHub CI/CD。Windows 签名与预发布状态以 Release 页面为准。启动、签名与发布流程见 [Windows 专项说明](windows-startup.md)。许可证：[MIT + NO CLAUDE（MITNC-1.0）](../LICENSE)
+> 当前版本：**v0.6.0**。Windows 主产物为双击运行的 portable EXE，绿色 ZIP 为 TEMP 受限环境的回退，CLI 提供 wheel/sdist；macOS 由维护者本地生成 Apple Silicon DMG/ZIP。项目已停用 GitHub Actions，所有发行产物由维护者本地构建、验收并上传。Windows 签名与预发布状态以 Release 页面为准。启动、签名与发布流程见 [Windows 专项说明](windows-startup.md)。许可证：[MIT + NO CLAUDE（MITNC-1.0）](../LICENSE)
 
 ## 我是新用户，从这里开始
 
@@ -42,7 +42,7 @@
 
 - [开发与发布指南](development.md)：uv/Python 与 Node 环境、测试、Electron Windows/macOS 打包、macOS 媒体工具合规门、Skill 安装器、发布检查清单。
 - [Windows 启动、发布与签名说明](windows-startup.md)：portable EXE、绿色 ZIP 回退、TEMP/数据目录、双实例与本地 ASR 实际验收、Authenticode 证书与验签边界。
-- [发布流程](releasing.md)：标签、CI/Release 工作流、平台独立签名状态与资产发布。
+- [发布流程](releasing.md)：本地构建与验收、SHA-256、`gh release` 直接上传、签名状态与失败恢复。
 - [技术架构](architecture.md)：Electron 主进程/渲染进程、Node 下载内核、Python CLI、IPC 与本地存储、安全边界。
 - [播放器、课程聚合与 AI 视频总结](video-summary.md)：新增媒体库/流媒体/摘要架构、Magpie 接入与 LLM/Agent 视频总结调研。
 - [常见问题与故障排查](troubleshooting.md)：登录过期、二维码、下载中断、合并失败、权限与缓存。

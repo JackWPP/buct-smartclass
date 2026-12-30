@@ -127,7 +127,7 @@ BUCT_TINYASR_VAD_PATH           TinyASR 配套 silero_vad.onnx
 
 ## 5. 签名与 SmartScreen
 
-有可信代码签名证书时，通过 `CSC_LINK` / `CSC_KEY_PASSWORD` 或仓库的 `WINDOWS_CERTIFICATE_PFX_BASE64` / `WINDOWS_CERTIFICATE_PASSWORD` 注入私钥，electron-builder 使用 SHA-256 与 RFC 3161 时间戳签名。`-RequireSignature` 检查 portable EXE、启动器、核心、绿色副本和媒体工具。
+有可信代码签名证书时，在构建机通过 `CSC_LINK` / `CSC_KEY_PASSWORD` 安全注入私钥，electron-builder 使用 SHA-256 与 RFC 3161 时间戳签名。`-RequireSignature` 检查 portable EXE、启动器、核心、绿色副本和媒体工具。项目已停用 Actions，不再依赖 Actions Secrets。
 
 没有 CA 证书时，本地构建与 Release 应明确标为 **Windows 未签名预发布**，SmartScreen 可能提示“未知发布者”。自签证书不会让公众 Windows 自动信任；项目不要求关闭 SmartScreen、安全软件或 UAC，也不承诺所有机器永远没有提示。
 
@@ -146,4 +146,4 @@ BUCT_TINYASR_VAD_PATH           TinyASR 配套 silero_vad.onnx
 
 ## 7. 多平台边界
 
-Windows 10/11 x64 是本轮重点验收平台。macOS 13+ Apple Silicon 继续由维护者本地构建、签名、公证和验收，GitHub 不运行 macOS CI/CD。CLI 可在 macOS/Linux/WSL 使用，但不因此承诺桌面端支持这些平台。
+Windows 10/11 x64 是本轮重点验收平台。项目已停用 GitHub Actions，Windows 与 Python 发行资产由维护者本地构建、验收并上传。macOS 13+ Apple Silicon 继续由维护者本地构建、签名、公证和验收。CLI 可在 macOS/Linux/WSL 使用，但不因此承诺桌面端支持这些平台。

@@ -186,7 +186,7 @@ pwsh -File .\skills\buct-smartclass\scripts\verify-download.ps1 -Path "D:\BUCT\<
 
 仓库同时提供一个面向普通用户的 Electron 桌面客户端，入口：
 
-- macOS 13+ Apple Silicon（v0.5.0）：在本地执行 `cd desktop && npm ci && npm run dist:mac` 生成 `BUCT-SmartClass-0.5.0-macOS-arm64.dmg`（或 `.zip`），安装 `BUCT SmartClass.app`；GitHub 不再运行 macOS CI/CD。默认 ad-hoc 签名、未公证，首次打开按 Gatekeeper 指引放行（13/14 右键“打开”；15+“系统设置 → 隐私与安全性 → 仍要打开”）；签名/公证由维护者本地配置。
+- macOS 13+ Apple Silicon（v0.6.0）：在本地执行 `cd desktop && npm ci && npm run dist:mac` 生成 `BUCT-SmartClass-0.6.0-macOS-arm64.dmg`（或 `.zip`），安装 `BUCT SmartClass.app`。默认 ad-hoc 签名、未公证，首次打开按 Gatekeeper 指引放行（13/14 右键“打开”；15+“系统设置 → 隐私与安全性 → 仍要打开”）；签名/公证由维护者本地配置。
 - Windows：完整解压当前 Release 的 `-win-x64.zip`，直接运行根目录 `BUCT-SmartClass.exe`，无需安装。仓库内可运行 `sc-gui.cmd`（解包版 → 绿色目录 → 旧 portable → 开发版）。
 - 重新构建：macOS 执行 `cd desktop && npm ci && npm run dist:mac`（会先下载并校验固定版本的 arm64 FFmpeg/FFprobe 9.1）；Windows 执行 `cd desktop && npm install && npm run dist`（本机 npm 若禁止安装脚本，需要先运行 `node node_modules/electron/install.js` 下载 Electron 二进制）。当前开发版默认提供 Windows 绿色 EXE/ZIP。
 

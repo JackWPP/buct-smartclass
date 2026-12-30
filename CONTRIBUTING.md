@@ -8,7 +8,7 @@
 ## 1. 提交 Issue 前
 
 1. 搜索现有 Issues，避免重复。
-2. 确认使用最新 Release（公开版本与 Windows 资产以 Releases 页面为准；当前源码的新 Windows 绿色 EXE/ZIP 可能尚未随标签发布）；旧版本问题可能已修复。
+2. 确认使用最新 Release（公开版本与 Windows portable EXE / 绿色 ZIP 以 Releases 页面为准；当前源码的新版本可能尚未发布）；旧版本问题可能已修复。
 3. 准备好最小复现信息：系统版本、入口（桌面端 / CLI / Skill）、操作步骤、实际与预期结果、完整报错文字。
 4. **先脱敏**：删除姓名、学号、账号 ID、Cookie、二维码、`session.json`、带有个人信息的截图。请不要把 `session.json` 或二维码内容贴进 Issue。
 
@@ -27,7 +27,7 @@ cd buct-smartclass
 # 建立锁定 Python 环境并运行 CLI 离线测试
 uv sync --locked
 uv run --frozen python -m unittest discover -s tests -v
-uv run --frozen buct-smartclass --version     # BUCT SmartClass CLI 0.5.0
+uv run --frozen buct-smartclass --version     # BUCT SmartClass CLI 0.6.0
 ./sc --version                                # POSIX 启动器（BUCT_SMARTCLASS_PYTHON > uv > python3/python）
 
 # Electron 桌面端测试
@@ -54,7 +54,7 @@ npm start
 - 保持 `smartclass.py` 仅依赖标准库；新增 Python 运行时依赖需先讨论，并同步更新 `pyproject.toml`、`uv.lock`、Skill 与发布说明。
 - 不破坏 Agent Skill 依赖的输出标记（如 `[产物]`、`[校验]`）与退出码语义。
 - 文件名清理在 Node/Python 两侧都按 UTF-8 字节截断（普通 120、完整合并名 240）；桌面端凭据必须走系统安全存储并失败关闭，不得新增明文/Base64 回退。
-- macOS 相关变更需保持签名/公证说明与 Gatekeeper 分版本指引一致；Windows 安装包、绿色 ZIP 与实际签名状态以当前 Release 资产为准，不再固定指向旧 v0.4.0 portable。
+- macOS 相关变更需保持签名/公证说明与 Gatekeeper 分版本指引一致；Windows portable EXE、绿色 ZIP 与实际签名状态以当前 Release 资产为准。
 
 ## 4. 测试与验证要求
 
@@ -82,7 +82,7 @@ npm test
 
 - 文档入口：[docs/README.md](docs/README.md)；产品主页为 [README.md](README.md)。
 - 新功能/参数变化需同步更新相关文档、`CHANGELOG.md`，以及（如影响 Agent）`skills/buct-smartclass/` 与 `docs/agent-skill.md`。涉及平台差异时同时检查 macOS/Windows 路径、Gatekeeper 指引、媒体工具版本与 `THIRD_PARTY_NOTICES.md`。
-- 截图必须使用合成或脱敏数据，不能包含真实姓名、学号、头像、二维码、Cookie 或课堂画面；放到 `docs/assets/` 并压缩为 WebP。
+- 截图使用合成数据、脱敏数据或不含隐私信息的公开课件页面，不能包含真实姓名、学号、头像、有效二维码、Cookie、学生正脸或私有课堂画面；放到 `docs/assets/` 并压缩为 WebP，同时在图库说明素材来源。
 - 文档内部链接使用相对路径；修改标题时检查锚点/链接。
 - 许可证相关表述必须明确：**MIT + NO CLAUDE（MITNC-1.0），SPDX `LicenseRef-MITNC-1.0`**，不是普通 MIT，也不是非商业（NC）许可。第三方组件保留各自许可。
 

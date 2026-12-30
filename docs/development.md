@@ -38,8 +38,8 @@ sc                          macOS / Linux / WSL CLI 启动器（优先 uv）
 scripts/fetch-mac-media-tools.sh  macOS arm64 FFmpeg/FFprobe 获取与合规校验
 scripts/build-windows-release.ps1  Windows x64 一键测试、打包、结构/启动验收与 SHA-256
 scripts/verify-windows-portable.ps1  Windows 最终 EXE 双实例、媒体、SQLite、ASR 与清理验收
-.github/workflows/ci.yml       PR/main 测试与构包冒烟
-.github/workflows/release.yml  统一标签构建、验签与发布工作流
+scripts/release-preflight.mjs  本地版本、发布说明与资产清单检查
+docs/releasing.md           本地构建、校验与 gh release 直接上传流程
 sc-gui.cmd                  仓库辅助入口：portable → 解包版 → 绿色目录 → 开发版
 scripts/install-cli.ps1     Windows 用户级 CLI 启动器安装
 scripts/install-cli.sh      POSIX 用户级 CLI 启动器安装
@@ -234,11 +234,12 @@ npm run dist:win:zip      # 仅绿色 ZIP
 
 完整原理、真实 ASR 验收环境变量、故障分类和签名配置见 [Windows 启动、发布与签名说明](windows-startup.md)。
 
-### Windows 自动构建与发布（GitHub Actions）
+### Windows 本地构建与发布
 
-- PR/main：`.github/workflows/ci.yml` 构建解包目录和绿色 ZIP，执行 ASAR/布局检查与最终应用实际启动冒烟。
-- 标签发布：`.github/workflows/release.yml`，运行环境为 `windows-latest` + Node.js 24；发布 portable EXE、绿色 ZIP 和各自 `.sha256`。
-- `workflow_dispatch` 可填写已有标签并只保留 Actions artifacts，勾选 `publish` 后才上传到 Release。GitHub 仅运行 Windows + Python，macOS 不执行 CI/CD；签名 Secrets、验签范围与预发布规则见 [发布流程](releasing.md)。
+- 项目已停用 GitHub Actions，`.github/workflows/` 不再保留 CI 或发布配置。
+- `npm run release:win` 在本机完成测试、portable EXE + 绿色 ZIP 构建和真实验收；`uv build --out-dir release` 生成 CLI wheel/sdist。
+- `scripts/release-preflight.mjs` 核对版本、发布说明和资产清单。所有产物在本机计算并核对 SHA-256 后，使用 `gh release create` 创建远端标签并直接上传。
+- 签名使用本机 `CSC_LINK` / `CSC_KEY_PASSWORD`，不再使用 Actions Secrets。完整资产整理、上传和失败恢复见 [发布流程](releasing.md)。
 
 ### macOS（v0.6.0，Apple Silicon arm64）
 
@@ -347,13 +348,8 @@ Skill 辅助脚本新增/修改后至少执行一次 PowerShell 语法解析（`
 3. 构建：Windows 执行 `cd desktop && npm run release:win`（安装、测试、打包、包内校验与 `.sha256`）；macOS 执行 `cd desktop && npm run dist:mac`（先过 `fetch-mac-media-tools.sh` 合规门）；Python 执行 `uv build --out-dir release`。产物统一放在 Git 忽略的 `release/`。
 4. 运行 `node scripts/release-preflight.mjs --tag v<version> --notes-out release/RELEASE_NOTES_v<version>.md`，核对版本、发布说明和资产清单。Windows 主资产为 portable EXE + `.sha256`，绿色 ZIP + `.sha256` 为回退。
 5. 撰写面向用户的 Release Notes：下载资产、SHA-256、Windows 启动/签名状态、macOS Gatekeeper 分版本指引、已验证项与限制、许可证附件。未完成的账号或平台链路不能写成通过。
-6. 只提交本次源码/配置/文档并推送新标签（不要移动已发布标签）：
-   ```bash
-   git push origin main
-   git tag -a v<version> -m "v<version>"
-   git push origin v<version>
-   ```
-7. 统一 `.github/workflows/release.yml` 汇集并校验 Windows、Python 和通用许可证资产，生成 `SHA256SUMS.txt` 后发布。macOS 不由该工作流构建，使用本地 `npm run dist:mac` 产物单独验收与分发；不要混用不同次构建的产物。
+6. 只提交本次源码/配置/文档并推送 `main`：`git push origin main`。不要移动已发布标签。
+7. 按 [本地发布流程](releasing.md) 整理 Windows、Python 和通用许可证资产，核对 SHA-256 后通过 `gh release create` 创建远端标签并上传本地产物。macOS 使用本地 `npm run dist:mac` 产物单独验收与分发；不要混用不同次构建的产物。
 8. 验证 `gh release view v<version> --json url,isDraft,isPrerelease,assets`：资产完整且非 0，签名状态与 pre-release 标记一致；从 Release 重新下载 Windows portable EXE/ZIP，核对 SHA-256，并在普通交互式 Windows 上补做双击、默认数据目录与第二实例启动。
 
 ## 9. Git 与发布卫生
@@ -383,9 +379,9 @@ Skill 辅助脚本新增/修改后至少执行一次 PowerShell 语法解析（`
 
 ## 11. 0.6 播放器与复习助手的测试与构建变化
 
-- `desktop/package.json` 的 `npm test` 现包含新增的 SQLite 仓库、调度器、分块缓存、引擎-仓库集成、媒体库集成、截图服务与摘要证据校验测试。需要真实 FFmpeg 的 `summary.test.js` 在限制子进程创建的沙箱中可能失败或被阻塞，CI 的正常 runner 会执行完整链路。
-- 若要只跑 CI 中不依赖 FFmpeg 的快速回归，可逐文件运行 `desktop/tests/` 下的新测试；`npm run benchmark:media` 会输出当前播放代理/后续统一引擎的源站字节与回看重复回源指标。
-- Windows 推荐 `npm run release:win` 产出 portable EXE、绿色 ZIP 与各自 `.sha256`；`npm run dist` 与 `npm run dist:win:portable` 等价，`npm run dist:win` 一次生成两种产物。CI 标签发布流程与签名配置见 [releasing.md](releasing.md)。
+- `desktop/package.json` 的 `npm test` 现包含新增的 SQLite 仓库、调度器、分块缓存、引擎-仓库集成、媒体库集成、截图服务与摘要证据校验测试。需要真实 FFmpeg 的 `summary.test.js` 在限制子进程创建的环境中可能失败或被阻塞，发布前应在正常本机环境执行完整链路。
+- 若要只跑不依赖 FFmpeg 的快速回归，可逐文件运行 `desktop/tests/` 下的新测试；`npm run benchmark:media` 会输出当前播放代理/后续统一引擎的源站字节与回看重复回源指标。
+- Windows 推荐 `npm run release:win` 产出 portable EXE、绿色 ZIP 与各自 `.sha256`；`npm run dist` 与 `npm run dist:win:portable` 等价，`npm run dist:win` 一次生成两种产物。本机发布与签名配置见 [releasing.md](releasing.md)。
 - 最终 portable 用 `scripts/verify-windows-portable.ps1` 做独立启动、双实例、真实媒体、SQLite、截图、重启和 TEMP 清理验收；真实 ASR 需要显式提供短音频和模型。普通 GUI 无窗口、自动化目录限制和可信签名缺失分别诊断。
 - 本地 AI 转写可在设置页下载 TinyASR 中文模型或 SenseVoice Small；二者使用独立 VAD 与不同线程上限。也支持 whisper.cpp（`BUCT_WHISPER_CLI` / `BUCT_WHISPER_MODEL`，或 `<userData>/ai-tools/whisper/` 与 `<userData>/models/ggml-small.bin`）以及 DeepSeek/OpenAI-compatible 远程转写。`tinyasr-aligned` / `deepseek-aligned` 使用本地句段约束 DeepSeek 的文字校订。
 
