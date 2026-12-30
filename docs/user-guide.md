@@ -4,9 +4,9 @@
 
 **BUCT 智慧课堂 · Classroom Recast** 是一个面向 macOS（Apple Silicon）与 Windows 的 Electron 桌面客户端。它把“找录播 → 选画面 → 下载 → 管理成片”放进一个窗口，不需要打开命令行。
 
-![播放器与复习中心](assets/screenshot-player.webp)
+![播放器与复习中心](assets/promo/sources/player.png)
 
-> 主图使用公开课程的课件页面，不包含账号、Cookie、学号或课堂学生正脸。
+> 主图使用 0.6.0 真实界面和合成课程，不包含账号、Cookie、学号或真实人物。
 
 ## 1. 安装与启动
 

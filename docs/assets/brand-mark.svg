@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+    <defs>
+      <linearGradient id="brand-bg" x1="32" y1="20" x2="226" y2="238" gradientUnits="userSpaceOnUse">
+        <stop stop-color="#8B7CFF"/><stop offset=".52" stop-color="#6558EF"/><stop offset="1" stop-color="#3E9DE8"/>
+      </linearGradient>
+      <linearGradient id="brand-book" x1="70" y1="70" x2="182" y2="187" gradientUnits="userSpaceOnUse">
+        <stop stop-color="#FFFFFF"/><stop offset="1" stop-color="#DDF5FF"/>
+      </linearGradient>
+    </defs>
+    <rect x="16" y="16" width="224" height="224" rx="64" fill="url(#brand-bg)"/>
+    <path d="M128 76c-19-13-41-15-63-7v96c23-8 45-5 63 8 18-13 40-16 63-8V69c-22-8-44-6-63 7Z" fill="url(#brand-book)"/>
+    <path d="M128 76v97" stroke="#B5C9FF" stroke-width="5" stroke-linecap="round"/>
+    <path d="m112 104 48 25-48 25Z" fill="#6558EF"/>
+    <circle cx="195" cy="59" r="14" fill="#9EF0D2"/>
+    <path d="m190 59 4 4 8-10" stroke="#153C45" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+  </svg>

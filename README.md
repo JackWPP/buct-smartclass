@@ -21,7 +21,7 @@
 
 ![Classroom Recast：双视角播放、本地 ASR、证据化总结与思维导图](docs/assets/promo/readme-banner.jpg)
 
-<div align="center"><sub>真实播放器与复习界面，使用公开课程课件页面，不包含账号、Cookie、学号或课堂学生正脸。</sub></div>
+<div align="center"><sub>0.6.0 真实播放器与复习界面，使用合成课程，不包含账号、Cookie、学号或真实人物。</sub></div>
 
 ---
 
@@ -56,13 +56,13 @@
 
 ## 🖥️ 界面预览
 
-更多截图与逐图说明见 **[完整产品图库](docs/gallery.md)**；小红书、朋友圈与 README 宣传图位于 **[`docs/assets/promo/`](docs/assets/promo/)**。真实界面使用公开课件页面，旧版下载/登录图为合成演示数据。
+更多截图与逐图说明见 **[完整产品图库](docs/gallery.md)**；小红书、朋友圈与 README 宣传图位于 **[`docs/assets/promo/`](docs/assets/promo/)**，配文见 **[分享文案](docs/promo.md)**。新版图片使用 0.6.0 真实界面与合成课程，旧版下载/登录图为合成演示数据。
 
-![双视角播放器与复习工作台](docs/assets/screenshot-player.webp)
+![双视角播放器与复习工作台](docs/assets/promo/sources/player.png)
 
-| 自测问答 · 答案与真实证据 | 课件证据 · 时间点画面 |
+| 自测问答 · 答案与复习依据 | 课件证据 · 时间点画面 |
 | :---: | :---: |
-| ![自测问答与复习依据](docs/assets/screenshot-study.webp) | ![课件画面证据](docs/assets/screenshot-evidence.webp) |
+| ![自测问答与复习依据](docs/assets/promo/sources/study.png) | ![课件画面证据](docs/assets/promo/sources/evidence.png) |
 
 **校外访问 · WebVPN** · 统一身份认证 / 短信二次认证 / 浏览器 Ticket 导入，一次认证后 API 与 MP4 全链路透传。详见 [用户指南](docs/user-guide.md)。
 

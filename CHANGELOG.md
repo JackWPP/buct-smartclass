@@ -6,7 +6,7 @@
 
 ### Added
 
-- 新增小红书竖版、朋友圈方图与 README 横幅，以及基于项目现有 Electron 的 `scripts/render-promo.mjs` 串行渲染脚本；素材使用公开课件界面与发布页二维码。
+- 新增“打开的书本 + 播放按钮”矢量标识、合成双视角与复习截图、小红书/朋友圈宣传图及 README 横幅，提供 `render-brand.mjs`、`capture-promo.mjs`、`render-promo.mjs` 串行生成流程和分享文案；采用无二维码布局。
 
 ### Changed
 
