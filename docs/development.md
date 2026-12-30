@@ -253,9 +253,10 @@ npm run dist:mac    # release/BUCT-SmartClass-0.6.0-macOS-arm64.dmg + .zip
 - 两条命令都会先运行 `predist:mac` / `prepack:mac` 的 `sh ../scripts/fetch-mac-media-tools.sh`，作为发布硬门槛。
 - 媒体工具脚本从 Martin Riedl 固定 build `1795207104_9.1` 下载 `ffmpeg.zip` / `ffprobe.zip`，校验固定 SHA-256 后解到被 Git 忽略的 `desktop/build/macos-arm64/`；检查 `-version` 必须含 `--enable-gpl`、`--enable-version3` 且不含 `--enable-nonfree`，`file` 为 arm64，`otool -L` 无非系统动态库；生成 `LICENSE.txt`、`SOURCE-OFFER.txt`、`VERSION.txt`。任一检查失败即非零退出，不回退到 `ffmpeg-static`。
 - `build.mac`：`target` 为 `dmg`+`zip`、`arch: arm64`、`artifactName: BUCT-SmartClass-${version}-macOS-${arch}.${ext}`、`minimumSystemVersion: 13.0`；默认未配置证书时为 `identity: "-"`（ad-hoc）、`hardenedRuntime: false`、`gatekeeperAssess: false`、`notarize: false`，维护者可在本地配置 Developer ID、Hardened Runtime 与公证，GitHub 不再处理这些步骤。不生成 x64/Universal。
-- `build.mac.files` 排除 `node_modules/ffmpeg-static` 与 `node_modules/ffprobe-static`；`extraResources` 把 `build/macos-arm64` 中的 `ffmpeg`、`ffprobe`、`LICENSE.txt`、`SOURCE-OFFER.txt`、`VERSION.txt` 复制到 `Contents/Resources/media-tools/`；`binaries` 指定两个媒体工具以纳入签名。
+- `build.mac.files` 包含 `vendor/**/*`，并排除 `node_modules/ffmpeg-static`、`node_modules/ffprobe-static` 以及其他平台的 sherpa-onnx 运行时；`extraResources` 把 `build/macos-arm64` 中的 `ffmpeg`、`ffprobe`、`LICENSE.txt`、`SOURCE-OFFER.txt`、`VERSION.txt` 复制到 `Contents/Resources/media-tools/`；`binaries` 指定两个媒体工具以纳入签名。
 - 图标复用 `assets/icon.png`（512×512），electron-builder 自动生成 ICNS；若 26.x 未自动生成，用 `sips`/`iconutil` 生成 `assets/icon.icns` 并在 `build.mac.icon` 指向它。
-- `asarUnpack`、许可证 `extraResources`（`LICENSE`、`THIRD_PARTY_NOTICES.md`、`third_party/licenses/`）与 Windows 配置保持。
+- `asarUnpack`、许可证 `extraResources`（`LICENSE`、`THIRD_PARTY_NOTICES.md`、`third_party/licenses/`）与 Windows 配置保持。TinyASR WASM、ASR worker 与 `sherpa-onnx-darwin-arm64` 必须出现在 `app.asar.unpacked`。
+- `pack:mac` / `dist:mac` 结束后运行 `scripts/verify-macos-package.mjs`，检查 `.app` 结构、arm64、签名、媒体工具和 ASR 解包文件；`dist:mac` 还会确认 DMG/ZIP 产物存在。
 - 构建前读取 Electron 自身 plist 确认 `LSMinimumSystemVersion` 不高于 13.0；若更高需先上调版本与文档。
 - 产物由 `.gitignore` 忽略（`release/`、`desktop/build/`），不提交。
 
@@ -298,7 +299,7 @@ shasum -a 256 BUCT-SmartClass-0.6.0-macOS-arm64.dmg BUCT-SmartClass-0.6.0-macOS-
 shasum -a 256 -c SHA256SUMS.txt
 ```
 
-Windows portable EXE 与绿色 ZIP 使用 `Get-FileHash -Algorithm SHA256` 生成各自 `.sha256`。`verify-windows-package.mjs` 检查结构与 ASR 依赖，`verify-windows-portable.ps1` 验证最终 EXE 的双实例、真实播放器、SQLite、截图、重启续播与 TEMP 清理，`verify-windows-startup.ps1` 验证绿色版启动。macOS 应用无需解压运行时。界面深度冒烟可临时用 `--remote-debugging-port` 打开 DevTools 目标（注意清理隔离数据目录）。完整自动化测试：`cd desktop && npm test` 与仓库根 `uv run --frozen python -m unittest discover -s tests -v`。
+Windows portable EXE 与绿色 ZIP 使用 `Get-FileHash -Algorithm SHA256` 生成各自 `.sha256`。`verify-windows-package.mjs` 检查结构与 ASR 依赖，`verify-windows-portable.ps1` 验证最终 EXE 的双实例、真实播放器、SQLite、截图、重启续播与 TEMP 清理，`verify-windows-startup.ps1` 验证绿色版启动。macOS 使用 `verify-macos-package.mjs` 检查 `.app`、媒体工具和 ASR 解包文件；应用本身无需再解压运行时。界面深度冒烟可临时用 `--remote-debugging-port` 打开 DevTools 目标（注意清理隔离数据目录）。完整自动化测试：`cd desktop && npm test` 与仓库根 `uv run --frozen python -m unittest discover -s tests -v`。
 
 ## 6. Skill 安装、修复与发布
 
