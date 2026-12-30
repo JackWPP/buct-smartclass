@@ -80,7 +80,8 @@ $receipt = [ordered]@{
   exePath = $exe
   dataDir = $data
   runtimeRoot = ''
-  unpackDirName = '$PLUGINSDIR/app'
+  unpackDirName = ''
+  unpackDirNames = @()
   runtimeAndDataSeparated = $false
   firstWindow = $false
   secondInstanceBeforeFirstWindow = $false
@@ -113,7 +114,7 @@ function Start-Portable([int]$DebugPort = 0) {
   $psi = [Diagnostics.ProcessStartInfo]::new()
   $psi.FileName = $exe
   $psi.Arguments = '--data-dir "' + $data + '"'
-  if ($DebugPort -gt 0) { $psi.Arguments += ' --remote-debugging-port=' + $DebugPort }
+  if ($DebugPort -gt 0) { $psi.Arguments += ' --classic-ui --remote-debugging-port=' + $DebugPort }
   $psi.WorkingDirectory = [IO.Path]::GetDirectoryName($exe)
   $psi.UseShellExecute = $false
   $psi.RedirectStandardOutput = $true
@@ -258,6 +259,13 @@ try {
     throw '测试数据目录落入了 TEMP 解包目录。'
   }
   $receipt.runtimeRoot = $script:runtimeRoot
+  $relativeUnpack = if ($script:runtimeRoot.StartsWith($tempRoot, [StringComparison]::OrdinalIgnoreCase)) {
+    $script:runtimeRoot.Substring($tempRoot.Length).Replace('\', '/')
+  } else {
+    [IO.Path]::GetFileName($script:runtimeRoot)
+  }
+  $receipt.unpackDirName = $relativeUnpack
+  $receipt.unpackDirNames += $relativeUnpack
   $receipt.runtimeAndDataSeparated = $true
   $script:unpackRoots += $script:runtimeRoot
   & node (Join-Path $PSScriptRoot 'verify-windows-package.mjs') --app-dir $script:runtimeRoot
@@ -301,6 +309,14 @@ try {
   if ($LASTEXITCODE -ne 0) { throw '重启后的 SQLite 与续播验收失败。' }
   $receipt.persistenceReport = ($persistenceJson -join "`n") | ConvertFrom-Json
   $script:unpackRoots += $script:runtimeRoot
+  if ($script:runtimeRoot) {
+    $secondRelativeUnpack = if ($script:runtimeRoot.StartsWith($tempRoot, [StringComparison]::OrdinalIgnoreCase)) {
+      $script:runtimeRoot.Substring($tempRoot.Length).Replace('\', '/')
+    } else {
+      [IO.Path]::GetFileName($script:runtimeRoot)
+    }
+    $receipt.unpackDirNames += $secondRelativeUnpack
+  }
   $receipt.secondGracefulExit = Close-Portable $windows[0] $restarted.Process
   $receipt.secondTempCleanup = Wait-TempCleanup $script:runtimeRoot
   $database = Join-Path $data 'data\content.db'

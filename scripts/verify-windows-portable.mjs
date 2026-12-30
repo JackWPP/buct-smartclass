@@ -38,7 +38,10 @@ const targets = await timeout(fetch(`http://127.0.0.1:${port}/json/list`).then((
   return response.json();
 }), 10000, '连接 CDP');
 const page = targets.find((target) => target.type === 'page' && target.url.includes('/renderer/index.html'));
-if (!page?.webSocketDebuggerUrl) throw new Error('找不到 portable 应用的 renderer。');
+if (!page?.webSocketDebuggerUrl) {
+  const seen = targets.map((t) => `${t.type}:${t.url}`).join(', ');
+  throw new Error(`找不到 portable 应用的 renderer（当前 targets: ${seen || 'empty'}）。`);
+}
 const socket = new WebSocket(page.webSocketDebuggerUrl);
 await timeout(new Promise((resolve, reject) => {
   socket.addEventListener('open', resolve, { once: true });

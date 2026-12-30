@@ -63,7 +63,10 @@ internal static class Program
             return 2;
         }
 
-        string dataDir = File.Exists(Path.Combine(root, GreenMarkerName)) ? Path.Combine(root, "userdata") : null;
+        bool hasExplicitDataDir = HasDataDirSwitch(args);
+        string dataDir = (!hasExplicitDataDir && File.Exists(Path.Combine(root, GreenMarkerName)))
+            ? Path.Combine(root, "userdata")
+            : null;
         if (dataDir != null)
         {
             try
@@ -103,8 +106,11 @@ internal static class Program
             if (process == null) return firstExitCode;
             if (process.WaitForExit(CrashWatchMilliseconds) && process.ExitCode == StatusBreakpoint)
             {
-                ShowError("Electron 运行时无法在此环境中初始化（退出码 0x80000003）。\n\n" +
-                    "请尝试运行同目录下的 Start-BUCT-SmartClass.cmd，或把此信息反馈给开发者。");
+                string fallbackCmd = Path.Combine(root, "Start-BUCT-SmartClass.cmd");
+                string hint = File.Exists(fallbackCmd)
+                    ? "请尝试运行同目录下的 Start-BUCT-SmartClass.cmd，或把此信息反馈给开发者。"
+                    : "请把此信息反馈给开发者。";
+                ShowError("Electron 运行时无法在此环境中初始化（退出码 0x80000003）。\n\n" + hint);
                 return process.ExitCode;
             }
         }
@@ -167,8 +173,13 @@ internal static class Program
                 if (!GetTokenInformation(token, TokenIntegrityLevel, buffer, length, out length)) return false;
                 // TOKEN_MANDATORY_LABEL 的第一个字段是 SID 指针；其最后一个子权限即完整性级别。
                 IntPtr sid = Marshal.ReadIntPtr(buffer);
-                int count = Marshal.ReadByte(GetSidSubAuthorityCount(sid));
+                if (sid == IntPtr.Zero) return false;
+                IntPtr countPtr = GetSidSubAuthorityCount(sid);
+                if (countPtr == IntPtr.Zero) return false;
+                int count = Marshal.ReadByte(countPtr);
+                if (count <= 0) return false;
                 IntPtr rid = GetSidSubAuthority(sid, (uint)(count - 1));
+                if (rid == IntPtr.Zero) return false;
                 return Marshal.ReadInt32(rid) >= SecurityMandatoryHighRid;
             }
             finally
@@ -196,6 +207,19 @@ internal static class Program
         {
             return false;
         }
+    }
+
+    private static bool HasDataDirSwitch(string[] args)
+    {
+        foreach (string arg in args)
+        {
+            if (string.Equals(arg, "--data-dir", StringComparison.OrdinalIgnoreCase) ||
+                arg.StartsWith("--data-dir=", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static bool HasSwitch(string[] args, string name)

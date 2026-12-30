@@ -17,12 +17,15 @@
   "scripts": {
     "start": "electron .",
     "start:dev": "electron . --devtools",
+    "build:ui": "node course-library/build.mjs",
     "prepare:win-launcher": "node ../scripts/windows-launcher/prepare.mjs",
     "pack": "npm run prepare:win-launcher && electron-builder --win dir --x64 -c.electronDist=build/electron-dist-win-x64",
     "dist": "npm run dist:win:portable",
-    "dist:win": "npm run prepare:win-launcher && electron-builder --win portable zip --x64 --publish never -c.electronDist=build/electron-dist-win-x64",
-    "dist:win:zip": "npm run prepare:win-launcher && electron-builder --win zip --x64 --publish never -c.electronDist=build/electron-dist-win-x64",
-    "dist:win:portable": "npm run prepare:win-launcher && electron-builder --win portable --x64 --publish never -c.electronDist=build/electron-dist-win-x64",
+    "dist:win": "npm run dist:win:pack && npm run dist:win:portable && npm run dist:win:installer && npm run dist:win:zip",
+    "dist:win:pack": "npm run prepare:win-launcher && electron-builder --win dir --x64 --publish never -c.electronDist=build/electron-dist-win-x64",
+    "dist:win:zip": "electron-builder --win zip --x64 --publish never --prepackaged ../release/win-unpacked",
+    "dist:win:portable": "electron-builder --win portable --x64 --publish never --prepackaged ../release/win-unpacked",
+    "dist:win:installer": "electron-builder --win nsis --x64 --publish never --prepackaged ../release/win-unpacked",
     "release:win": "pwsh -NoProfile -File ../scripts/build-windows-release.ps1",
     "prepack:mac": "sh ../scripts/fetch-mac-media-tools.sh",
     "pack:mac": "electron-builder --mac dir --arm64 --publish never && node ../scripts/verify-macos-package.mjs --app \"../release/mac-arm64/BUCT SmartClass.app\"",
@@ -30,7 +33,7 @@
     "dist:mac": "electron-builder --mac --arm64 --publish never && node ../scripts/verify-macos-package.mjs --app \"../release/mac-arm64/BUCT SmartClass.app\" --dist-dir ../release",
     "benchmark:media": "node ../scripts/media-baseline.mjs",
     "benchmark:study": "node ../scripts/study-real-course.mjs",
-    "test": "node --test --test-concurrency=1 tests/core.test.js tests/webvpn.test.js tests/library.test.js tests/summary.test.js tests/summary-evidence.test.js tests/model-providers.test.js tests/transcription-service.test.js tests/study-document.test.js tests/study-pipeline.test.js tests/study-export.test.js tests/upstream-fixture.test.js tests/fetch-scheduler.test.js tests/media-cache-service.test.js tests/media-engine-repository.test.js tests/media-library-repository.test.js tests/content-repository.test.js tests/screenshot-service.test.js tests/download-manager-v2.test.js tests/player-view-model.test.js tests/multi-view-stream.test.js tests/media-cache-multiview.test.js tests/timeline-frame-service.test.js tests/study-cli.test.js tests/online-study-input.test.js tests/online-study-flow.test.js tests/online-frames.test.js tests/vision-fallback.test.js tests/visual-summary-fallback.test.js tests/sensevoice-sidecar.test.js tests/study-truncation.test.js tests/alignment-batches.test.js tests/tinyasr.test.js tests/tinyasr-sidecar.test.js tests/asr-provider-check.test.js"
+    "test": "node --test --test-concurrency=1 tests/core.test.js tests/webvpn.test.js tests/library.test.js tests/summary.test.js tests/summary-evidence.test.js tests/model-providers.test.js tests/transcription-service.test.js tests/study-document.test.js tests/study-pipeline.test.js tests/study-export.test.js tests/upstream-fixture.test.js tests/fetch-scheduler.test.js tests/media-cache-service.test.js tests/media-engine-repository.test.js tests/media-library-repository.test.js tests/content-repository.test.js tests/screenshot-service.test.js tests/download-manager-v2.test.js tests/player-view-model.test.js tests/multi-view-stream.test.js tests/media-cache-multiview.test.js tests/timeline-frame-service.test.js tests/study-cli.test.js tests/online-study-input.test.js tests/online-study-flow.test.js tests/online-frames.test.js tests/vision-fallback.test.js tests/visual-summary-fallback.test.js tests/sensevoice-sidecar.test.js tests/study-truncation.test.js tests/alignment-batches.test.js tests/tinyasr.test.js tests/tinyasr-sidecar.test.js tests/asr-provider-check.test.js tests/aggregation-day.test.js tests/session-timeline.test.js tests/media-cache-nocache.test.js tests/pipeline-service.test.js tests/wav-streaming.test.js tests/asr-reliability.test.js tests/perf-optimizations.test.js"
   },
   "dependencies": {
     "ffmpeg-static": "5.3.0",
@@ -55,7 +58,6 @@
     "appId": "cn.edu.buct.smartclass.desktop",
     "productName": "BUCT SmartClass",
     "copyright": "Copyright © 2026",
-    "artifactName": "BUCT-SmartClass-${version}-portable.${ext}",
     "directories": {
       "output": "../release",
       "buildResources": "assets"
@@ -94,8 +96,20 @@
     ],
     "win": {
       "executableName": "BUCT-SmartClass",
-      "artifactName": "BUCT-SmartClass-${version}-win-x64.zip",
+      "artifactName": "BUCT-SmartClass-${version}-win-x64.${ext}",
       "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
         {
           "target": "zip",
           "arch": [
@@ -118,8 +132,22 @@
         "!node_modules/ffprobe-static/bin/win32/ia32/**"
       ]
     },
+    "nsis": {
+      "guid": "bc400b0e-8445-50d4-a264-23c1d169b631",
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "perMachine": false,
+      "allowElevation": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "BUCT SmartClass",
+      "deleteAppDataOnUninstall": false,
+      "installerIcon": "assets/icon.ico",
+      "uninstallerIcon": "assets/icon.ico",
+      "artifactName": "BUCT-SmartClass-${version}-win-x64-setup.${ext}"
+    },
     "portable": {
-      "artifactName": "BUCT-SmartClass-${version}-portable.exe",
+      "artifactName": "BUCT-SmartClass-${version}-portable.${ext}",
       "unpackDirName": true,
       "requestExecutionLevel": "user"
     },

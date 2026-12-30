@@ -158,6 +158,7 @@ function buildManifest({ pkg, project, tag, version, notes, sources, requireInst
   const baseVars = { version, productName, name: pkg.name || productName, winExecutableName, arch: 'x64' };
   const expand = (template, vars) => safeFilename(expandTemplate(template, vars), 'artifactName');
   const zipName = expand(firstString(build.win?.artifactName) || `${winExecutableName}-${version}-win-x64.\${ext}`, { ...baseVars, ext: 'zip' });
+  const installerName = expand(firstString(build.nsis?.artifactName, build.win?.artifactName) || `${winExecutableName}-${version}-win-x64-setup.\${ext}`, { ...baseVars, ext: 'exe' });
   const portableName = expand(firstString(build.portable?.artifactName) || `${winExecutableName}-${version}-portable.\${ext}`, { ...baseVars, ext: 'exe' });
   if (build.portable?.unpackDirName !== true) throw new Error('portable.unpackDirName 必须为 true：electron-builder 26.18.0 会省略 UNPACK_DIR_NAME，使用每次启动唯一的 $PLUGINSDIR；false 会生成固定目录名');
 
@@ -166,7 +167,7 @@ function buildManifest({ pkg, project, tag, version, notes, sources, requireInst
   const wheelName = safeFilename(`${normalizedProjectName}-${version}-py3-none-any.whl`, 'wheel 文件名');
   const sdistName = safeFilename(`${normalizedProjectName}-${version}.tar.gz`, 'sdist 文件名');
 
-  const checksumName = 'SHA256SUMS.txt';
+  const checksumName = `SHA256SUMS_v${version}.txt`;
 
   const legal = [
     { id: 'license', sourcePath: 'LICENSE', name: 'LICENSE' },
@@ -180,8 +181,10 @@ function buildManifest({ pkg, project, tag, version, notes, sources, requireInst
   }
 
   const assets = [
+    { id: 'windows-installer', platform: 'windows', kind: 'primary', name: installerName, buildPath: `${outputRel}/${installerName}` },
     { id: 'windows-portable', platform: 'windows', kind: 'primary', name: portableName, buildPath: `${outputRel}/${portableName}` },
     { id: 'windows-zip', platform: 'windows', kind: 'fallback', name: zipName, buildPath: `${outputRel}/${zipName}` },
+    { id: 'windows-installer-sha256', platform: 'windows', kind: 'checksum', name: `${installerName}.sha256`, buildPath: `${outputRel}/${installerName}.sha256` },
     { id: 'windows-portable-sha256', platform: 'windows', kind: 'checksum', name: `${portableName}.sha256`, buildPath: `${outputRel}/${portableName}.sha256` },
     { id: 'windows-zip-sha256', platform: 'windows', kind: 'checksum', name: `${zipName}.sha256`, buildPath: `${outputRel}/${zipName}.sha256` },
     { id: 'python-wheel', platform: 'python', kind: 'primary', name: wheelName, buildPath: `${outputRel}/${wheelName}` },
@@ -205,6 +208,8 @@ function buildManifest({ pkg, project, tag, version, notes, sources, requireInst
       launcherPath: `${greenDir}/${winExecutableName}.exe`,
       packagedExePath: `${greenDir}/${winExecutableName}-Electron.exe`,
       greenMarkerPath: `${greenDir}/.buct-green`,
+      installerExePath: `${outputRel}/${installerName}`,
+      installerVerification: 'release/windows-installer-<version>.json',
       portableExePath: `${outputRel}/${portableName}`,
       portableVerification: 'release/windows-portable-<version>.json',
     },
@@ -366,7 +371,8 @@ function main() {
   console.log(`  smartclass.py:        ${sources.cliVersion}`);
   console.log(`  CHANGELOG.md:         ${sources.changelogFound ? `## [${desktopVersion}]` : 'missing'}`);
   console.log(`  release notes:        ${manifest.releaseNotes.source}`);
-  console.log('  Windows build script: dist:win (portable EXE + green ZIP)');
+  console.log('  Windows build script: dist:win (portable EXE + NSIS installer + green ZIP)');
+  console.log(`  NSIS installer:       ${manifest.assets.find((asset) => asset.id === 'windows-installer')?.buildPath}`);
   console.log(`  portable EXE:         ${manifest.assets.find((asset) => asset.id === 'windows-portable')?.buildPath}`);
   console.log(`  green ZIP fallback:   ${manifest.assets.find((asset) => asset.id === 'windows-zip')?.buildPath}`);
   console.log(`  checksum file:        ${manifest.checksumFile}`);

@@ -2,21 +2,56 @@
 param(
   [Parameter(Mandatory = $true)][string]$InstallerPath,
   [Parameter(Mandatory = $true)][string]$WorkDir,
+  [string]$InstallDir = '',
   [string]$ReceiptPath = '',
   [switch]$RequireSignature
 )
 
 $ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+$OutputEncoding = [Console]::OutputEncoding
+
 $installer = (Resolve-Path -LiteralPath $InstallerPath).Path
+$installerExecPath = $installer
+$installerStageDir = ''
+$icaclsOut = (& icacls $installer 2>&1) -join "`n"
+$installerIsLow = $icaclsOut -match 'Low Mandatory Level'
 $work = [IO.Path]::GetFullPath($WorkDir)
-$installDir = Join-Path $work 'install path with spaces'
+$installDir = if ($InstallDir) {
+  [IO.Path]::GetFullPath($InstallDir)
+} else {
+  Join-Path $work 'install path with spaces'
+}
+if ($installerIsLow) {
+  $installerStageDir = Join-Path ([IO.Path]::GetTempPath()) ("buct-installer-verify-" + [Guid]::NewGuid().ToString('N'))
+  New-Item -ItemType Directory -Path $installerStageDir -Force | Out-Null
+  $installerExecPath = Join-Path $installerStageDir ([IO.Path]::GetFileName($installer))
+  Copy-Item -LiteralPath $installer -Destination $installerExecPath -Force
+  # Real users run installers from Downloads into Program Files / AppData (Medium integrity).
+  # If the workspace itself carries Low Mandatory Level, also stage the default/requested test
+  # install dir inside TEMP so both install and uninstall can modify HKCU/shortcuts normally.
+  $workParent = Split-Path -Parent $work
+  $workAcl = if (Test-Path -LiteralPath $workParent) { (& icacls $workParent 2>&1) -join "`n" } else { '' }
+  if ($workAcl -match 'Low Mandatory Level') {
+    $work = Join-Path $installerStageDir 'work'
+    $installDir = Join-Path $work '安装 目录'
+  }
+  Write-Host "提示：原安装器带 Low Mandatory Level，已按普通用户 Medium 完整性在临时目录执行验收：$installDir"
+}
+$packageVerifier = Join-Path $PSScriptRoot 'verify-windows-package.mjs'
 $startupVerifier = Join-Path $PSScriptRoot 'verify-windows-startup.ps1'
+$systemUserData = Join-Path $env:APPDATA 'buct-smartclass-desktop'
+$userDataExistedBefore = Test-Path -LiteralPath $systemUserData
+$userDataSentinelPath = ''
+$createdUserDataForTest = $false
 $installed = $false
+$installedScope = ''
 $success = $false
 $receipt = [ordered]@{
   installer = $installer
   installDir = $installDir
   installExitCode = $null
+  registryScope = ''
   registeredInstallLocation = ''
   desktopShortcut = ''
   startMenuShortcut = ''
@@ -24,11 +59,36 @@ $receipt = [ordered]@{
   signatures = [ordered]@{}
   uninstallExitCode = $null
   installDirectoryRemoved = $false
+  userDataPreserved = $false
 }
 
-function Get-BuctRegistration {
-  return @(Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue |
-    Where-Object { $_.DisplayName -like 'BUCT SmartClass*' })
+function Get-BuctRegistrations {
+  $roots = @(
+    @{ Scope = 'HKCU'; Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' },
+    @{ Scope = 'HKLM'; Path = 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' },
+    @{ Scope = 'HKLM'; Path = 'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*' }
+  )
+  $found = @()
+  foreach ($root in $roots) {
+    $items = @(Get-ItemProperty $root.Path -ErrorAction SilentlyContinue |
+      Where-Object { $_.DisplayName -like 'BUCT SmartClass*' })
+    foreach ($item in $items) {
+      $found += [pscustomobject]@{
+        Scope = $root.Scope
+        Key = $item
+      }
+    }
+  }
+  return @($found)
+}
+
+function Find-BuctShortcut([string[]]$Dirs) {
+  foreach ($dir in $Dirs) {
+    if (-not $dir -or -not (Test-Path -LiteralPath $dir -PathType Container)) { continue }
+    $hit = Get-ChildItem -LiteralPath $dir -Filter 'BUCT SmartClass.lnk' -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($hit) { return $hit }
+  }
+  return $null
 }
 
 function Wait-NativeProcess([string]$FilePath, [string]$Arguments, [int]$TimeoutSec) {
@@ -51,31 +111,41 @@ function Wait-NativeProcess([string]$FilePath, [string]$Arguments, [int]$Timeout
 if (Test-Path -LiteralPath $work) {
   throw "安装验收 WorkDir 必须不存在，避免误删其他文件：$work"
 }
-if (@(Get-BuctRegistration).Count -ne 0) {
+if ($InstallDir -and (Test-Path -LiteralPath $installDir)) {
+  throw "安装验收 InstallDir 必须不存在，避免误删其他文件：$installDir"
+}
+if (@(Get-BuctRegistrations).Count -ne 0) {
   throw '检测到已有 BUCT SmartClass 安装。为保护现有快捷方式和注册信息，自动安装验收已停止。'
 }
+$desktopDirs = @([Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('CommonDesktopDirectory'))
+$programDirs = @([Environment]::GetFolderPath('Programs'), [Environment]::GetFolderPath('CommonPrograms'))
 $desktopLink = Join-Path ([Environment]::GetFolderPath('Desktop')) 'BUCT SmartClass.lnk'
-$existingStartLink = Get-ChildItem -LiteralPath ([Environment]::GetFolderPath('Programs')) -Filter 'BUCT SmartClass.lnk' -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
-if ((Test-Path -LiteralPath $desktopLink) -or $existingStartLink) {
+$existingDesktopLink = Find-BuctShortcut $desktopDirs
+$existingStartLink = Find-BuctShortcut $programDirs
+if ($existingDesktopLink -or $existingStartLink) {
   throw '检测到已有 BUCT SmartClass 快捷方式。为保护现有环境，自动安装验收已停止。'
 }
 New-Item -ItemType Directory -Path $work -Force | Out-Null
 
 try {
   # NSIS 的 /D 必须是最后一个参数，且即使包含空格/中文也不能加引号。
-  $receipt.installExitCode = Wait-NativeProcess $installer ('/S /D=' + $installDir) 240
+  $receipt.installExitCode = Wait-NativeProcess $installerExecPath ('/S /D=' + $installDir) 240
   if ($receipt.installExitCode -ne 0) { throw "安装失败，退出码 $($receipt.installExitCode)" }
 
   # NSIS 外层进程可能先返回，内层仍在复制大量文件；等待注册信息和卸载器而不是提前判负。
   $deadline = [DateTime]::UtcNow.AddSeconds(300)
   do {
-    $registration = @(Get-BuctRegistration)
+    $registrations = @(Get-BuctRegistrations)
     $uninstaller = Get-ChildItem -LiteralPath $installDir -Filter 'Uninstall *.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($registration.Count -eq 1 -and $uninstaller) { break }
+    if ($registrations.Count -eq 1 -and $uninstaller) { break }
     Start-Sleep -Milliseconds 500
   } while ([DateTime]::UtcNow -lt $deadline)
-  if ($registration.Count -ne 1 -or -not $uninstaller) { throw '安装后注册信息或卸载器未就绪。' }
+  if ($registrations.Count -ne 1 -or -not $uninstaller) { throw '安装后注册信息或卸载器未就绪。' }
   $installed = $true
+  $installedScope = $registrations[0].Scope
+  $receipt.registryScope = $installedScope
+  $regEntry = $registrations[0].Key
+
   $signatureTargets = @(
     $installer,
     (Join-Path $installDir 'BUCT-SmartClass.exe'),
@@ -89,12 +159,13 @@ try {
       throw "安装生命周期中的文件未通过 Authenticode 验证：$file（$($signature.Status)）"
     }
   }
+
   $receipt.registeredInstallLocation = $uninstaller.DirectoryName
   if ([IO.Path]::GetFullPath($receipt.registeredInstallLocation).TrimEnd('\') -ne $installDir.TrimEnd('\')) {
     throw "注册安装路径不符：$($receipt.registeredInstallLocation)"
   }
-  $registeredCommand = [string]$registration[0].UninstallString
-  if (-not $registeredCommand.StartsWith('"' + $uninstaller.FullName + '"')) {
+  $registeredCommand = [string]$regEntry.UninstallString
+  if (-not $registeredCommand.StartsWith('"' + $uninstaller.FullName + '"', [StringComparison]::OrdinalIgnoreCase)) {
     throw "卸载注册命令与安装目录不符：$registeredCommand"
   }
   foreach ($relative in @('BUCT-SmartClass.exe', 'BUCT-SmartClass-Electron.exe', 'resources\app.asar')) {
@@ -102,27 +173,44 @@ try {
       throw "安装目录缺少 $relative"
     }
   }
+  & node $packageVerifier --app-dir $installDir
+  if ($LASTEXITCODE -ne 0) { throw '安装目录结构验收失败。' }
 
-  $startLink = Get-ChildItem -LiteralPath ([Environment]::GetFolderPath('Programs')) -Filter 'BUCT SmartClass.lnk' -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
-  if (-not (Test-Path -LiteralPath $desktopLink -PathType Leaf)) { throw "缺少桌面快捷方式：$desktopLink" }
-  if (-not $startLink) { throw '缺少开始菜单快捷方式。' }
+  $desktopLinkItem = Find-BuctShortcut $desktopDirs
+  $startLinkItem = Find-BuctShortcut $programDirs
+  if (-not $desktopLinkItem) { throw "缺少桌面快捷方式（已检查：$($desktopDirs -join '; ')）" }
+  if (-not $startLinkItem) { throw "缺少开始菜单快捷方式（已检查：$($programDirs -join '; ')）" }
   $ws = New-Object -ComObject WScript.Shell
-  $desktopTarget = $ws.CreateShortcut($desktopLink).TargetPath
-  $startTarget = $ws.CreateShortcut($startLink.FullName).TargetPath
+  $desktopTarget = $ws.CreateShortcut($desktopLinkItem.FullName).TargetPath
+  $startTarget = $ws.CreateShortcut($startLinkItem.FullName).TargetPath
   $expectedTarget = Join-Path $installDir 'BUCT-SmartClass.exe'
   if ($desktopTarget -ne $expectedTarget -or $startTarget -ne $expectedTarget) {
-    throw "快捷方式目标不符：Desktop=$desktopTarget；StartMenu=$startTarget"
+    throw "快捷方式目标不符：Desktop=$desktopTarget；StartMenu=$startTarget；Expected=$expectedTarget"
   }
-  $receipt.desktopShortcut = $desktopLink
-  $receipt.startMenuShortcut = $startLink.FullName
+  $receipt.desktopShortcut = $desktopLinkItem.FullName
+  $receipt.startMenuShortcut = $startLinkItem.FullName
 
-  & $startupVerifier -AppDir $installDir -CleanupData | Out-Host
-  if (-not $?) { throw '安装后的应用启动验收失败。' }
+  if ($userDataExistedBefore) {
+    # 保护用户已有真实工作区，改用隔离目录验证启动。
+    $startupDataDir = Join-Path $work 'startup-data'
+    & $startupVerifier -AppDir $installDir -DataDir $startupDataDir -CleanupData | Out-Host
+    if (-not $?) { throw '安装后的应用启动验收失败。' }
+  } else {
+    # 系统 userData 为空时，同时验证真实默认 userData 启动与卸载保留 userData。
+    & $startupVerifier -AppDir $installDir | Out-Host
+    if (-not $?) { throw '安装后的应用启动验收失败。' }
+    $createdUserDataForTest = $true
+    New-Item -ItemType Directory -Path $systemUserData -Force | Out-Null
+    $userDataSentinelPath = Join-Path $systemUserData 'uninstall-preserve-sentinel.txt'
+    [IO.File]::WriteAllText($userDataSentinelPath, "preserve-check`n", [Text.Encoding]::ASCII)
+  }
   $receipt.startupVerified = $true
 
-  # 必须使用注册的当前用户模式，卸载器才能从 InstallLocation 恢复自定义 /D 路径。
-  $receipt.uninstallExitCode = Wait-NativeProcess $uninstaller.FullName '/currentuser /S' 180
+  # 按注册的作用域传递参数，使卸载器能够从 InstallLocation 恢复自定义 /D 路径。
+  $uninstallArgs = if ($installedScope -eq 'HKLM') { '/allusers /S' } else { '/currentuser /S' }
+  $receipt.uninstallExitCode = Wait-NativeProcess $uninstaller.FullName $uninstallArgs 180
   if ($receipt.uninstallExitCode -ne 0) { throw "卸载失败，退出码 $($receipt.uninstallExitCode)" }
+
   $deadline = [DateTime]::UtcNow.AddSeconds(30)
   while ((Test-Path -LiteralPath $installDir) -and [DateTime]::UtcNow -lt $deadline) {
     Start-Sleep -Milliseconds 500
@@ -132,25 +220,44 @@ try {
     throw "卸载后安装目录仍存在：$installDir；残留：$($remaining -join ', ')"
   }
   $installed = $false
+
   $deadline = [DateTime]::UtcNow.AddSeconds(30)
   do {
-    $remainingRegistration = @(Get-BuctRegistration)
-    $desktopRemaining = Test-Path -LiteralPath $desktopLink
-    $startRemaining = $startLink -and (Test-Path -LiteralPath $startLink.FullName)
-    if ($remainingRegistration.Count -eq 0 -and -not $desktopRemaining -and -not $startRemaining) { break }
+    $remainingRegistrations = @(Get-BuctRegistrations)
+    $desktopRemaining = Test-Path -LiteralPath $desktopLinkItem.FullName
+    $startRemaining = Test-Path -LiteralPath $startLinkItem.FullName
+    if ($remainingRegistrations.Count -eq 0 -and -not $desktopRemaining -and -not $startRemaining) { break }
     Start-Sleep -Milliseconds 500
   } while ([DateTime]::UtcNow -lt $deadline)
-  if ($remainingRegistration.Count -ne 0) { throw '卸载后仍保留 BUCT 注册信息。' }
+  if ($remainingRegistrations.Count -ne 0) { throw '卸载后仍保留 BUCT 注册信息。' }
   if ($desktopRemaining) { throw '卸载后仍保留桌面快捷方式。' }
   if ($startRemaining) { throw '卸载后仍保留开始菜单快捷方式。' }
   $receipt.installDirectoryRemoved = $true
+
+  if ($userDataExistedBefore) {
+    if (-not (Test-Path -LiteralPath $systemUserData -PathType Container)) {
+      throw "卸载误删了已有 userData 目录：$systemUserData"
+    }
+  } else {
+    if (-not (Test-Path -LiteralPath $userDataSentinelPath -PathType Leaf)) {
+      throw "卸载未保留 userData 哨兵文件：$userDataSentinelPath"
+    }
+  }
+  $receipt.userDataPreserved = $true
   $success = $true
 } finally {
   if (-not $success -and $installed) {
     $uninstaller = Get-ChildItem -LiteralPath $installDir -Filter 'Uninstall *.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($uninstaller) {
-      try { $null = Wait-NativeProcess $uninstaller.FullName '/currentuser /S' 60 } catch { Write-Warning $_.Exception.Message }
+      $fallbackArgs = if ($installedScope -eq 'HKLM') { '/allusers /S' } else { '/currentuser /S' }
+      try { $null = Wait-NativeProcess $uninstaller.FullName $fallbackArgs 60 } catch { Write-Warning $_.Exception.Message }
     }
+  }
+  if ($createdUserDataForTest -and (Test-Path -LiteralPath $systemUserData)) {
+    Remove-Item -LiteralPath $systemUserData -Recurse -Force -ErrorAction SilentlyContinue
+  }
+  if ($installerStageDir -and (Test-Path -LiteralPath $installerStageDir)) {
+    Remove-Item -LiteralPath $installerStageDir -Recurse -Force -ErrorAction SilentlyContinue
   }
   if ($ReceiptPath) {
     $parent = Split-Path -Parent $ReceiptPath

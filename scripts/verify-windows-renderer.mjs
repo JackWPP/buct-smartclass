@@ -18,7 +18,8 @@ const targets = await timeout(fetch(`http://127.0.0.1:${port}/json/list`).then((
   if (!response.ok) throw new Error(`CDP /json/list HTTP ${response.status}`);
   return response.json();
 }), 10000, '连接 CDP');
-const page = targets.find((target) => target.type === 'page' && target.url.includes('/renderer/index.html')) ||
+const page = targets.find((target) => target.type === 'page' && target.url.includes('/renderer/course-library/index.html')) ||
+  targets.find((target) => target.type === 'page' && target.url.includes('/renderer/index.html')) ||
   targets.find((target) => target.type === 'page' && target.url.startsWith('file:'));
 if (!page?.webSocketDebuggerUrl) throw new Error('CDP 中找不到应用 renderer 页面。');
 

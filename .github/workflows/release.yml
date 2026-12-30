@@ -1,0 +1,684 @@
+name: Release
+
+# 版本标签（v*）触发正式构建与发布；workflow_dispatch 支持仅构建验证或指定 tag 发布。
+# 仅在最终 publish 作业授予写权限与 Build Provenance 证明权限。
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing release tag, for example v0.6.0'
+        required: true
+        default: ''
+        type: string
+      publish:
+        description: 'Publish the verified assets to GitHub Release'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref_name }}-${{ inputs.tag || '' }}
+  cancel-in-progress: false
+
+jobs:
+  meta:
+    name: Validate version, notes & signing config
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      windows_signing: ${{ steps.meta.outputs.windows_signing }}
+      windows_signing_mode: ${{ steps.meta.outputs.windows_signing_mode }}
+      macos_signing: ${{ steps.meta.outputs.macos_signing }}
+      macos_notarize: ${{ steps.meta.outputs.macos_notarize }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Validate tag, versions, notes and detect signing secrets
+        id: meta
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          CSC_LINK_SECRET: ${{ secrets.CSC_LINK }}
+          CSC_PASSWORD_SECRET: ${{ secrets.CSC_KEY_PASSWORD }}
+          WIN_PFX_SECRET: ${{ secrets.WINDOWS_CERTIFICATE_PFX_BASE64 }}
+          WIN_PFX_PASSWORD_SECRET: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+          AZURE_TENANT_ID_SECRET: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID_SECRET: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_SIGNING_ENDPOINT_SECRET: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT_SECRET: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          AZURE_CERT_PROFILE_SECRET: ${{ secrets.AZURE_CERT_PROFILE }}
+          MAC_CSC_LINK_SECRET: ${{ secrets.MAC_CSC_LINK }}
+          MAC_CSC_PASSWORD_SECRET: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+          APPLE_ID_SECRET: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID_SECRET: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD_SECRET: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -n "$INPUT_TAG" ]; then
+            TAG="$INPUT_TAG"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+
+          node scripts/release-preflight.mjs --tag "$TAG" --notes-out "$RUNNER_TEMP/release-notes.md" --json > "$RUNNER_TEMP/preflight.json"
+
+          node - "$RUNNER_TEMP/preflight.json" "$RUNNER_TEMP/meta.env" <<'NODE'
+          const fs = require('node:fs');
+          const manifest = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+          fs.writeFileSync(
+            process.argv[3],
+            `version=${manifest.version}\ntag=${manifest.tag}\nprerelease=${Boolean(manifest.semverPrerelease)}\n`
+          );
+          NODE
+          cat "$RUNNER_TEMP/meta.env" >> "$GITHUB_OUTPUT"
+
+          HAS_PFX=false
+          if { [ -n "$CSC_LINK_SECRET" ] || [ -n "$WIN_PFX_SECRET" ]; } && { [ -n "$CSC_PASSWORD_SECRET" ] || [ -n "$WIN_PFX_PASSWORD_SECRET" ]; }; then
+            HAS_PFX=true
+          fi
+
+          HAS_AZURE=false
+          if [ -n "$AZURE_TENANT_ID_SECRET" ] \
+            && [ -n "$AZURE_CLIENT_ID_SECRET" ] \
+            && [ -n "$AZURE_CLIENT_SECRET_SECRET" ] \
+            && [ -n "$AZURE_SIGNING_ENDPOINT_SECRET" ] \
+            && [ -n "$AZURE_SIGNING_ACCOUNT_SECRET" ] \
+            && [ -n "$AZURE_CERT_PROFILE_SECRET" ]; then
+            HAS_AZURE=true
+          fi
+
+          WINDOWS_SIGNING=false
+          WINDOWS_SIGNING_MODE=none
+          if [ "$HAS_PFX" = "true" ]; then
+            WINDOWS_SIGNING=true
+            WINDOWS_SIGNING_MODE=pfx
+          elif [ "$HAS_AZURE" = "true" ]; then
+            WINDOWS_SIGNING=true
+            WINDOWS_SIGNING_MODE=azure
+          fi
+
+          MACOS_SIGNING=false
+          if [ -n "$MAC_CSC_LINK_SECRET" ] && [ -n "$MAC_CSC_PASSWORD_SECRET" ]; then
+            MACOS_SIGNING=true
+          fi
+
+          MACOS_NOTARIZE=false
+          if [ "$MACOS_SIGNING" = "true" ] \
+            && [ -n "$APPLE_ID_SECRET" ] \
+            && [ -n "$APPLE_TEAM_ID_SECRET" ] \
+            && [ -n "$APPLE_APP_SPECIFIC_PASSWORD_SECRET" ]; then
+            MACOS_NOTARIZE=true
+          fi
+
+          SEMVER_PRERELEASE="$(grep '^prerelease=' "$RUNNER_TEMP/meta.env" | cut -d= -f2)"
+          IS_PRERELEASE=false
+          if [ "$SEMVER_PRERELEASE" = "true" ] || [ "$WINDOWS_SIGNING" != "true" ]; then
+            IS_PRERELEASE=true
+          fi
+
+          {
+            echo "windows_signing=$WINDOWS_SIGNING"
+            echo "windows_signing_mode=$WINDOWS_SIGNING_MODE"
+            echo "macos_signing=$MACOS_SIGNING"
+            echo "macos_notarize=$MACOS_NOTARIZE"
+            echo "is_prerelease=$IS_PRERELEASE"
+          } >> "$GITHUB_OUTPUT"
+
+          cp "$RUNNER_TEMP/release-notes.md" release-notes.md
+          echo "Tag: $TAG | Windows signing: $WINDOWS_SIGNING_MODE | macOS signing: $MACOS_SIGNING (notarize: $MACOS_NOTARIZE) | prerelease: $IS_PRERELEASE"
+
+      - name: Upload release notes
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-notes
+          path: release-notes.md
+          retention-days: 3
+
+  python:
+    name: Python wheel & sdist
+    needs: meta
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.meta.outputs.tag }}
+
+      - name: Set up Python from .python-version
+        uses: actions/setup-python@v5
+        with:
+          python-version-file: '.python-version'
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          version: '0.13.13'
+          enable-cache: true
+          cache-dependency-glob: 'uv.lock'
+
+      - name: Test and build Python distributions
+        run: |
+          set -euo pipefail
+          uv sync --locked
+          uv run --frozen python -m unittest discover -s tests -v
+          uv build --out-dir release
+
+      - name: Upload Python distributions
+        uses: actions/upload-artifact@v4
+        with:
+          name: python-release
+          path: |
+            release/*.whl
+            release/*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  windows:
+    name: Windows x64 (portable + NSIS + ZIP)
+    needs: meta
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.meta.outputs.tag }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: |
+            desktop/package-lock.json
+            desktop/course-library/package-lock.json
+
+      - name: Cache Electron and electron-builder downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~\AppData\Local\electron\Cache
+            ~\AppData\Local\electron-builder\Cache
+          key: electron-win-x64-${{ hashFiles('desktop/package-lock.json') }}
+          restore-keys: |
+            electron-win-x64-
+
+      - name: Install course-library UI dependencies and build
+        run: |
+          npm --prefix desktop/course-library ci
+          npm --prefix desktop/course-library run build
+
+      - name: Install desktop dependencies and run tests
+        run: |
+          npm --prefix desktop ci
+          npm --prefix desktop test
+
+      - name: Build and verify Windows packages (PFX signing or unsigned)
+        if: needs.meta.outputs.windows_signing_mode != 'azure'
+        shell: pwsh
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK || secrets.WINDOWS_CERTIFICATE_PFX_BASE64 }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD || secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+          WINDOWS_SIGNING_MODE: ${{ needs.meta.outputs.windows_signing_mode }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # Always splat PowerShell parameters as a hashtable (see commit a6d42f5).
+          $buildArgs = @{
+            SkipInstall     = $true
+            SkipTests       = $true
+            SkipUiBuild     = $true
+            CleanupTestData = $true
+          }
+          if ($env:WINDOWS_SIGNING_MODE -eq 'pfx') {
+            $buildArgs['RequireSignature'] = $true
+          }
+          & scripts/build-windows-release.ps1 @buildArgs
+          if ($LASTEXITCODE -ne 0) { throw "Windows build failed (exit code $LASTEXITCODE)" }
+
+      - name: Build and verify Windows packages (Azure Artifact Signing)
+        if: needs.meta.outputs.windows_signing_mode == 'azure'
+        shell: pwsh
+        env:
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          AZURE_CERT_PROFILE: ${{ secrets.AZURE_CERT_PROFILE }}
+          AZURE_SIGNING_PUBLISHER: ${{ secrets.AZURE_SIGNING_PUBLISHER }}
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = $env:VERSION
+          $desktopDir = Join-Path $PWD 'desktop'
+          $releaseDir = Join-Path $PWD 'release'
+          $unpackedDir = Join-Path $releaseDir 'win-unpacked'
+          $portablePath = Join-Path $releaseDir "BUCT-SmartClass-$version-portable.exe"
+          $installerPath = Join-Path $releaseDir "BUCT-SmartClass-$version-win-x64-setup.exe"
+          $zipPath = Join-Path $releaseDir "BUCT-SmartClass-$version-win-x64.zip"
+
+          Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Path $releaseDir -Force | Out-Null
+
+          Push-Location $desktopDir
+          try {
+            & npm.cmd run prepare:win-launcher
+            if ($LASTEXITCODE -ne 0) { throw "prepare:win-launcher failed ($LASTEXITCODE)" }
+
+            $builderArgs = @(
+              '--win', 'portable', 'nsis', 'zip', '--x64', '--publish', 'never',
+              '-c.electronDist=build/electron-dist-win-x64',
+              "-c.win.azureSignOptions.endpoint=$($env:AZURE_SIGNING_ENDPOINT)",
+              "-c.win.azureSignOptions.codeSigningAccountName=$($env:AZURE_SIGNING_ACCOUNT)",
+              "-c.win.azureSignOptions.certificateProfileName=$($env:AZURE_CERT_PROFILE)"
+            )
+            if ($env:AZURE_SIGNING_PUBLISHER) {
+              $builderArgs += "-c.win.azureSignOptions.publisherName=$($env:AZURE_SIGNING_PUBLISHER)"
+            }
+            & npx.cmd electron-builder @builderArgs
+            if ($LASTEXITCODE -ne 0) { throw "electron-builder Azure signing build failed ($LASTEXITCODE)" }
+          } finally {
+            Pop-Location
+          }
+
+          node scripts/verify-windows-package.mjs --app-dir $unpackedDir
+          if ($LASTEXITCODE -ne 0) { throw 'Windows unpacked structure verification failed.' }
+
+          # Rebuild green ZIP from verified unpacked directory with .buct-green marker.
+          $greenParent = Join-Path $desktopDir 'build\windows-green'
+          $greenDirName = "BUCT-SmartClass-$version-win-x64"
+          $greenDir = Join-Path $greenParent $greenDirName
+          if (Test-Path -LiteralPath $greenDir) { Remove-Item -LiteralPath $greenDir -Recurse -Force }
+          New-Item -ItemType Directory -Path $greenParent -Force | Out-Null
+          Copy-Item -LiteralPath $unpackedDir -Destination $greenDir -Recurse -Force
+          Copy-Item -LiteralPath (Join-Path $desktopDir 'build\windows-launcher\Start-BUCT-SmartClass.cmd') -Destination (Join-Path $greenDir 'Start-BUCT-SmartClass.cmd') -Force
+          [IO.File]::WriteAllText((Join-Path $greenDir '.buct-green'), "BUCT SmartClass green data mode`n", [Text.Encoding]::ASCII)
+          node scripts/verify-windows-package.mjs --app-dir $greenDir --green
+          if ($LASTEXITCODE -ne 0) { throw 'Windows green directory verification failed.' }
+
+          foreach ($file in @(
+            $installerPath,
+            $portablePath,
+            (Join-Path $unpackedDir 'BUCT-SmartClass.exe'),
+            (Join-Path $unpackedDir 'BUCT-SmartClass-Electron.exe'),
+            (Join-Path $greenDir 'BUCT-SmartClass.exe'),
+            (Join-Path $greenDir 'BUCT-SmartClass-Electron.exe')
+          )) {
+            $sig = Get-AuthenticodeSignature -LiteralPath $file
+            if ($sig.Status -ne 'Valid') { throw "Azure Artifact Signing verification failed: $file ($($sig.Status))" }
+            Write-Host "Authenticode Valid: $file"
+          }
+
+          $portableVerifyArgs = @{
+            ExePath         = $portablePath
+            DataDir         = (Join-Path $desktopDir 'build\windows-portable-verify\data')
+            VideoPath       = (Join-Path $desktopDir 'build\windows-portable-verify\test.mp4')
+            OutputDir       = (Join-Path $desktopDir 'build\windows-portable-verify\out')
+            ExpectedVersion = $version
+            ReceiptPath     = (Join-Path $releaseDir "windows-portable-$version.json")
+            CleanupData     = $true
+          }
+          New-Item -ItemType Directory -Path (Split-Path -Parent $portableVerifyArgs.VideoPath) -Force | Out-Null
+          $ffmpeg = Join-Path $unpackedDir 'resources\app.asar.unpacked\node_modules\ffmpeg-static\ffmpeg.exe'
+          & $ffmpeg -hide_banner -loglevel error -threads 1 -filter_threads 1 -y -f lavfi -i 'color=c=0x2255cc:s=640x360:d=12' -f lavfi -i 'sine=frequency=440:duration=12' -c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:a aac -shortest $portableVerifyArgs.VideoPath
+          if ($LASTEXITCODE -ne 0) { throw 'Failed to generate synthetic test video.' }
+          & scripts/verify-windows-portable.ps1 @portableVerifyArgs | Out-Host
+          if ($LASTEXITCODE -ne 0) { throw 'Windows portable verification failed.' }
+
+          $installerVerifyArgs = @{
+            InstallerPath    = $installerPath
+            WorkDir          = (Join-Path $desktopDir 'build\windows-installer-verify')
+            InstallDir       = (Join-Path $desktopDir 'build\windows-installer-verify\安装 目录')
+            ReceiptPath      = (Join-Path $releaseDir "windows-installer-$version.json")
+            RequireSignature = $true
+          }
+          & scripts/verify-windows-installer.ps1 @installerVerifyArgs | Out-Host
+          if (-not $?) { throw 'Windows installer verification failed.' }
+
+          if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
+          Compress-Archive -LiteralPath $greenDir -DestinationPath $zipPath -CompressionLevel Optimal
+          $startupArgs = @{
+            AppDir      = $greenDir
+            TimeoutSec  = 60
+            CleanupData = $true
+            ReceiptPath = (Join-Path $releaseDir "windows-startup-$version.json")
+          }
+          & scripts/verify-windows-startup.ps1 @startupArgs | Out-Host
+          if (-not $?) { throw 'Windows green startup verification failed.' }
+
+          foreach ($artifact in @($portablePath, $installerPath, $zipPath)) {
+            $item = Get-Item -LiteralPath $artifact
+            $hash = (Get-FileHash -LiteralPath $artifact -Algorithm SHA256).Hash.ToLowerInvariant()
+            [IO.File]::WriteAllText("$artifact.sha256", "$hash  $($item.Name)`n", [Text.Encoding]::ASCII)
+          }
+
+      - name: Verify Authenticode signatures when signing is enabled
+        if: needs.meta.outputs.windows_signing == 'true'
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = $env:VERSION
+          $files = @(
+            'release/win-unpacked/BUCT-SmartClass.exe',
+            'release/win-unpacked/BUCT-SmartClass-Electron.exe',
+            "desktop/build/windows-green/BUCT-SmartClass-$version-win-x64/BUCT-SmartClass.exe",
+            "desktop/build/windows-green/BUCT-SmartClass-$version-win-x64/BUCT-SmartClass-Electron.exe",
+            "release/BUCT-SmartClass-$version-win-x64-setup.exe",
+            "release/BUCT-SmartClass-$version-portable.exe"
+          )
+          foreach ($file in $files) {
+            $signature = Get-AuthenticodeSignature -LiteralPath $file
+            if ($signature.Status -ne 'Valid') { throw "Invalid signature: $file ($($signature.Status))" }
+            Write-Host "Authenticode Valid: $file"
+          }
+
+      - name: Upload Windows release assets and receipts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-release
+          path: |
+            release/BUCT-SmartClass-${{ needs.meta.outputs.version }}-portable.exe
+            release/BUCT-SmartClass-${{ needs.meta.outputs.version }}-portable.exe.sha256
+            release/BUCT-SmartClass-${{ needs.meta.outputs.version }}-win-x64-setup.exe
+            release/BUCT-SmartClass-${{ needs.meta.outputs.version }}-win-x64-setup.exe.sha256
+            release/BUCT-SmartClass-${{ needs.meta.outputs.version }}-win-x64.zip
+            release/BUCT-SmartClass-${{ needs.meta.outputs.version }}-win-x64.zip.sha256
+            release/windows-*-${{ needs.meta.outputs.version }}.json
+          if-no-files-found: error
+          retention-days: 7
+
+  macos:
+    name: macOS arm64 (DMG + ZIP)
+    needs: meta
+    # macos-latest targets Apple Silicon runners; assert arm64 below to guard against runner changes.
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.meta.outputs.tag }}
+
+      - name: Verify Apple Silicon runner architecture
+        run: |
+          set -euo pipefail
+          arch="$(uname -m)"
+          echo "Runner architecture: $arch"
+          test "$arch" = "arm64" || { echo "Expected arm64 macOS runner, got $arch" >&2; exit 1; }
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: |
+            desktop/package-lock.json
+            desktop/course-library/package-lock.json
+
+      - name: Cache Electron downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/electron
+            ~/Library/Caches/electron-builder
+          key: electron-mac-arm64-${{ hashFiles('desktop/package-lock.json') }}
+          restore-keys: |
+            electron-mac-arm64-
+
+      - name: Install course-library UI dependencies and build
+        run: |
+          npm --prefix desktop/course-library ci
+          npm --prefix desktop/course-library run build
+
+      - name: Install desktop dependencies and run tests
+        run: |
+          npm --prefix desktop ci
+          npm --prefix desktop test
+
+      - name: Build and verify macOS arm64 packages (Developer ID or ad-hoc fallback)
+        shell: bash
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+          MACOS_SIGNING: ${{ needs.meta.outputs.macos_signing }}
+          MACOS_NOTARIZE: ${{ needs.meta.outputs.macos_notarize }}
+          CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ "$MACOS_SIGNING" = "true" ]; then
+            echo "Building macOS arm64 with Developer ID signing (notarize=$MACOS_NOTARIZE)"
+            sh scripts/fetch-mac-media-tools.sh
+            EXTRA_ARGS=(
+              "--mac" "--arm64" "--publish" "never"
+              "-c.mac.identity=null"
+              "-c.mac.hardenedRuntime=true"
+              "-c.mac.gatekeeperAssess=false"
+            )
+            if [ "$MACOS_NOTARIZE" = "true" ]; then
+              EXTRA_ARGS+=("-c.mac.notarize=true")
+            fi
+            (cd desktop && npx electron-builder "${EXTRA_ARGS[@]}")
+            node scripts/verify-macos-package.mjs --app "release/mac-arm64/BUCT SmartClass.app" --dist-dir release
+          else
+            echo "No macOS Developer ID secrets configured; building with ad-hoc signature (-)."
+            npm --prefix desktop run dist:mac
+          fi
+
+          (
+            cd release
+            for file in \
+              "BUCT-SmartClass-${VERSION}-macOS-arm64.dmg" \
+              "BUCT-SmartClass-${VERSION}-macOS-arm64.zip"; do
+              test -s "$file" || { echo "Missing macOS artifact: $file" >&2; exit 1; }
+              shasum -a 256 "$file" > "${file}.sha256"
+            done
+          )
+
+      - name: Upload macOS release assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-release
+          path: |
+            release/BUCT-SmartClass-${{ needs.meta.outputs.version }}-macOS-arm64.dmg
+            release/BUCT-SmartClass-${{ needs.meta.outputs.version }}-macOS-arm64.dmg.sha256
+            release/BUCT-SmartClass-${{ needs.meta.outputs.version }}-macOS-arm64.zip
+            release/BUCT-SmartClass-${{ needs.meta.outputs.version }}-macOS-arm64.zip.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Attest, checksum & publish GitHub Release
+    needs: [meta, python, windows, macos]
+    if: (github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && inputs.publish)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout release metadata
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.meta.outputs.tag }}
+
+      - name: Download all built assets
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Copy licenses and generate unified SHA256SUMS
+        shell: bash
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          cp LICENSE dist/LICENSE
+          cp THIRD_PARTY_NOTICES.md dist/THIRD_PARTY_NOTICES.md
+          cp third_party/licenses/ffmpeg-GPL-3.0.txt dist/ffmpeg-GPL-3.0.txt
+
+          rm -f dist/SHA256SUMS*.txt
+
+          required=(
+            "dist/BUCT-SmartClass-${VERSION}-portable.exe"
+            "dist/BUCT-SmartClass-${VERSION}-portable.exe.sha256"
+            "dist/BUCT-SmartClass-${VERSION}-win-x64-setup.exe"
+            "dist/BUCT-SmartClass-${VERSION}-win-x64-setup.exe.sha256"
+            "dist/BUCT-SmartClass-${VERSION}-win-x64.zip"
+            "dist/BUCT-SmartClass-${VERSION}-win-x64.zip.sha256"
+            "dist/BUCT-SmartClass-${VERSION}-macOS-arm64.dmg"
+            "dist/BUCT-SmartClass-${VERSION}-macOS-arm64.dmg.sha256"
+            "dist/BUCT-SmartClass-${VERSION}-macOS-arm64.zip"
+            "dist/BUCT-SmartClass-${VERSION}-macOS-arm64.zip.sha256"
+            "dist/buct_smartclass-${VERSION}-py3-none-any.whl"
+            "dist/buct_smartclass-${VERSION}.tar.gz"
+            "dist/LICENSE"
+            "dist/THIRD_PARTY_NOTICES.md"
+            "dist/ffmpeg-GPL-3.0.txt"
+          )
+          for file in "${required[@]}"; do
+            test -s "$file" || { echo "Missing required release asset: $file" >&2; exit 1; }
+          done
+
+          checksum_file="SHA256SUMS_v${VERSION}.txt"
+          (
+            cd dist
+            sha256sum \
+              "BUCT-SmartClass-${VERSION}-win-x64-setup.exe" \
+              "BUCT-SmartClass-${VERSION}-portable.exe" \
+              "BUCT-SmartClass-${VERSION}-win-x64.zip" \
+              "BUCT-SmartClass-${VERSION}-macOS-arm64.dmg" \
+              "BUCT-SmartClass-${VERSION}-macOS-arm64.zip" \
+              "buct_smartclass-${VERSION}-py3-none-any.whl" \
+              "buct_smartclass-${VERSION}.tar.gz" \
+              "LICENSE" \
+              "THIRD_PARTY_NOTICES.md" \
+              "ffmpeg-GPL-3.0.txt" \
+              > "$checksum_file"
+            sha256sum -c "$checksum_file"
+          )
+          cat "dist/$checksum_file"
+
+      - name: Generate GitHub Build Provenance Attestation
+        continue-on-error: true
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/BUCT-SmartClass-${{ needs.meta.outputs.version }}-win-x64-setup.exe
+            dist/BUCT-SmartClass-${{ needs.meta.outputs.version }}-portable.exe
+            dist/BUCT-SmartClass-${{ needs.meta.outputs.version }}-win-x64.zip
+            dist/BUCT-SmartClass-${{ needs.meta.outputs.version }}-macOS-arm64.dmg
+            dist/BUCT-SmartClass-${{ needs.meta.outputs.version }}-macOS-arm64.zip
+            dist/buct_smartclass-${{ needs.meta.outputs.version }}-py3-none-any.whl
+            dist/buct_smartclass-${{ needs.meta.outputs.version }}.tar.gz
+            dist/SHA256SUMS_v${{ needs.meta.outputs.version }}.txt
+
+      - name: Prepare release notes with signing status and SHA-256 verification
+        shell: bash
+        env:
+          TAG: ${{ needs.meta.outputs.tag }}
+          VERSION: ${{ needs.meta.outputs.version }}
+          REPO_OWNER: ${{ github.repository_owner }}
+          WINDOWS_SIGNING_MODE: ${{ needs.meta.outputs.windows_signing_mode }}
+          MACOS_SIGNING: ${{ needs.meta.outputs.macos_signing }}
+          MACOS_NOTARIZE: ${{ needs.meta.outputs.macos_notarize }}
+        run: |
+          set -euo pipefail
+          {
+            if [ "$WINDOWS_SIGNING_MODE" = "none" ]; then
+              echo '> **Windows 未签名预发布**：未配置可信 Authenticode 证书，SmartScreen 可能显示“未知发布者”。请先核对 `SHA256SUMS_v'"${VERSION}"'.txt` 与 GitHub 构建证明（如已启用），再决定是否运行。'
+              echo
+            fi
+            cat dist/release-notes.md
+            echo
+            echo '---'
+            echo
+            echo '### 签名与构建证明状态'
+            echo
+            case "$WINDOWS_SIGNING_MODE" in
+              pfx)   echo '- **Windows x64**: 已使用 PFX 代码签名证书进行 Authenticode 签名并校验。' ;;
+              azure) echo '- **Windows x64**: 已使用 Azure Artifact Signing 进行 Authenticode 签名并校验。' ;;
+              *)     echo '- **Windows x64**: 未签名（SmartScreen 可能提示未知发布者）。' ;;
+            esac
+            if [ "$MACOS_SIGNING" = "true" ] && [ "$MACOS_NOTARIZE" = "true" ]; then
+              echo '- **macOS arm64**: 已使用 Developer ID 签名并完成 Apple 公证。'
+            elif [ "$MACOS_SIGNING" = "true" ]; then
+              echo '- **macOS arm64**: 已使用 Developer ID 签名（未配置公证凭据）。'
+            else
+              echo '- **macOS arm64**: ad-hoc 签名（未公证）。'
+            fi
+            echo "- **构建证明**: 工作流已尝试生成 GitHub Artifact Build Provenance Attestation（\`gh attestation verify <file> --owner ${REPO_OWNER}\`）。"
+            echo
+            echo '### SHA-256 完整性校验'
+            echo
+            echo '```bash'
+            echo "# macOS / Linux"
+            echo "sha256sum -c SHA256SUMS_v${VERSION}.txt"
+            echo '```'
+            echo
+            echo '```powershell'
+            echo "# Windows PowerShell"
+            echo "Get-FileHash .\BUCT-SmartClass-${VERSION}-win-x64-setup.exe -Algorithm SHA256"
+            echo "Get-FileHash .\BUCT-SmartClass-${VERSION}-portable.exe -Algorithm SHA256"
+            echo "Get-FileHash .\BUCT-SmartClass-${VERSION}-win-x64.zip -Algorithm SHA256"
+            echo '```'
+          } > final-notes.md
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.meta.outputs.tag }}
+          name: >-
+            ${{ needs.meta.outputs.windows_signing == 'true'
+              && format('BUCT SmartClass {0}', needs.meta.outputs.tag)
+              || format('BUCT SmartClass {0}（Windows 未签名预发布）', needs.meta.outputs.tag) }}
+          body_path: final-notes.md
+          draft: false
+          prerelease: ${{ needs.meta.outputs.is_prerelease == 'true' }}
+          make_latest: ${{ needs.meta.outputs.is_prerelease == 'false' && 'true' || 'false' }}
+          fail_on_unmatched_files: true
+          files: |
+            dist/BUCT-SmartClass-${{ needs.meta.outputs.version }}-win-x64-setup.exe
+            dist/BUCT-SmartClass-${{ needs.meta.outputs.version }}-win-x64-setup.exe.sha256
+            dist/BUCT-SmartClass-${{ needs.meta.outputs.version }}-portable.exe
+            dist/BUCT-SmartClass-${{ needs.meta.outputs.version }}-portable.exe.sha256
+            dist/BUCT-SmartClass-${{ needs.meta.outputs.version }}-win-x64.zip
+            dist/BUCT-SmartClass-${{ needs.meta.outputs.version }}-win-x64.zip.sha256
+            dist/BUCT-SmartClass-${{ needs.meta.outputs.version }}-macOS-arm64.dmg
+            dist/BUCT-SmartClass-${{ needs.meta.outputs.version }}-macOS-arm64.dmg.sha256
+            dist/BUCT-SmartClass-${{ needs.meta.outputs.version }}-macOS-arm64.zip
+            dist/BUCT-SmartClass-${{ needs.meta.outputs.version }}-macOS-arm64.zip.sha256
+            dist/buct_smartclass-${{ needs.meta.outputs.version }}-py3-none-any.whl
+            dist/buct_smartclass-${{ needs.meta.outputs.version }}.tar.gz
+            dist/windows-*-${{ needs.meta.outputs.version }}.json
+            dist/LICENSE
+            dist/THIRD_PARTY_NOTICES.md
+            dist/ffmpeg-GPL-3.0.txt
+            dist/SHA256SUMS_v${{ needs.meta.outputs.version }}.txt

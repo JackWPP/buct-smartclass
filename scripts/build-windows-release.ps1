@@ -2,9 +2,12 @@
 param(
   [switch]$SkipInstall,
   [switch]$SkipTests,
+  [switch]$SkipUiBuild,
   [switch]$RequireSignature,
+  [switch]$GenerateDevCert,
   [switch]$SkipStartupTest,
   [switch]$SkipPortableTest,
+  [switch]$SkipInstallerTest,
   [switch]$CleanupTestData,
   [string]$VideoPath = ''
 )
@@ -29,6 +32,9 @@ if (-not (Test-Path -LiteralPath $desktopDir -PathType Container)) {
 $unpackedDir = Join-Path $releaseDir 'win-unpacked'
 $portablePath = Join-Path $releaseDir "BUCT-SmartClass-$version-portable.exe"
 $portableChecksumPath = "$portablePath.sha256"
+$installerPath = Join-Path $releaseDir "BUCT-SmartClass-$version-win-x64-setup.exe"
+$installerChecksumPath = "$installerPath.sha256"
+$unifiedChecksumPath = Join-Path $releaseDir "SHA256SUMS_v$version.txt"
 $launcherPath = Join-Path $unpackedDir 'BUCT-SmartClass.exe'
 $corePath = Join-Path $unpackedDir 'BUCT-SmartClass-Electron.exe'
 
@@ -46,13 +52,24 @@ $zipChecksumPath = "$zipPath.sha256"
 $packageVerifier = Join-Path $root 'scripts\verify-windows-package.mjs'
 $startupVerifier = Join-Path $root 'scripts\verify-windows-startup.ps1'
 $portableVerifier = Join-Path $root 'scripts\verify-windows-portable.ps1'
+$installerVerifier = Join-Path $root 'scripts\verify-windows-installer.ps1'
 $portableVerifyRoot = Join-Path $desktopDir 'build\windows-portable-verify'
+$installerVerifyRoot = Join-Path $desktopDir 'build\windows-installer-verify'
+$installerVerifyDir = Join-Path $installerVerifyRoot '安装 目录'
+$devCertDir = Join-Path $desktopDir 'build\dev-cert'
+$createdDevCert = $null
+$devCertPfxPath = ''
+$prevCscLink = $env:CSC_LINK
+$prevCscKeyPassword = $env:CSC_KEY_PASSWORD
 
 New-Item -ItemType Directory -Path $releaseDir -Force | Out-Null
 $cleanPaths = @(
   $unpackedDir,
   $portablePath, $portableChecksumPath,
-  $greenDir, $zipPath, $zipChecksumPath, $portableVerifyRoot
+  $installerPath, $installerChecksumPath,
+  $unifiedChecksumPath,
+  $greenDir, $zipPath, $zipChecksumPath,
+  $portableVerifyRoot, $installerVerifyRoot
 )
 foreach ($path in $cleanPaths) {
   if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force }
@@ -63,22 +80,64 @@ try {
   # IDE/Agent 可能注入该变量，导致 Electron 被当作 Node 启动。
   Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
 
+  if ($GenerateDevCert) {
+    if ($env:CSC_LINK) {
+      Write-Warning '已检测到 CSC_LINK，忽略 -GenerateDevCert 并沿用外部签名证书配置。'
+    } else {
+      Write-Warning '[-GenerateDevCert] 正在生成临时自签名测试证书（不受公众 Windows 信任，仅用于本地签名流水线验证，严禁用于公开发布！）。'
+      New-Item -ItemType Directory -Path $devCertDir -Force | Out-Null
+      $devCertPfxPath = Join-Path $devCertDir 'buct-smartclass-dev.pfx'
+      if (Test-Path -LiteralPath $devCertPfxPath) { Remove-Item -LiteralPath $devCertPfxPath -Force }
+      $passwordBytes = New-Object byte[] 24
+      $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
+      try { $rng.GetBytes($passwordBytes) } finally { $rng.Dispose() }
+      $devPasswordPlain = [Convert]::ToBase64String($passwordBytes)
+      $devPassword = ConvertTo-SecureString -String $devPasswordPlain -Force -AsPlainText
+      $createdDevCert = New-SelfSignedCertificate `
+        -Type CodeSigningCert `
+        -Subject 'CN=BUCT SmartClass Local Dev Test (UNTRUSTED)' `
+        -KeyAlgorithm RSA `
+        -KeyLength 2048 `
+        -HashAlgorithm SHA256 `
+        -CertStoreLocation 'Cert:\CurrentUser\My' `
+        -NotAfter (Get-Date).AddDays(1)
+      Export-PfxCertificate -Cert $createdDevCert -FilePath $devCertPfxPath -Password $devPassword | Out-Null
+      $env:CSC_LINK = $devCertPfxPath
+      $env:CSC_KEY_PASSWORD = $devPasswordPlain
+    }
+  }
+
   if (-not $SkipInstall) {
     Write-Host '==> npm ci'
     & npm.cmd ci
     if ($LASTEXITCODE -ne 0) { throw "npm ci 失败（退出码 $LASTEXITCODE）" }
   }
+
+  if (-not $SkipUiBuild -and (Test-Path -LiteralPath (Join-Path $desktopDir 'course-library\node_modules') -PathType Container)) {
+    Write-Host '==> npm --prefix course-library run build'
+    & npm.cmd --prefix course-library run build
+    if ($LASTEXITCODE -ne 0) { throw "course-library UI 构建失败（退出码 $LASTEXITCODE）" }
+  }
+
   if (-not $SkipTests) {
     Write-Host '==> npm test'
     & npm.cmd test
     if ($LASTEXITCODE -ne 0) { throw "桌面端测试失败（退出码 $LASTEXITCODE）" }
   }
 
-  Write-Host '==> electron-builder --win portable zip --x64'
+  Write-Host '==> electron-builder --win (pack -> portable -> nsis -> zip) --x64'
   & npm.cmd run dist:win
-  if ($LASTEXITCODE -ne 0) { throw "Windows portable EXE / 绿色 ZIP 构建失败（退出码 $LASTEXITCODE）" }
+  if ($LASTEXITCODE -ne 0) { throw "Windows portable EXE / NSIS 安装器 / 绿色 ZIP 构建失败（退出码 $LASTEXITCODE）" }
 } finally {
   Pop-Location
+  if ($createdDevCert) {
+    Remove-Item -LiteralPath "Cert:\CurrentUser\My\$($createdDevCert.Thumbprint)" -Force -ErrorAction SilentlyContinue
+  }
+  if ($devCertPfxPath -and (Test-Path -LiteralPath $devCertPfxPath)) {
+    Remove-Item -LiteralPath $devCertPfxPath -Force -ErrorAction SilentlyContinue
+  }
+  if ($null -eq $prevCscLink) { Remove-Item Env:CSC_LINK -ErrorAction SilentlyContinue } else { $env:CSC_LINK = $prevCscLink }
+  if ($null -eq $prevCscKeyPassword) { Remove-Item Env:CSC_KEY_PASSWORD -ErrorAction SilentlyContinue } else { $env:CSC_KEY_PASSWORD = $prevCscKeyPassword }
 }
 
 foreach ($required in @($launcherPath, $corePath)) {
@@ -89,11 +148,14 @@ foreach ($required in @($launcherPath, $corePath)) {
 if (-not (Test-Path -LiteralPath $portablePath -PathType Leaf)) {
   throw "构建成功但未找到 portable EXE：$portablePath"
 }
+if (-not (Test-Path -LiteralPath $installerPath -PathType Leaf)) {
+  throw "构建成功但未找到 NSIS 安装器：$installerPath"
+}
 
 # electron-builder 的 ZIP 只作为中间产物；最终绿色 ZIP 必须重新创建，避免更新旧压缩包造成重复文件。
 if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
 
-Write-Host '==> 检查 ASAR、启动器与核心布局'
+Write-Host '==> 检查 ASAR、启动器、course-library、extraResources 与核心布局'
 & node $packageVerifier --app-dir $unpackedDir
 if ($LASTEXITCODE -ne 0) { throw 'Windows 解包目录结构验收失败。' }
 
@@ -125,6 +187,11 @@ if ($portable.Length -lt 50MB) { throw "Windows portable EXE 体积异常：$($p
 $portableHash = (Get-FileHash -LiteralPath $portablePath -Algorithm SHA256).Hash.ToLowerInvariant()
 [IO.File]::WriteAllText($portableChecksumPath, "$portableHash  $($portable.Name)`n", [Text.Encoding]::ASCII)
 
+$installer = Get-Item -LiteralPath $installerPath
+if ($installer.Length -lt 50MB) { throw "Windows NSIS 安装器体积异常：$($installer.Length) 字节" }
+$installerHash = (Get-FileHash -LiteralPath $installerPath -Algorithm SHA256).Hash.ToLowerInvariant()
+[IO.File]::WriteAllText($installerChecksumPath, "$installerHash  $($installer.Name)`n", [Text.Encoding]::ASCII)
+
 if (-not $SkipPortableTest) {
   Write-Host '==> 从最终 portable EXE 验证启动、真实视频、SQLite、截图与退出清理'
   New-Item -ItemType Directory -Path $portableVerifyRoot -Force | Out-Null
@@ -147,6 +214,19 @@ if (-not $SkipPortableTest) {
   if ($LASTEXITCODE -ne 0) { throw 'Windows portable EXE 实际功能验收失败。' }
 }
 
+if (-not $SkipInstallerTest) {
+  Write-Host '==> 从最终 NSIS 安装器验证自定义目录静默安装、快捷方式、启动、卸载与 userData 保留'
+  $installerVerifyArgs = @{
+    InstallerPath = $installerPath
+    WorkDir = $installerVerifyRoot
+    InstallDir = $installerVerifyDir
+    ReceiptPath = (Join-Path $releaseDir "windows-installer-$version.json")
+  }
+  if ($RequireSignature) { $installerVerifyArgs.RequireSignature = $true }
+  & $installerVerifier @installerVerifyArgs | Out-Host
+  if (-not $?) { throw 'Windows NSIS 安装器实际验收失败。' }
+}
+
 Write-Host '==> 生成平铺绿色版暂存目录'
 New-Item -ItemType Directory -Path $greenParent -Force | Out-Null
 Copy-Item -LiteralPath $unpackedDir -Destination $greenDir -Recurse -Force
@@ -162,7 +242,24 @@ if ((Get-FileHash -LiteralPath $launcherPath -Algorithm SHA256).Hash -ne (Get-Fi
 & node $packageVerifier --app-dir $greenDir --green
 if ($LASTEXITCODE -ne 0) { throw 'Windows 绿色目录结构验收失败。' }
 
-$signatureTargets = @($launcherPath, $corePath, $greenLauncherPath, $greenCorePath, $ffmpegPath, $ffprobePath, $portablePath)
+$sherpaUnpackedDir = Join-Path $asarUnpacked 'node_modules\sherpa-onnx-win-x64'
+$sherpaBinaries = @()
+if (Test-Path -LiteralPath $sherpaUnpackedDir -PathType Container) {
+  $sherpaBinaries = @(Get-ChildItem -LiteralPath $sherpaUnpackedDir -File |
+    Where-Object { $_.Extension -in @('.node', '.dll') } |
+    Sort-Object Name |
+    Select-Object -ExpandProperty FullName)
+}
+$signatureTargets = @(
+  $installerPath,
+  $portablePath,
+  $launcherPath,
+  $corePath,
+  $greenLauncherPath,
+  $greenCorePath,
+  $ffmpegPath,
+  $ffprobePath
+) + $sherpaBinaries
 foreach ($file in $signatureTargets) {
   $signature = Get-AuthenticodeSignature -LiteralPath $file
   Write-Host "Authenticode: $([IO.Path]::GetFileName($file)) = $($signature.Status)"
@@ -184,7 +281,16 @@ if (Test-Path -LiteralPath $testData) {
 if (Test-Path -LiteralPath $testData) { throw "无法清理绿色版测试数据：$testData" }
 
 Write-Host '==> 生成绿色 ZIP 并检查压缩包内容'
-$sevenZip = Get-ChildItem -LiteralPath (Join-Path $env:LOCALAPPDATA 'electron-builder\Cache') -Recurse -Filter '7za.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+$cacheRoots = @()
+if ($env:ELECTRON_BUILDER_CACHE) { $cacheRoots += $env:ELECTRON_BUILDER_CACHE }
+if ($env:LOCALAPPDATA) { $cacheRoots += (Join-Path $env:LOCALAPPDATA 'electron-builder\Cache') }
+$sevenZip = $null
+foreach ($cacheRoot in $cacheRoots) {
+  if ($cacheRoot -and (Test-Path -LiteralPath $cacheRoot -PathType Container)) {
+    $sevenZip = Get-ChildItem -LiteralPath $cacheRoot -Recurse -Filter '7za.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($sevenZip) { break }
+  }
+}
 if ($sevenZip) {
   Push-Location $greenParent
   try {
@@ -232,14 +338,33 @@ if (-not $SkipStartupTest) {
   Remove-Item -LiteralPath $zipVerifyRoot -Recurse -Force
 }
 
+# 生成统一 SHA256SUMS_v<version>.txt（包含 Windows 三种产物及 release/ 中存在的 Python wheel/sdist）。
+$checksumEntries = @(
+  "$installerHash  $($installer.Name)",
+  "$portableHash  $($portable.Name)",
+  "$zipHash  $($zip.Name)"
+)
+$pythonArtifacts = @(Get-ChildItem -LiteralPath $releaseDir -File -ErrorAction SilentlyContinue |
+  Where-Object { $_.Name -like '*.whl' -or $_.Name -like '*.tar.gz' } |
+  Sort-Object Name)
+foreach ($artifact in $pythonArtifacts) {
+  $artifactHash = (Get-FileHash -LiteralPath $artifact.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+  $checksumEntries += "$artifactHash  $($artifact.Name)"
+}
+[IO.File]::WriteAllText($unifiedChecksumPath, (($checksumEntries -join "`n") + "`n"), [Text.Encoding]::ASCII)
+
 Write-Host ''
-Write-Host '==> Windows x64 portable EXE / 绿色 ZIP 构建完成'
+Write-Host '==> Windows x64 NSIS 安装器 / portable EXE / 绿色 ZIP 构建完成'
 Write-Host "版本: $version"
+Write-Host "NSIS 安装器（支持自定义目录）: $installerPath（$([Math]::Round($installer.Length / 1MB, 2)) MB）"
+Write-Host "NSIS 安装器 SHA256: $installerHash"
+Write-Host "安装器验收: $(if ($SkipInstallerTest) { '已跳过（不能作为发布验收）' } else { '通过' })"
 Write-Host "portable EXE（双击运行，需要可写 TEMP）: $portablePath（$([Math]::Round($portable.Length / 1MB, 2)) MB）"
 Write-Host "portable EXE SHA256: $portableHash"
 Write-Host "portable 实际功能验收: $(if ($SkipPortableTest) { '已跳过（不能作为发布验收）' } else { '通过' })"
 Write-Host "绿色 ZIP 回退（完整解压后直接运行）: $zipPath（$([Math]::Round($zip.Length / 1MB, 2)) MB）"
 Write-Host "绿色 ZIP SHA256: $zipHash"
+Write-Host "统一校验文件: $unifiedChecksumPath"
 Write-Host "绿色版暂存目录: $greenDir"
 Write-Host "ZIP 启动验收: $(if ($SkipStartupTest) { '已跳过（不能作为发布验收）' } else { '通过' })"
 Write-Host "完整签名: $(if ($RequireSignature) { '已要求并验证' } else { '未强制；请查看上面的 Authenticode 状态' })"

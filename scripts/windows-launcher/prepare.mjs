@@ -107,26 +107,25 @@ function stampElectronExecutable(coreExePath, iconPath, manifest) {
 }
 
 function writeFallbackLauncher() {
-  // 备用脚本：绕过启动器直接拉起 Electron，并强制关闭沙箱。启动器无法运行时（例如 .NET
-  // Framework 被禁用）仍能打开应用。数据同样写入脚本同目录的 userdata\。
+  // 绿色 ZIP 启动辅助脚本：清除可能导致 Electron 退化为 Node 的环境变量，并正确处理
+  // 含空格/中文的路径。默认交由原生启动器决定沙箱策略；仅在显式设置 BUCT_FORCE_NO_SANDBOX=1
+  // 时附加 --no-sandbox。
   const lines = [
     '@echo off',
-    'setlocal',
+    'setlocal EnableExtensions',
+    'chcp 65001 >nul',
     'set "ELECTRON_RUN_AS_NODE="',
-    'set "ELECTRON_DISABLE_SANDBOX=1"',
-    `set "BUCT_APP_DATA_DIR=%~dp0userdata"`,
-    `if not exist "%~dp0${ELECTRON_EXE_NAME}" (`,
-    '  echo [BUCT SmartClass] Missing BUCT-SmartClass-Electron.exe. Please extract the full ZIP.',
+    'set "EXTRA_ARGS="',
+    'if "%BUCT_FORCE_NO_SANDBOX%"=="1" (',
+    '  set "ELECTRON_DISABLE_SANDBOX=1"',
+    '  set "EXTRA_ARGS=--no-sandbox"',
+    ')',
+    `if not exist "%~dp0${LAUNCHER_NAME}" (`,
+    `  echo [BUCT SmartClass] Missing ${LAUNCHER_NAME}. Please extract the full ZIP.`,
     '  pause',
     '  exit /b 2',
     ')',
-    'if not exist "%~dp0userdata" mkdir "%~dp0userdata"',
-    'if errorlevel 1 (',
-    '  echo [BUCT SmartClass] Cannot create userdata. Move the full folder to a writable location.',
-    '  pause',
-    '  exit /b 3',
-    ')',
-    `start "" /D "%~dp0" "%~dp0${ELECTRON_EXE_NAME}" --no-sandbox --data-dir "%~dp0userdata" %*`,
+    `start "" /D "%~dp0" "%~dp0${LAUNCHER_NAME}" %EXTRA_ARGS% %*`,
     '',
   ];
   writeFileSync(path.join(launcherOutputDir, LAUNCHER_CMD_NAME), lines.join('\r\n'), 'ascii');
@@ -152,7 +151,7 @@ export function prepareWindowsLauncher() {
     throw new Error(`Electron 运行时不存在：${electronExe}。请在 desktop/ 重新执行 npm ci。`);
   }
   const electronDir = path.dirname(electronExe);
-  const iconPath = path.join(desktopDir, manifest.build.buildResources || 'assets', 'icon.ico');
+  const iconPath = path.join(desktopDir, manifest.build.directories?.buildResources || 'assets', 'icon.ico');
   if (!existsSync(iconPath)) throw new Error(`找不到应用图标：${iconPath}`);
 
   const csc = findCsc();

@@ -1,136 +1,96 @@
-# 本地构建与发布流程
+# GitHub Actions CI 与发布流程
 
-项目已在仓库设置中**停用 GitHub Actions**，并移除 `.github/workflows/ci.yml` 与 `release.yml`。Release 由维护者在本机完成构建、验收、校验和上传，GitHub 用于托管 Release 与发行资产。
+项目通过 GitHub Actions 完成持续集成（`.github/workflows/ci.yml`）与跨平台发布（`.github/workflows/release.yml`）。正式发行由推送 `v*` 标签或手动触发 `workflow_dispatch` 驱动，同时保留完整的本地构建与验收命令用于开发和排障。
 
-macOS 应用仍由维护者在 macOS 上单独构建、签名、公证、验收和分发；Windows 与 Python 资产可以直接在同一台 Windows 构建机上准备。
+## 1. CI 门禁（`.github/workflows/ci.yml`）
 
-## 1. 发布前检查
+触发条件：`pull_request`、`push` 到 `main` 以及 `workflow_dispatch`。工作流仅授予 `contents: read` 权限，不引用任何签名密钥，也不写 Release。
 
-```bash
-node scripts/release-preflight.mjs --tag v0.6.0 --notes-out release/RELEASE_NOTES_v0.6.0.md
-```
+| Job | 平台 | 内容 |
+| --- | --- | --- |
+| `static-checks` | `ubuntu-latest` | Node 24、`node scripts/ci-static-check.mjs`、`node scripts/release-preflight.mjs`、`course-library` UI 构建并校验产物与 `node --check` |
+| `desktop-tests` | `ubuntu-latest` / `windows-latest` | Node 24、`npm --prefix desktop ci`、`npm --prefix desktop test` |
+| `python` | `ubuntu-latest` | 读取 `.python-version`、`uv sync --locked`、运行 Python 单元测试、`uv build --out-dir release` 并上传 artifact |
+| `windows-package-smoke` | `windows-latest` | 缓存 Electron 下载、构建 `course-library` 与 `dist:win`（portable + NSIS + ZIP）、运行 `verify-windows-package.mjs`；仅在 `workflow_dispatch` 时上传打包产物 |
 
-`release-preflight.mjs` 检查：
+## 2. 发布流水线（`.github/workflows/release.yml`）
 
-- `desktop/package.json`、`pyproject.toml`、`smartclass.py` 版本一致，标签等于 `v<version>`；
-- `CHANGELOG.md` 有对应版本段落，或 `release/RELEASE_NOTES_<tag>.md` 已写好；
-- Windows portable EXE、绿色 ZIP、各自 `.sha256`、Python wheel/sdist 和许可证资产的名称完整且不重名；
-- portable 使用每次启动独立的 `$PLUGINSDIR`。当前 electron-builder 26.18.0 必须配置 `unpackDirName: true` 才会省略 `UNPACK_DIR_NAME`；
-- 生成 Release 正文；已经写好的专用 Release Notes 优先于 CHANGELOG 摘要。
+触发条件：
 
-## 2. 本地测试与构建
+- 推送 `v*` 标签（自动构建并发布 GitHub Release）；
+- 手动触发 `workflow_dispatch`，填写 `tag`（如 `v0.6.0`），勾选 `publish` 时才执行最终发布。
 
-```bash
-cd desktop
-npm ci
-npm test
-cd ..
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows-release.ps1 -SkipInstall
-uv run --frozen python -m unittest discover -s tests -v
-uv build --out-dir release
-node scripts/ci-static-check.mjs
-```
+权限遵循最小原则：工作流顶层为 `contents: read`，仅 `publish` 作业授予 `contents: write`、`id-token: write` 与 `attestations: write`。
 
-Windows 一键构建从**最终 portable EXE** 验证首窗、初始化期/稳定期第二实例、焦点交接、真实课程卡片、播放器可见性、全屏点击、视频播放/seek、时间点预览、FFmpeg 截图、SQLite 写入、重启续播与 TEMP 清理。未提供测试视频时，脚本用随包 FFmpeg 生成短合成视频。
+| Job | 平台 | 内容 |
+| --- | --- | --- |
+| `meta` | `ubuntu-latest` | 运行 `scripts/release-preflight.mjs --tag ... --notes-out ... --json`，检测已配置的签名 Secrets（Windows PFX / Azure Artifact Signing、macOS Developer ID / 公证） |
+| `python` | `ubuntu-latest` | `uv sync --locked`、Python 单元测试、`uv build --out-dir release` 并上传 wheel/sdist |
+| `windows` | `windows-latest` | 构建 `course-library`、运行 `desktop` 单元测试、调用 `scripts/build-windows-release.ps1`（使用 hashtable 参数 splatting，仅在配置签名时加 `-RequireSignature`；Azure Artifact Signing 模式使用 `-c.win.azureSignOptions.*` 打包并校验）并上传三种 Windows 产物、`.sha256` 与 JSON 验收回执 |
+| `macos` | `macos-latest` (`arm64`) | 构建 `course-library`、运行 `desktop` 单元测试、执行 `dist:mac`（若配置 Developer ID 密钥则启用正式签名与可选公证，否则回退为 ad-hoc `-` 签名）并上传 DMG/ZIP 与 `.sha256` |
+| `publish` | `ubuntu-latest` | 汇总全部产物，复制许可证文件，生成并验证统一 `SHA256SUMS_v<version>.txt`，尝试生成 GitHub Build Provenance Attestation（`actions/attest-build-provenance@v2`，未启用时 `continue-on-error: true`），追加签名状态与校验命令后通过 `softprops/action-gh-release@v2` 发布 |
 
-提供真实短音频与本地模型时，还会串行验证 SenseVoice 单线程和 TinyASR 双线程识别；未提供这些资源时，回执会明确记录未执行真实 ASR，不能声称已验证。
+> [!NOTE]
+> 当 Windows 未配置可信代码签名证书或版本号为 SemVer 预发布（含 `-`）时，流水线会自动将 Release 标记为 **Pre-release**（不覆盖 Latest），并在标题与正文中显式标注“未签名预发布”。
 
-绿色 ZIP 另行检查包结构、中文/空格路径启动及是否混入测试数据。`-SkipPortableTest` / `-SkipStartupTest` 只用于诊断，不是发布通过。
-
-## 3. 整理本地发行资产
-
-以下命令在 Git Bash 中执行。使用带时间戳的新目录，避免把历史产物或测试数据混入 Release。
-
-```bash
-version=$(node -p "require('./desktop/package.json').version")
-tag="v${version}"
-stage="release/local-${tag}-$(date +%Y%m%d-%H%M%S)"
-mkdir -p "$stage"
-
-cp "release/BUCT-SmartClass-${version}-portable.exe" "$stage/"
-cp "release/BUCT-SmartClass-${version}-portable.exe.sha256" "$stage/"
-cp "release/BUCT-SmartClass-${version}-win-x64.zip" "$stage/"
-cp "release/BUCT-SmartClass-${version}-win-x64.zip.sha256" "$stage/"
-cp "release/buct_smartclass-${version}-py3-none-any.whl" "$stage/"
-cp "release/buct_smartclass-${version}.tar.gz" "$stage/"
-cp LICENSE THIRD_PARTY_NOTICES.md "$stage/"
-cp third_party/licenses/ffmpeg-GPL-3.0.txt "$stage/"
-
-# 先核对 Windows 构建脚本生成的校验文件
-(
-  cd release
-  sha256sum -c "BUCT-SmartClass-${version}-portable.exe.sha256"
-  sha256sum -c "BUCT-SmartClass-${version}-win-x64.zip.sha256"
-)
-
-# 统一校验清单包含主要二进制、CLI 包与许可证
-(
-  cd "$stage"
-  sha256sum \
-    "BUCT-SmartClass-${version}-portable.exe" \
-    "BUCT-SmartClass-${version}-win-x64.zip" \
-    "buct_smartclass-${version}-py3-none-any.whl" \
-    "buct_smartclass-${version}.tar.gz" \
-    LICENSE THIRD_PARTY_NOTICES.md ffmpeg-GPL-3.0.txt \
-    > SHA256SUMS.txt
-  sha256sum -c SHA256SUMS.txt
-)
-```
+### 发行资产清单
 
 | 类型 | 资产 |
-|---|---|
-| Windows 主产物 | `BUCT-SmartClass-<v>-portable.exe`（双击运行）+ `.sha256` |
-| Windows 回退 | `BUCT-SmartClass-<v>-win-x64.zip`（完整解压后运行）+ `.sha256` |
+| --- | --- |
+| Windows 安装器 | `BUCT-SmartClass-<v>-win-x64-setup.exe` + `.sha256` |
+| Windows 便携版 | `BUCT-SmartClass-<v>-portable.exe` + `.sha256` |
+| Windows 绿色回退 | `BUCT-SmartClass-<v>-win-x64.zip` + `.sha256` |
+| macOS Apple Silicon | `BUCT-SmartClass-<v>-macOS-arm64.dmg` + `.sha256`、`BUCT-SmartClass-<v>-macOS-arm64.zip` + `.sha256` |
 | CLI | `buct_smartclass-<v>-py3-none-any.whl`、`buct_smartclass-<v>.tar.gz` |
+| 验收回执 | `windows-*-<v>.json` |
 | 许可证 | `LICENSE`、`THIRD_PARTY_NOTICES.md`、`ffmpeg-GPL-3.0.txt` |
-| 统一校验 | `SHA256SUMS.txt` |
+| 统一校验 | `SHA256SUMS_v<v>.txt` |
 
-portable 每次启动解包到 TEMP 的唯一 `$PLUGINSDIR/app`，正常退出清理，数据保存在独立的 Electron `userData`。绿色 ZIP 通过 `.buct-green` 把数据放在同目录 `userdata/`，适用于 TEMP 不可写或不可执行的环境。两种形态都不需要安装或卸载注册信息。
+## 3. 可选签名 Secrets 配置
 
-## 4. 直接创建 GitHub Release
+所有签名 Secrets 均为可选；未配置时流水线仍可完整构建、验收、生成 `SHA256SUMS_v<version>.txt` 并尝试生成 GitHub 构建证明。
 
-先推送源码和文档，确保 Release 指向远端已有的提交：
+| 路线 | GitHub Secrets | 说明 |
+| --- | --- | --- |
+| **Windows OV/EV PFX** | `CSC_LINK`（或 `WINDOWS_CERTIFICATE_PFX_BASE64`）、`CSC_KEY_PASSWORD`（或 `WINDOWS_CERTIFICATE_PASSWORD`） | 传统 CA 颁发的 PFX 证书（Base64 编码）。`meta` 检测到后，Windows 作业会向 `build-windows-release.ps1` 传入 `-RequireSignature` |
+| **Azure Artifact Signing**（原 Trusted Signing） | `AZURE_TENANT_ID`、`AZURE_CLIENT_ID`、`AZURE_CLIENT_SECRET`、`AZURE_SIGNING_ENDPOINT`、`AZURE_SIGNING_ACCOUNT`、`AZURE_CERT_PROFILE`（可选 `AZURE_SIGNING_PUBLISHER`） | 微软云端托管代码签名服务，无需硬件令牌。检测到全部必填项后启用 `win.azureSignOptions` 签名并校验 Authenticode |
+| **SignPath Foundation（开源免费签名）** | 由 SignPath 项目集成与 GitHub App / 审核流托管 | 面向符合条件的开源仓库的成熟免费签名方案；建议在提交正式版时通过 SignPath 的受控构建-签名工作流接入，不在仓库保存私钥 |
+| **macOS Developer ID** | `MAC_CSC_LINK`、`MAC_CSC_KEY_PASSWORD` | 启用 Developer ID Application 正式签名与 Hardened Runtime；未配置时回退为 ad-hoc（`-`） |
+| **macOS 公证（Notarization）** | `APPLE_ID`、`APPLE_TEAM_ID`、`APPLE_APP_SPECIFIC_PASSWORD` | 仅在同时配置 `MAC_CSC_LINK` / `MAC_CSC_KEY_PASSWORD` 时启用 Apple 公证 |
 
-```bash
-git push origin main
-gh auth status
-```
+> [!WARNING]
+> 不要把自签名证书（包括 `build-windows-release.ps1 -GenerateDevCert` 生成的临时证书）用于公开发布，也不要在 Release 说明中要求用户关闭 SmartScreen、安全软件或 UAC。
 
-`gh release create` 会直接创建远端标签并上传本地产物，不需要 GitHub Actions：
+## 4. 发布前检查与本地测试命令
 
-```bash
-version=$(node -p "require('./desktop/package.json').version")
-tag="v${version}"
-stage="release/local-${tag}-<构建时间戳>"
-
-gh release create "$tag" \
-  --target "$(git rev-parse HEAD)" \
-  --title "BUCT SmartClass $tag（Windows 未签名预发布）" \
-  --prerelease \
-  --notes-file "release/RELEASE_NOTES_${tag}.md" \
-  "$stage"/*
-```
-
-没有可信 Authenticode 签名时使用 **Windows 未签名预发布** 标题并保留 `--prerelease`。有可信签名且已完成验签时，去掉这些预发布标记，并在 Release Notes 写明证书与验证状态。
-
-上传后核对：
+在推送 `v*` 标签前，建议在本地运行以下检查：
 
 ```bash
-gh release view "$tag" --json url,isDraft,isPrerelease,assets
+# 1. 发布前元数据与资产契约校验
+node scripts/release-preflight.mjs --tag v0.6.0 --notes-out release/RELEASE_NOTES_v0.6.0.md
+
+# 2. JS 语法检查与 course-library UI 构建
+node scripts/ci-static-check.mjs
+npm --prefix desktop/course-library ci
+npm --prefix desktop/course-library run build
+
+# 3. 桌面端单元测试
+npm --prefix desktop ci
+npm --prefix desktop test
+
+# 4. Python 单元测试与构包
+uv sync --locked
+uv run --frozen python -m unittest discover -s tests -v
+uv build --out-dir release
 ```
 
-补传或更新同名资产使用：
+Windows 完整本地打包与验收：
 
-```bash
-gh release upload "$tag" "$stage"/* --clobber
-gh release edit "$tag" --notes-file "release/RELEASE_NOTES_${tag}.md"
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows-release.ps1 -SkipInstall -SkipTests -CleanupTestData
 ```
 
-`--clobber` 只覆盖同名资产，不会自动删除 Release 中多余的旧文件；资产清单必须单独核对。
-
-## 5. Windows 签名与 Secrets
-
-签名在构建机上完成，不再使用 Actions Secrets：
+如需本地验证 PFX 签名链：
 
 ```powershell
 $env:CSC_LINK = '<PFX 路径或 Base64>'
@@ -139,27 +99,36 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows-releas
 Remove-Item Env:CSC_KEY_PASSWORD
 ```
 
-`-RequireSignature` 检查 portable EXE、原生启动器、Electron 核心、绿色副本与媒体工具。自签证书不作为公共分发信任方案，不要求用户关闭 SmartScreen、安全软件或 UAC。
-
-## 6. macOS：本地手动打包
+macOS Apple Silicon 本地打包与验收：
 
 ```bash
-cd desktop
-npm ci
-npm run dist:mac
+npm --prefix desktop ci
+npm --prefix desktop run dist:mac
 ```
 
 - 仅支持 macOS 13+ Apple Silicon，不生成 Intel/Universal 包。
-- `scripts/fetch-mac-media-tools.sh` 校验固定版本 FFmpeg/FFprobe，并生成许可证、源码提供说明和版本文件。
-- `pack:mac` / `dist:mac` 结束后会运行 `scripts/verify-macos-package.mjs`，确认 TinyASR、SenseVoice 原生依赖和媒体工具都在包内。
-- DMG/ZIP 由维护者本地保存、校验和分发；Windows 构建机上的 Release 不包含这些资产。
-- 默认 ad-hoc、未公证配置仍保留；正式签名、Hardened Runtime 和公证需要维护者本地 Apple 凭据与实际验收。
+- `scripts/fetch-mac-media-tools.sh` 会校验固定版本 FFmpeg/FFprobe，并生成许可证、源码提供说明和版本文件。
+- `pack:mac` / `dist:mac` 结束后会运行 `scripts/verify-macos-package.mjs`，确认 TinyASR、SenseVoice 原生依赖和媒体工具均完整打入包内。
 
-## 7. 失败与回滚
+## 5. 触发正式发布
 
-- **构包或验收失败**：修复后重新验证，再创建指向修复提交的新标签；不要移动已公开标签。
-- **上传中断**：用 `gh release view` 检查已存在资产，再用 `gh release upload --clobber` 补齐；必要时先转为 draft，核对后再公开。
-- **需要撤下错误版本**：在 GitHub 改回 draft 或删除，再发布新的补丁版本；不要回退已发布版本的数据迁移。
-- **凭据缺失**：标为 Windows 未签名预发布，待可信证书配置后再发新版本。
+```bash
+# 确认本地与远端 main 同步后推送标签
+git tag -a v0.6.0 -m "Release v0.6.0"
+git push origin v0.6.0
+```
 
-发布前必须确认 portable 回执对应最终 EXE，不能复用绿色 ZIP 或旧外壳的通过记录。真实校园网、WebVPN、离线播放、缓存、笔记、截图、ASR 和摘要按改动范围验收，不提交真实账号数据、私有课堂画面或密钥。
+也可以在 GitHub Actions 页面手动运行 **Release** 工作流，填写已有 `tag`；取消勾选 `publish` 可在不改动 Release 的情况下先完成全平台构包与验收。
+
+验证已发布的 GitHub Build Provenance（仓库启用 Attestations 后）：
+
+```bash
+gh attestation verify BUCT-SmartClass-0.6.0-win-x64-setup.exe --owner JackWPP
+```
+
+## 6. 失败与回滚
+
+- **预检失败**：核对 `desktop/package.json`、`pyproject.toml`、`smartclass.py`、`CHANGELOG.md`（或 `release/RELEASE_NOTES_<tag>.md`）与标签一致。
+- **构包或验收失败**：修复后提交并创建新的补丁标签，不要强制移动已公开标签。
+- **部分平台签名缺失**：未配置 Windows 可信证书时，流水线会自动以预发布形式发布并附带校验和与构建证明提示，待 Secrets 就绪后再发新版本。
+- **Attestation 步骤告警**：若仓库尚未启用 Artifact Attestations，`publish` 中该步骤设为 `continue-on-error: true`，不会阻塞 Release 发布。

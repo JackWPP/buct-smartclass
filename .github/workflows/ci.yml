@@ -1,0 +1,204 @@
+name: CI
+
+# 跨平台 CI 门禁：静态检查、course-library 前端构建校验、桌面端测试、Python 测试与构包、Windows 打包冒烟。
+# 本工作流不引用任何签名密钥，也不写 GitHub Release；发布与签名由独立的 release.yml 负责。
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  static-checks:
+    name: Static checks & course-library UI build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: desktop/course-library/package-lock.json
+
+      - name: Run JS syntax checks
+        run: node scripts/ci-static-check.mjs
+
+      - name: Validate release preflight contract
+        run: node scripts/release-preflight.mjs
+
+      - name: Install course-library UI dependencies
+        run: npm --prefix desktop/course-library ci
+
+      - name: Build course-library UI bundle
+        run: npm --prefix desktop/course-library run build
+
+      - name: Verify course-library bundle artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          for file in \
+            desktop/renderer/course-library/index.html \
+            desktop/renderer/course-library/app.js \
+            desktop/renderer/course-library/ink.css \
+            desktop/renderer/course-library/favicon.svg; do
+            test -s "$file" || { echo "Missing or empty UI bundle file: $file" >&2; exit 1; }
+          done
+          node --check desktop/renderer/course-library/app.js
+          echo "course-library bundle verified ($(wc -c < desktop/renderer/course-library/app.js) bytes)."
+
+  desktop-tests:
+    name: Desktop tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - windows-latest
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Install desktop dependencies
+        run: npm --prefix desktop ci
+
+      - name: Run desktop unit tests
+        run: npm --prefix desktop test
+
+  python:
+    name: Python tests & package build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python from .python-version
+        uses: actions/setup-python@v5
+        with:
+          python-version-file: '.python-version'
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          version: '0.13.13'
+          enable-cache: true
+          cache-dependency-glob: 'uv.lock'
+
+      - name: Create locked uv environment
+        run: uv sync --locked
+
+      - name: Run Python unit tests
+        run: uv run --frozen python -m unittest discover -s tests -v
+
+      - name: Build wheel and sdist
+        run: uv build --out-dir release
+
+      - name: Upload Python distributions
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: python-dist
+          path: |
+            release/*.whl
+            release/*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  windows-package-smoke:
+    name: Windows packaging smoke (portable + NSIS + ZIP)
+    needs: [static-checks, desktop-tests]
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: |
+            desktop/package-lock.json
+            desktop/course-library/package-lock.json
+
+      - name: Cache Electron and electron-builder downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~\AppData\Local\electron\Cache
+            ~\AppData\Local\electron-builder\Cache
+          key: electron-win-x64-${{ hashFiles('desktop/package-lock.json') }}
+          restore-keys: |
+            electron-win-x64-
+
+      - name: Install course-library UI dependencies and build
+        run: |
+          npm --prefix desktop/course-library ci
+          npm --prefix desktop/course-library run build
+
+      - name: Install desktop dependencies
+        run: npm --prefix desktop ci
+
+      - name: Build Windows packages (portable + NSIS + ZIP)
+        run: npm --prefix desktop run dist:win
+
+      - name: Verify unpacked Windows package structure
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          node scripts/verify-windows-package.mjs --app-dir release/win-unpacked
+          if ($LASTEXITCODE -ne 0) { throw 'Windows package structure verification failed.' }
+          $version = (Get-Content -LiteralPath 'desktop/package.json' -Raw | ConvertFrom-Json).version
+          $expected = @(
+            "release/BUCT-SmartClass-$version-portable.exe",
+            "release/BUCT-SmartClass-$version-win-x64-setup.exe",
+            "release/BUCT-SmartClass-$version-win-x64.zip"
+          )
+          $summary = @('### Windows Packaging Smoke', '', '| Artifact | Size (MiB) |', '| --- | ---: |')
+          foreach ($file in $expected) {
+            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
+              throw "Expected Windows artifact missing: $file"
+            }
+            $item = Get-Item -LiteralPath $file
+            if ($item.Length -lt 50MB) {
+              throw "Windows artifact is unexpectedly small: $file ($($item.Length) bytes)"
+            }
+            $mib = [Math]::Round($item.Length / 1MB, 2)
+            $summary += "| ``$($item.Name)`` | $mib |"
+          }
+          $summary -join "`n" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8
+
+      - name: Upload Windows smoke artifacts (workflow_dispatch only)
+        if: success() && github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-smoke-packages
+          path: |
+            release/BUCT-SmartClass-*-portable.exe
+            release/BUCT-SmartClass-*-win-x64-setup.exe
+            release/BUCT-SmartClass-*-win-x64.zip
+          if-no-files-found: error
+          retention-days: 7
