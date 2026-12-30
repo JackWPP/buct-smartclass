@@ -3,6 +3,8 @@ import {
   Bookmark,
   NotebookPen,
   History,
+  HardDrive,
+  LayoutDashboard,
   Search,
   Play,
   Moon,
@@ -18,9 +20,17 @@ import {
   Check,
   X,
   ChevronsUpDown,
+  Shield,
+  ShieldCheck,
+  ShieldAlert,
+  Settings,
+  LogOut,
+  Tag,
+  StarIcon,
 } from './icons.jsx'
-import { Art, Grove, Mark, Portrait, Spark, StatArt, Stroke } from './drawings.jsx'
-import { courses, period } from './library.js'
+import { BrandMark } from './icons.jsx'
+import { Art, Grove, Portrait, Spark, StatArt, Stroke } from './drawings.jsx'
+import { api, courses, period, getAllLibraryTags, findLectureLocation } from './library.js'
 import { useApp, Pop, Choice, progress, Star, Empty } from './common.jsx'
 import { useState, useEffect } from 'react'
 
@@ -38,6 +48,7 @@ const sections = [
   ['history', '播放历史', History],
   ['favorites', '我的收藏', Bookmark],
   ['notes', '课堂笔记', NotebookPen],
+  ['tasks', '任务与缓存', HardDrive],
 ]
 function Identity({ close }) {
   const { go } = useApp()
@@ -49,13 +60,13 @@ function Identity({ close }) {
         go('library')
       }}
     >
-      <Mark />
+      <BrandMark />
       智慧课堂
     </button>
   )
 }
 function Rail({ close }) {
-  const { state: s, page, go, watch, update, panelTo, sync } = useApp()
+  const { state: s, page, go, watch, update, panelTo, sync, activeTasks = 0, notify, webvpn, openSettings, logout } = useApp()
   const dark = s.theme === 'dark'
   const link = (fn) => () => {
     close?.()
@@ -63,6 +74,18 @@ function Rail({ close }) {
   }
   const recent = byRecent(s).slice(0, 3)
   const [gust, blow] = useState(0)
+  const vpnBad = Boolean(webvpn?.hasTicket && ['expired', 'offline'].includes(webvpn?.state))
+  const vpnOn = Boolean(webvpn?.enabled && !vpnBad && webvpn?.hasTicket)
+  const vpnLabel = vpnBad ? '需更新' : vpnOn ? '已启用' : webvpn?.hasTicket ? '已配置' : '未连接'
+  const VpnIcon = vpnOn ? ShieldCheck : vpnBad ? ShieldAlert : Shield
+  async function toClassic() {
+    close?.()
+    try {
+      await api?.switchUi?.('classic', s.theme)
+    } catch {
+      notify?.('切换经典工作台失败')
+    }
+  }
   return (
     <div className="rail">
       <div className="logoLine">
@@ -77,7 +100,12 @@ function Rail({ close }) {
         <h3>学习空间</h3>
         {sections.map(([k, title, Icon]) => {
           const on = k === page
-          const n = { library: courses.length, notes: s.notes.length, favorites: s.fav.length }[k]
+          const n = {
+            library: courses.length,
+            notes: s.notes.length,
+            favorites: s.fav.length,
+            tasks: activeTasks > 0 ? activeTasks : null,
+          }[k]
           return (
             <button
               key={k}
@@ -90,7 +118,7 @@ function Rail({ close }) {
                 {title}
                 {on && <Stroke />}
               </span>
-              {n != null && <small>{n}</small>}
+              {n != null && <small className={k === 'tasks' ? 'badgeDot' : undefined}>{n}</small>}
             </button>
           )
         })}
@@ -128,6 +156,25 @@ function Rail({ close }) {
         </span>
       </button>
       <div className="personRow">
+        <div className="railQuickRow">
+          <button
+            className={'railTool ' + (vpnOn ? 'ok' : vpnBad ? 'warn' : '')}
+            title="校外 WebVPN 通道"
+            onClick={link(() => panelTo('webvpn'))}
+          >
+            <VpnIcon />
+            <span>WebVPN</span>
+            <small className={'vpnDot ' + (vpnOn ? 'ok' : vpnBad ? 'warn' : '')}>{vpnLabel}</small>
+          </button>
+          <button
+            className="railTool iconOnly"
+            title="偏好与设置"
+            aria-label="偏好与设置"
+            onClick={link(() => openSettings?.('general'))}
+          >
+            <Settings />
+          </button>
+        </div>
         <Pop
           kind="who"
           side="top"
@@ -144,6 +191,7 @@ function Rail({ close }) {
         >
           {s.account && <Choice action={link(sync)}><ArrowUpDown />刷新课程</Choice>}
           <Choice action={link(() => panelTo('login'))}><ChevronsUpDown />{s.account ? '重新登录' : '扫码登录'}</Choice>
+          <Choice action={link(() => openSettings?.('ai'))}><Settings />偏好与 AI 设置</Choice>
           <Choice action={link(() => update({ theme: dark ? 'light' : 'dark' }))}>
             {dark ? <Sun /> : <Moon />}
             {dark ? '浅色模式' : '深色模式'}
@@ -152,10 +200,22 @@ function Rail({ close }) {
             <Keyboard />
             快捷键
           </Choice>
+          {api?.switchUi && (
+            <Choice action={toClassic}>
+              <LayoutDashboard />
+              经典工作台
+            </Choice>
+          )}
           <Choice action={link(() => panelTo('about'))}>
             <Info />
             关于智慧课堂
           </Choice>
+          {s.account && api?.logout && (
+            <Choice action={link(logout)}>
+              <LogOut />
+              退出登录
+            </Choice>
+          )}
         </Pop>
       </div>
     </div>
@@ -209,7 +269,7 @@ function Title({ title }) {
     courses.find((c) => !progress(c, s).percent) ||
     courses[0]
   const dark = s.theme === 'dark'
-  const nextLesson = next?.lessons[progress(next, s).index]
+  const nextLesson = next?.lessons?.[progress(next, s).index]
   return (
     <div className="lead">
       <div>
@@ -237,7 +297,7 @@ function Title({ title }) {
         <button
           className="primary resume"
           onClick={() => next ? watch(next, undefined, null, true) : s.account ? sync() : panelTo('login')}
-          title={next ? next.name + ' · ' + nextLesson.title : undefined}
+          title={next && nextLesson ? next.name + ' · ' + nextLesson.title : next?.name || undefined}
         >
           <Play fill="currentColor" />
           {!next ? s.account ? '刷新课程' : '扫码登录' : progress(next, s).status === '学习中' ? '继续学习' : '开始学习'}
@@ -280,6 +340,9 @@ function Row({ c }) {
   const { index, status, percent, done } = progress(c, s)
   const ended = status === '已学完'
   const name = ended ? '重新学习' : percent ? '继续播放' : '开始播放'
+  const currentLesson = c?.lessons?.[index]
+  const latestDate = c?.lessons?.at?.(-1)?.date
+  const dayCount = c?.sessions?.length || 0
   return (
     <article className="courseRow">
       <button className="courseInfo" aria-label={'打开' + c.name} onClick={() => watch(c)}>
@@ -290,7 +353,18 @@ function Row({ c }) {
             <small>
               {c.teacher}
               <i>·</i>共 {c.lessons.length} 讲
+              {dayCount > 0 && dayCount < c.lessons.length && <><i>·</i>{dayCount} 天</>}
+              {c.downloadCount > 0 && <span className="rowTag local">本地 {c.downloadCount}</span>}
+              {!c.downloadCount && c.cacheCount > 0 && <span className="rowTag cached">缓存 {c.cacheCount}</span>}
             </small>
+            {c.tags?.length > 0 && (
+              <span className="rowTags">
+                {c.tags.slice(0, 3).map((t) => (
+                  <span className="tagChip mini" key={t}>{t}</span>
+                ))}
+                {c.tags.length > 3 && <span className="tagChip mini muted">+{c.tags.length - 3}</span>}
+              </span>
+            )}
           </span>
         </span>
         <span className="currentTitle">
@@ -299,11 +373,13 @@ function Row({ c }) {
               <Check />
               全部课时已学完
             </span>
-          ) : (
+          ) : currentLesson ? (
             <>
               <em>第 {index + 1} 讲</em>
-              {c.lessons[index].title}
+              {currentLesson.title}
             </>
+          ) : (
+            <em>暂无课时</em>
           )}
         </span>
         <span className="courseProgress" title={'已完成 ' + done + ' 讲'}>
@@ -312,7 +388,7 @@ function Row({ c }) {
           </span>
           <span>{percent}%</span>
         </span>
-        <span className="courseDate">{c.lessons.at(-1).date.replaceAll('-', '.')}</span>
+        <span className="courseDate">{latestDate && latestDate !== 'undated' ? latestDate.replaceAll('-', '.') : '—'}</span>
       </button>
       <div className="rowTools">
         <Star c={c} />
@@ -331,20 +407,32 @@ function Row({ c }) {
   )
 }
 export function Library() {
-  const { state: s, mode, view, sort, order, page, update } = useApp()
+  const { state: s, mode, view, sort, order, page, update, tagFilter, setTagFilter, lectureFavs = [], toggleLectureFavorite, watch, tagVersion } = useApp()
   const fav = page === 'favorites',
     grid = s.layout === 'grid'
+  const allTags = getAllLibraryTags(courses)
   const list = fav ? s.fav.map((i) => courses[i]).filter(Boolean) : courses
-  const matching = (x) => list.filter((c) => x === '全部' || progress(c, s).status === x)
+  const byTag = (c) => !tagFilter || (c.tags || []).includes(tagFilter)
+  const matching = (x) => list.filter((c) => byTag(c) && (x === '全部' || progress(c, s).status === x))
   const rows = matching(mode).sort((a, b) =>
     sort === '最近更新'
-      ? b.lessons.at(-1).date.localeCompare(a.lessons.at(-1).date)
+      ? String(b?.lessons?.at?.(-1)?.date || '').localeCompare(String(a?.lessons?.at?.(-1)?.date || ''))
       : sort === '课程名称'
         ? a.name.localeCompare(b.name, 'zh-CN')
         : sort === '学习进度'
           ? progress(b, s).percent - progress(a, s).percent
           : progress(b, s).recent - progress(a, s).recent,
   )
+  const savedLectures = fav
+    ? lectureFavs
+        .map((item) => {
+          const id = String(item?.NewID ?? item)
+          const loc = findLectureLocation(id)
+          return loc ? { id, raw: item, ...loc } : null
+        })
+        .filter(Boolean)
+    : []
+  void tagVersion
   return (
     <div className="library">
       <Title title={fav ? '我的收藏' : '我的课程'} />
@@ -360,6 +448,26 @@ export function Library() {
           ))}
         </div>
         <div className="sortTools">
+          {(allTags.length > 0 || tagFilter) && (
+            <Pop
+              label="按标签筛选"
+              kind="sort"
+              trigger={
+                <>
+                  <Tag />
+                  <span>{tagFilter || '全部标签'}</span>
+                  <ChevronDown />
+                </>
+              }
+            >
+              <Choice active={!tagFilter} action={() => setTagFilter('')}>全部标签</Choice>
+              {allTags.map((t) => (
+                <Choice key={t} active={tagFilter === t} action={() => setTagFilter(t)}>
+                  {t}
+                </Choice>
+              ))}
+            </Pop>
+          )}
           <Pop
             label="课程排序"
             kind="sort"
@@ -412,11 +520,50 @@ export function Library() {
             <Row c={c} key={c.id} />
           ))}
         </div>
-      ) : (
+      ) : (!fav || !savedLectures.length) ? (
         <Empty
-          title={list.length ? '没有符合条件的课程' : fav ? '还没有收藏课程' : '暂无课程'}
-          action={list.length ? () => view('全部') : undefined}
+          title={list.length || tagFilter ? '没有符合条件的课程' : fav ? '还没有收藏课程或课时' : '暂无课程'}
+          action={list.length || tagFilter ? () => { view('全部'); setTagFilter('') } : undefined}
         />
+      ) : null}
+      {fav && savedLectures.length > 0 && (
+        <section className="favLectures">
+          <div className="sectionHead">
+            <h3>收藏的单节课时</h3>
+            <small className="num">{savedLectures.length} 讲</small>
+          </div>
+          <div className="favLecList">
+            {savedLectures.map(({ id, c, i, lesson }) => (
+              <article className="favLecRow" key={id}>
+                <button className="favLecInfo" onClick={() => watch(c, i, null, true)}>
+                  <Art c={c} />
+                  <div style={{ minWidth: 0 }}>
+                    <b style={fit}>{lesson.title}</b>
+                    <small>{c.name} · {c.teacher} · 第 {i + 1} 讲</small>
+                  </div>
+                </button>
+                <div className="rowTools">
+                  <button
+                    className="save marked"
+                    title="取消收藏该课时"
+                    aria-label={'取消收藏' + lesson.title}
+                    onClick={() => toggleLectureFavorite?.(lesson.raw)}
+                  >
+                    <StarIcon fill="currentColor" />
+                  </button>
+                  <button
+                    className="quickPlay"
+                    title="播放该课时"
+                    aria-label={'播放' + lesson.title}
+                    onClick={() => watch(c, i, null, true)}
+                  >
+                    <span><Play fill="currentColor" /></span>
+                  </button>
+                </div>
+              </article>
+            ))}
+          </div>
+        </section>
       )}
     </div>
   )

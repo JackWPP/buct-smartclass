@@ -62,6 +62,18 @@ contextBridge.exposeInMainWorld('smartclass', {
   getCourseLibrary: () => call('course-library:library'),
   toggleGroupFavorite: (key) => call('course-library:favorite', key),
   getGroupedCourses: () => call('courses:grouped'),
+  switchUi: (uiMode, theme = null) => call('app:switchUi', { uiMode, theme }),
+  getStorageSummary: () => call('storage:summary'),
+  cleanupStorage: (maxBytes = 0) => call('storage:cleanup', { maxBytes }),
+  getSessionTimeline: (lectureIds, mode = 'auto') => call('session:timeline', { lectureIds, mode }),
+  listPipelineJobs: () => call('pipeline:list'),
+  getPipelineJob: (id) => call('pipeline:get', id),
+  enqueuePipelineJob: (payload) => call('pipeline:enqueue', payload),
+  pausePipelineJob: (id) => call('pipeline:pause', id),
+  resumePipelineJob: (id) => call('pipeline:resume', id),
+  cancelPipelineJob: (id) => call('pipeline:cancel', id),
+  retryPipelineJob: (id) => call('pipeline:retryFailed', id),
+  removePipelineJob: (id) => call('pipeline:remove', id),
   enqueueCache: (course, mode) => call('media:cacheEnqueue', { course, mode }),
   pauseCache: (id) => call('media:cachePause', id),
   resumeCache: (id) => call('media:cacheResume', id),
@@ -86,7 +98,12 @@ contextBridge.exposeInMainWorld('smartclass', {
   getReviewStatus: (newId, index) => call('review:get', { newId, index }),
   setReviewStatus: (newId, index, status) => call('review:set', { newId, index, status }),
   generateSummary: (newId, force = false, assetKey = null, options = {}) => call('summary:generate', {
-    newId, force, assetKey, trackId: options.trackId || null, viewSessionId: options.viewSessionId || null,
+    newId,
+    force,
+    assetKey,
+    trackId: options.trackId || null,
+    viewSessionId: options.viewSessionId || null,
+    streamNoCache: Boolean(options.streamNoCache),
   }),
   cancelSummary: (newId) => call('summary:cancel', { newId }),
   clearSummary: (newId = null) => call('summary:clear', { newId }),
@@ -144,5 +161,10 @@ contextBridge.exposeInMainWorld('smartclass', {
     const listener = (_event, message) => callback(message);
     ipcRenderer.on('webvpn:required', listener);
     return () => ipcRenderer.removeListener('webvpn:required', listener);
+  },
+  onPipelineUpdate: (callback) => {
+    const listener = (_event, payload) => callback(payload || {});
+    ipcRenderer.on('pipeline:update', listener);
+    return () => ipcRenderer.removeListener('pipeline:update', listener);
   },
 });

@@ -1,8 +1,12 @@
 import { useState, useEffect } from 'react'
-import { api } from './library.js'
+import { api, apiErrorText } from './library.js'
+import { RefreshCw, Upload } from './icons.jsx'
 
 export function Login({ success }) {
-  const [qr, show] = useState(''), [tip, say] = useState('正在获取二维码…'), [nonce, renew] = useState(0)
+  const [qr, show] = useState(''),
+    [tip, say] = useState('正在获取二维码…'),
+    [nonce, renew] = useState(0),
+    [importing, setImporting] = useState(false)
   useEffect(() => {
     let stopped = false, timer
     async function poll() {
@@ -29,9 +33,34 @@ export function Login({ success }) {
     poll()
     return () => { stopped = true; clearTimeout(timer) }
   }, [nonce])
-  return <div className="about" style={{textAlign:'center'}}>
+  async function importCli() {
+    if (importing || !api?.importSession) return
+    setImporting(true)
+    try {
+      const result = await api.importSession()
+      if (result?.cancelled) return
+      const user = result?.user || result
+      if (user) success(user)
+    } catch (error) {
+      say(apiErrorText(error, '导入 CLI 会话失败'))
+    } finally {
+      setImporting(false)
+    }
+  }
+  return <div className="about loginBox">
     {qr && <img width="236" height="236" src={qr} alt="智慧课堂登录二维码" />}
     <p>{tip}</p>
-    <button className="quiet" onClick={() => { show(''); say('正在获取二维码…'); renew(n => n+1) }}>刷新二维码</button>
+    <div className="loginActions">
+      <button className="quiet" onClick={() => { show(''); say('正在获取二维码…'); renew(n => n + 1) }}>
+        <RefreshCw />
+        刷新二维码
+      </button>
+      {api?.importSession && (
+        <button className="quiet" disabled={importing} onClick={importCli}>
+          <Upload />
+          {importing ? '正在导入…' : '导入 CLI 会话'}
+        </button>
+      )}
+    </div>
   </div>
 }

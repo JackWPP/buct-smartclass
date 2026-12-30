@@ -16,6 +16,7 @@ const {
   nativeTheme,
   screen,
   nativeImage,
+  powerSaveBlocker,
 } = require('electron');
 const QRCode = require('qrcode');
 const {
@@ -33,13 +34,15 @@ const { JsonStore, SecureJsonStore, CredentialStore } = require('./src/store');
 const { DownloadManager, resolveBinary } = require('./src/download-manager');
 const { WebVpnManager } = require('./src/webvpn');
 const { MediaLibrary, sanitizeCourseSnapshot } = require('./src/media-library');
-const { groupCourses } = require('./src/aggregation');
+const { groupCourses, selectLectures } = require('./src/aggregation');
+const { buildSessionTimeline } = require('./src/session-timeline');
 const { LocalMediaServer } = require('./src/media-server');
 const { SummaryService } = require('./src/summarize');
 const { createContentRepository } = require('./src/content-repository');
 const { UnifiedMediaCacheService } = require('./src/media-cache-service');
 const { ScreenshotService } = require('./src/screenshot-service');
-const { FORMATS, safeName, writeStudyExport } = require('./src/study-export');
+const { FORMATS, safeName, writeStudyExport, exportStudyToDirectory } = require('./src/study-export');
+const { PipelineService } = require('./src/pipeline-service');
 const { SenseVoiceModelManager } = require('./src/sensevoice-model-manager');
 const { TinyAsrModelManager } = require('./src/tinyasr-model-manager');
 const { TimelineFrameService, SerialQueue, resolveMediaTimestamp } = require('./src/timeline-frame-service');
@@ -112,6 +115,8 @@ let sessionValidationPromise = null;
 let sessionValidationScheduled = false;
 const engineFillJobs = new Map();
 let engineFillUpdateTimer = null;
+let pipelineService = null;
+let powerSaveBlockerId = null;
 let quitFinalizing = false;
 let routeFallbackBusy = false;
 let lastRouteFallbackAt = 0;
@@ -369,7 +374,9 @@ async function ensureMediaInfrastructure() {
       engine.store.on('chunk', (record) => {
         const job = engineFillJobs.get(record.assetKey);
         if (!job) return;
-        job.downloadedBytes += Number(record.bytes) || 0;
+        const added = Number(record.bytes) || 0;
+        const nextBytes = job.downloadedBytes + added;
+        job.downloadedBytes = job.totalBytes > 0 ? Math.min(job.totalBytes, nextBytes) : nextBytes;
         const elapsedSec = Math.max(0.2, (Date.now() - job.startedAt) / 1000);
         job.speed = job.downloadedBytes / elapsedSec;
         job.eta = job.speed > 0 && job.totalBytes > job.downloadedBytes
@@ -456,8 +463,20 @@ function mergeEngineAssets(items, assets) {
     item.cached = Boolean(item.cached || offlineReady);
     item.streaming = !offlineReady;
     if (offlineReady) item.cacheSize = Math.max(Number(item.cacheSize) || 0, Number(asset.totalBytes) || 0);
-    item.assetKey = asset.assetKey;
-    item.cacheTaskId = asset.assetKey;
+    item.assetsByMode = item.assetsByMode || {};
+    item.assetsByMode[asset.mode || 'auto'] = {
+      assetKey: asset.assetKey,
+      mode: asset.mode || 'auto',
+      state: asset.state,
+      retention: asset.retention || (asset.exportedPath ? 'exported' : (asset.pinned ? 'pinned' : 'ephemeral')),
+      offlineReady,
+      totalBytes: Number(asset.totalBytes) || 0,
+      exportedPath: asset.exportedPath || null,
+    };
+    if (!item.assetKey || offlineReady) {
+      item.assetKey = asset.assetKey;
+      item.cacheTaskId = asset.assetKey;
+    }
     item.sources = Array.isArray(item.sources) ? item.sources : [];
     if (!item.sources.some((source) => source.assetKey === asset.assetKey)) {
       item.sources.push({
@@ -686,9 +705,26 @@ function configureApplicationMenu() {
   ]));
 }
 
+function resolveUiEntry() {
+  if (cliArgs.includes('--classic-ui')) return 'index.html';
+  if (cliArgs.includes('--course-library')) return 'course-library/index.html';
+  if (settingsStore?.get()?.uiMode === 'classic') return 'index.html';
+  return 'course-library/index.html';
+}
+
+function resolveWindowBackground(entry) {
+  if (entry === 'course-library/index.html') {
+    const theme = settingsStore?.get()?.uiTheme;
+    return theme === 'dark' ? '#181a17' : '#ffffff';
+  }
+  return '#F5F7FB';
+}
+
 function createWindow() {
   if (mainWindow && !mainWindow.isDestroyed()) return mainWindow;
-  nativeTheme.themeSource = 'light';
+  const entry = resolveUiEntry();
+  const isDarkLibrary = entry === 'course-library/index.html' && settingsStore?.get()?.uiTheme === 'dark';
+  nativeTheme.themeSource = isDarkLibrary ? 'dark' : 'light';
   const { width: workWidth, height: workHeight } = screen.getPrimaryDisplay().workAreaSize;
   const minWidth = Math.min(1120, workWidth);
   const minHeight = Math.min(720, workHeight);
@@ -701,7 +737,7 @@ function createWindow() {
     minHeight,
     center: true,
     show: false,
-    backgroundColor: '#F5F7FB',
+    backgroundColor: resolveWindowBackground(entry),
     title: APP_NAME,
     icon: path.join(__dirname, 'assets', process.platform === 'win32' ? 'icon.ico' : 'icon.png'),
     autoHideMenuBar: true,
@@ -718,7 +754,6 @@ function createWindow() {
   mainWindow.webContents.on('will-navigate', (event, url) => {
     if (!url.startsWith('file:')) event.preventDefault();
   });
-  const entry = cliArgs.includes('--course-library') ? 'course-library/index.html' : 'index.html';
   mainWindow.loadFile(path.join(__dirname, 'renderer', entry));
   mainWindow.webContents.once('did-finish-load', () => {
     probeRuntime().catch(() => {});
@@ -875,6 +910,7 @@ function registerIpc() {
       if (!user) user = { Name: result.name || '智慧课堂用户', UserType: result.userType || 0 };
       credentials.save(client.getCookieHeader(), user);
       loginState = null;
+      pipelineService?.notifyAuthRestored();
       return { status: 'Success', user };
     }
     if (result.status === 'Expired') loginState = null;
@@ -888,7 +924,9 @@ function registerIpc() {
       properties: ['openFile'],
     });
     if (picked.canceled || !picked.filePaths.length) return null;
-    return importCliSession(picked.filePaths[0]);
+    const imported = await importCliSession(picked.filePaths[0]);
+    pipelineService?.notifyAuthRestored();
+    return imported;
   });
 
   handle('auth:logout', async () => {
@@ -906,6 +944,7 @@ function registerIpc() {
     const result = await webvpn.login(username, password);
     if (!result.needsSms) {
       settingsStore.set({ ...settingsStore.get(), webvpnEnabled: true });
+      pipelineService?.notifyAuthRestored();
     }
     return { ...result, status: webVpnInfo() };
   });
@@ -913,6 +952,7 @@ function registerIpc() {
   handle('webvpn:submitSms', async ({ code } = {}) => {
     const result = await webvpn.submitSms(code);
     settingsStore.set({ ...settingsStore.get(), webvpnEnabled: true });
+    pipelineService?.notifyAuthRestored();
     return { ...result, status: webVpnInfo() };
   });
 
@@ -1006,19 +1046,28 @@ function registerIpc() {
     downloadDir: settingsStore.get().downloadDir,
     progressivePlayback: Boolean(settingsStore.get().progressivePlayback),
     autoplayNext: settingsStore.get().autoplayNext !== false,
-    mediaCacheDir: mediaLibrary ? mediaLibrary.cacheDir : '',
+    releaseChunksAfterExport: Boolean(settingsStore.get().releaseChunksAfterExport),
+    uiMode: settingsStore.get().uiMode === 'classic' ? 'classic' : 'course-library',
+    uiTheme: settingsStore.get().uiTheme === 'dark' ? 'dark' : 'light',
+    mediaCacheDir: path.join(app.getPath('userData'), 'media-cache-v2'),
   }));
 
   handle('settings:update', async (patch = {}) => {
     const next = { ...settingsStore.get() };
     if (patch.progressivePlayback !== undefined) next.progressivePlayback = Boolean(patch.progressivePlayback);
     if (patch.autoplayNext !== undefined) next.autoplayNext = Boolean(patch.autoplayNext);
+    if (patch.releaseChunksAfterExport !== undefined) next.releaseChunksAfterExport = Boolean(patch.releaseChunksAfterExport);
+    if (patch.uiTheme === 'dark' || patch.uiTheme === 'light') next.uiTheme = patch.uiTheme;
+    if (patch.uiMode === 'course-library' || patch.uiMode === 'classic') next.uiMode = patch.uiMode;
     settingsStore.set(next);
     return {
       downloadDir: next.downloadDir,
       progressivePlayback: Boolean(next.progressivePlayback),
       autoplayNext: next.autoplayNext !== false,
-      mediaCacheDir: mediaLibrary ? mediaLibrary.cacheDir : '',
+      releaseChunksAfterExport: Boolean(next.releaseChunksAfterExport),
+      uiMode: next.uiMode === 'course-library' ? 'course-library' : 'classic',
+      uiTheme: next.uiTheme === 'dark' ? 'dark' : 'light',
+      mediaCacheDir: path.join(app.getPath('userData'), 'media-cache-v2'),
     };
   });
 
@@ -1245,15 +1294,25 @@ function registerIpc() {
 
   handle('course-library:library', async () => {
     const catalog = mediaLibrary.getCatalog();
-    const [notes, favorites] = await Promise.all([
-      contentRepository.listNotebook(), contentRepository.listFavorites('group'),
+    const tasks = manager.list();
+    const cacheTasks = [...engineFillTaskList(), ...cacheManager.list()];
+    const [notes, favorites, assets] = await Promise.all([
+      contentRepository.listNotebook(),
+      contentRepository.listFavorites('group'),
+      contentRepository.listMediaAssets(),
     ]);
-    const media = catalog.map(({ NewID }) => ({
-      newId: String(NewID), ...mediaLibrary.getPlayback(NewID),
-    })).filter((item) => item.lastPlayedAt);
+    const media = mergeEngineAssets(mediaLibrary.listMedia(tasks, cacheTasks), assets);
+    const groups = groupCourses(catalog, {
+      media,
+      favorites: favoriteCourses,
+      tags: mediaLibrary.getTagsMap(),
+    });
+    const engineSummary = mediaEngine ? await mediaEngine.getStorageSummary().catch(() => null) : null;
     return {
-      groups: groupCourses(catalog, { media, tags: mediaLibrary.getTagsMap() }),
-      notes, favorites: favorites.map((item) => item.scopeId),
+      groups,
+      notes,
+      favorites: favorites.map((item) => item.scopeId),
+      storage: { dir: engineSummary?.cacheDir || mediaLibrary.cacheDir, ...mediaLibrary.cacheStats(cacheTasks, { engineSummary }) },
     };
   });
 
@@ -1267,13 +1326,103 @@ function registerIpc() {
       favorites: favoriteCourses,
       tags: mediaLibrary.getTagsMap(),
     });
+    const engineSummary = mediaEngine ? await mediaEngine.getStorageSummary().catch(() => null) : null;
     return {
       groups,
       catalogCount: mediaLibrary.getCatalog().length,
       mediaCount: media.length,
-      cache: { dir: mediaLibrary.cacheDir, ...mediaLibrary.cacheStats(cacheTasks) },
+      cache: { dir: engineSummary?.cacheDir || mediaLibrary.cacheDir, ...mediaLibrary.cacheStats(cacheTasks, { engineSummary }) },
     };
   });
+
+  handle('app:switchUi', async ({ uiMode = 'classic', theme = null } = {}) => {
+    const nextMode = uiMode === 'course-library' ? 'course-library' : 'classic';
+    const patch = { ...settingsStore.get(), uiMode: nextMode };
+    if (theme === 'dark' || theme === 'light') patch.uiTheme = theme;
+    settingsStore.set(patch);
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      const entry = nextMode === 'course-library' ? 'course-library/index.html' : 'index.html';
+      mainWindow.setBackgroundColor(resolveWindowBackground(entry));
+      await mainWindow.loadFile(path.join(__dirname, 'renderer', entry));
+    }
+    return { uiMode: nextMode };
+  });
+
+  handle('storage:summary', async () => {
+    await ensureMediaInfrastructure().catch(() => null);
+    const cacheTasks = [...engineFillTaskList(), ...cacheManager.list()];
+    const engineSummary = mediaEngine ? await mediaEngine.getStorageSummary().catch(() => null) : null;
+    return {
+      downloadDir: settingsStore.get().downloadDir,
+      releaseChunksAfterExport: Boolean(settingsStore.get().releaseChunksAfterExport),
+      cache: mediaLibrary.cacheStats(cacheTasks, { engineSummary }),
+      downloadsCount: manager.list().length,
+    };
+  });
+
+  handle('storage:cleanup', async ({ maxBytes = 0 } = {}) => {
+    await ensureMediaInfrastructure();
+    if (!mediaEngine) throw new Error('媒体引擎尚未就绪。');
+    const result = await mediaEngine.evict({ maxBytes: Number(maxBytes) || 0 });
+    scheduleMediaUpdate();
+    return result;
+  });
+
+  handle('session:timeline', async ({ lectureIds = [], mode = 'auto' } = {}) => {
+    const ids = (Array.isArray(lectureIds) ? lectureIds : []).map((id) => String(id || '')).filter(Boolean);
+    if (!ids.length) throw new Error('缺少课时列表。');
+    await ensureMediaInfrastructure();
+    const entries = [];
+    for (const id of ids) {
+      const course = mediaLibrary.getCourse(id) || {};
+      const local = localPlaybackPayload(id);
+      if (local && local.mode === 'file' && local.url) {
+        entries.push({
+          lectureId: id,
+          title: course.Title || id,
+          assetKey: local.assetKey || `local:${id}`,
+          durationMs: Math.round((Number(local.duration || course.Duration) || 0) * 1000),
+          parts: [{ index: 0, url: local.url, duration: Number(local.duration || course.Duration) || 0 }],
+        });
+        continue;
+      }
+      const stream = await mediaEngine.open({ lectureId: id, mode: ['auto', 'VGA', 'all'].includes(mode) ? mode : 'auto' });
+      entries.push({
+        lectureId: id,
+        title: course.Title || stream.title || id,
+        assetKey: stream.assetKey,
+        durationMs: Math.round((Number(stream.duration || course.Duration) || 0) * 1000),
+        parts: stream.parts,
+      });
+    }
+    return buildSessionTimeline(entries);
+  });
+
+  handle('pipeline:list', async () => (pipelineService ? pipelineService.listJobs() : []));
+  handle('pipeline:get', async (id) => (pipelineService ? pipelineService.getJob(String(id || '')) : null));
+  handle('pipeline:enqueue', async ({ name, scope = 'lecture', scopeMeta = {}, lectures, steps = ['transcribe', 'summarize'], options = {} } = {}) => {
+    if (!pipelineService) throw new Error('批量流水线尚未就绪。');
+    let targets = Array.isArray(lectures) ? lectures : null;
+    if (!targets || !targets.length) {
+      const catalog = mediaLibrary.getCatalog();
+      const groups = groupCourses(catalog, { tags: mediaLibrary.getTagsMap() });
+      targets = selectLectures({ groups, scope, ...scopeMeta });
+    }
+    if (!targets.length) throw new Error('所选范围内没有可处理的课程录播。');
+    return pipelineService.enqueueJob({
+      name: name || `批量任务（${targets.length} 讲）`,
+      scope,
+      scopeMeta,
+      lectures: targets,
+      steps,
+      options,
+    });
+  });
+  handle('pipeline:pause', async (id) => pipelineService?.pauseJob(String(id || '')));
+  handle('pipeline:resume', async (id) => pipelineService?.resumeJob(String(id || '')));
+  handle('pipeline:cancel', async (id) => pipelineService?.cancelJob(String(id || '')));
+  handle('pipeline:retryFailed', async (id) => pipelineService?.retryFailed(String(id || '')));
+  handle('pipeline:remove', async (id) => pipelineService?.removeJob(String(id || '')));
 
   handle('media:cacheEnqueue', async ({ course, mode = 'auto' } = {}) => {
     if (!course || !course.NewID) throw new Error('缺少课程信息。');
@@ -1482,7 +1631,7 @@ function registerIpc() {
     return contentRepository.putAiState({ key, kind: 'review', subjectId: id, data: { status, updatedAt: new Date().toISOString() } });
   });
 
-  handle('summary:generate', async ({ newId, force = false, assetKey = null, trackId = null, viewSessionId = null } = {}) => {
+  handle('summary:generate', async ({ newId, force = false, assetKey = null, trackId = null, viewSessionId = null, streamNoCache = false } = {}) => {
     const id = String(newId || '');
     if (!id) throw new Error('缺少录播 NewID。');
     if (summaryJobs.has(id)) throw new Error('这条录播正在生成摘要，请稍候。');
@@ -1508,9 +1657,13 @@ function registerIpc() {
       const analysis = await mediaEngine.openAnalysis({ lectureId: id, trackId: trackId || 'VGA' });
       asset = analysis.asset;
     }
+    let pinnedToken = null;
     if (asset) {
       const manifest = await mediaEngine.openAsset(asset.assetKey);
+      pinnedToken = manifest?.streamId || null;
+      if (pinnedToken && mediaEngine.pinSession) mediaEngine.pinSession(pinnedToken);
       const course = mediaLibrary.getCourse(id) || {};
+      const useDirect = Boolean(streamNoCache && !asset.exportedPath);
       source = asset.exportedPath && fs.existsSync(asset.exportedPath)
         ? {
           filePath: asset.exportedPath,
@@ -1525,11 +1678,15 @@ function registerIpc() {
           asset,
           course,
           workRoot: path.join(app.getPath('userData'), 'data', 'summary-media'),
+          useDirectStream: useDirect,
         });
     } else {
       source = mediaLibrary.getPlayableSource(id, manager.list(), cacheManager.list());
     }
-    if (!source?.filePath) throw new Error('无法建立这条录播的在线学习输入，请先打开课程播放。');
+    if (!source?.filePath) {
+      if (pinnedToken && mediaEngine.unpinSession) mediaEngine.unpinSession(pinnedToken);
+      throw new Error('无法建立这条录播的在线学习输入，请先打开课程播放。');
+    }
     const job = getSummaryService().generate({
       newId: id,
       filePath: source.filePath,
@@ -1549,7 +1706,7 @@ function registerIpc() {
         send('summary:update', { newId: id, status: 'done', phase: 'complete', progress: 1, message: '摘要生成完成。', result });
       })
       .catch((error) => {
-        const cancelled = /取消/.test(String(error.message || ''));
+        const cancelled = error?.code === 'AI_CANCELLED' || /取消/.test(String(error.message || ''));
         send('summary:update', {
           newId: id,
           status: cancelled ? 'cancelled' : 'error',
@@ -1558,7 +1715,10 @@ function registerIpc() {
           message: error.message || String(error),
         });
       })
-      .finally(() => summaryJobs.delete(id));
+      .finally(() => {
+        if (pinnedToken && mediaEngine?.unpinSession) mediaEngine.unpinSession(pinnedToken);
+        summaryJobs.delete(id);
+      });
     return { started: true };
   });
 
@@ -1642,17 +1802,214 @@ async function setup() {
     getWebVpn: () => (webVpnEnabled() ? webvpn : null),
   });
   manager.on('update', (tasks) => {
+    for (const task of tasks || []) {
+      if (task?.state === 'completed' && task.assetKey && task.primary && mediaEngine?.markExported) {
+        mediaEngine.markExported(task.assetKey, task.primary, {
+          releaseChunks: Boolean(settingsStore.get().releaseChunksAfterExport),
+        }).catch(() => {});
+      }
+    }
     send('downloads:update', tasks);
     scheduleMediaUpdate();
   });
   manager.on('auth-required', (message) => send('auth:required', message));
   manager.on('webvpn-required', (message) => send('webvpn:required', message));
   cacheManager.on('update', (tasks) => {
-    send('media:cacheUpdate', tasks);
+    send('media:cacheUpdate', [...engineFillTaskList(), ...(tasks || [])]);
     scheduleMediaUpdate();
   });
   cacheManager.on('auth-required', (message) => send('auth:required', message));
   cacheManager.on('webvpn-required', (message) => send('webvpn:required', message));
+
+  await contentRepository.recoverStaleAiJobs?.().catch(() => {});
+  pipelineService = new PipelineService({
+    contentRepository,
+    concurrency: { network: 1, local: 1, llm: 2 },
+    onActiveChanged: (active) => {
+      try {
+        if (active && powerSaveBlockerId === null) {
+          powerSaveBlockerId = powerSaveBlocker.start('prevent-app-suspension');
+        } else if (!active && powerSaveBlockerId !== null) {
+          powerSaveBlocker.stop(powerSaveBlockerId);
+          powerSaveBlockerId = null;
+        }
+      } catch { /* ignore powerSaveBlocker errors in headless environments */ }
+    },
+    runners: {
+      cache: async ({ item, options }) => {
+        await ensureMediaInfrastructure();
+        const mode = ['auto', 'VGA', 'all'].includes(options?.trackMode) ? options.trackMode : 'auto';
+        const course = mediaLibrary.getCourse(item.lectureId) || { NewID: item.lectureId, Title: item.title };
+        const manifest = await mediaEngine.open({ lectureId: item.lectureId, mode });
+        if (manifest?.streamId) mediaEngine.pinSession?.(manifest.streamId);
+        try {
+          await mediaEngine.setRetention?.(manifest.assetKey, 'pinned');
+          const res = await mediaEngine.fill(manifest.assetKey, { priority: 2 });
+          return { assetKey: manifest.assetKey, totalBytes: res?.totalBytes || 0 };
+        } finally {
+          if (manifest?.streamId) mediaEngine.unpinSession?.(manifest.streamId);
+        }
+      },
+      download: async ({ item, options }) => {
+        const mode = ['auto', 'VGA', 'all'].includes(options?.trackMode) ? options.trackMode : 'auto';
+        const course = mediaLibrary.getCourse(item.lectureId) || { NewID: item.lectureId, Title: item.title };
+        const outDir = ensureDownloadDir(options?.outDir || settingsStore.get().downloadDir);
+        const id = manager.enqueue({
+          newId: String(item.lectureId),
+          title: String(course.Title || item.title || '录播'),
+          teacher: String(course.Teachers || ''),
+          mode,
+          outDir,
+          course,
+        });
+        await new Promise((resolve, reject) => {
+          const check = () => {
+            const task = manager.list().find((t) => t.id === id);
+            if (!task) { resolve(); return; }
+            if (task.state === 'completed') {
+              cleanup();
+              resolve(task);
+            } else if (task.state === 'failed') {
+              cleanup();
+              const err = new Error(task.error || '下载失败');
+              if (/登录|会话/.test(err.message)) err.code = 'AUTH_REQUIRED';
+              else if (/WebVPN/i.test(err.message)) err.code = 'WEBVPN_AUTH_REQUIRED';
+              reject(err);
+            } else if (task.state === 'paused') {
+              cleanup();
+              const err = new Error('下载已暂停');
+              err.code = 'TASK_CANCELLED';
+              reject(err);
+            }
+          };
+          const timer = setInterval(check, 1000);
+          const cleanup = () => {
+            clearInterval(timer);
+            manager.off('update', check);
+          };
+          manager.on('update', check);
+          check();
+        });
+        return { downloadId: id };
+      },
+      transcribe: async ({ item, options, onProgress }) => {
+        await ensureMediaInfrastructure();
+        const analysis = await mediaEngine.openAnalysis({
+          lectureId: item.lectureId,
+          trackId: options?.trackMode === 'auto' ? 'auto' : (options?.trackMode || 'VGA'),
+        });
+        const manifest = await mediaEngine.openAsset(analysis.asset.assetKey);
+        if (manifest?.streamId) mediaEngine.pinSession?.(manifest.streamId);
+        try {
+          const course = mediaLibrary.getCourse(item.lectureId) || {};
+          const source = analysis.asset.exportedPath && fs.existsSync(analysis.asset.exportedPath)
+            ? {
+              filePath: analysis.asset.exportedPath,
+              title: course.Title || item.title,
+              courseName: course.CourseName || '',
+              teacher: course.Teachers || '',
+              duration: Number(analysis.asset.duration) || manifest.duration || 0,
+              trackId: analysis.asset.mode || 'auto',
+            }
+            : createOnlineStudyInput({
+              manifest,
+              asset: analysis.asset,
+              course,
+              workRoot: path.join(app.getPath('userData'), 'data', 'summary-media'),
+              useDirectStream: options?.streamNoCache !== false,
+            });
+          const res = await getSummaryService().generate({
+            newId: item.lectureId,
+            filePath: source.filePath,
+            title: source.title,
+            courseName: source.courseName,
+            teacher: source.teacher,
+            duration: source.duration,
+            inputFingerprint: source.inputFingerprint || '',
+            durationReliable: Boolean(source.durationReliable),
+            trackId: source.trackId,
+            onProgress,
+          });
+          return { completed: true, sections: res?.sections?.length || 0 };
+        } finally {
+          if (manifest?.streamId) mediaEngine.unpinSession?.(manifest.streamId);
+        }
+      },
+      summarize: async ({ item, options, onProgress }) => {
+        await ensureMediaInfrastructure();
+        const existing = getSummaryService().getCached(item.lectureId);
+        if (existing && !options?.force) return { cached: true };
+        const analysis = await mediaEngine.openAnalysis({
+          lectureId: item.lectureId,
+          trackId: options?.trackMode === 'auto' ? 'auto' : (options?.trackMode || 'VGA'),
+        });
+        const manifest = await mediaEngine.openAsset(analysis.asset.assetKey);
+        if (manifest?.streamId) mediaEngine.pinSession?.(manifest.streamId);
+        try {
+          const course = mediaLibrary.getCourse(item.lectureId) || {};
+          const source = analysis.asset.exportedPath && fs.existsSync(analysis.asset.exportedPath)
+            ? {
+              filePath: analysis.asset.exportedPath,
+              title: course.Title || item.title,
+              courseName: course.CourseName || '',
+              teacher: course.Teachers || '',
+              duration: Number(analysis.asset.duration) || manifest.duration || 0,
+              trackId: analysis.asset.mode || 'auto',
+            }
+            : createOnlineStudyInput({
+              manifest,
+              asset: analysis.asset,
+              course,
+              workRoot: path.join(app.getPath('userData'), 'data', 'summary-media'),
+              useDirectStream: options?.streamNoCache !== false,
+            });
+          const res = await getSummaryService().generate({
+            newId: item.lectureId,
+            filePath: source.filePath,
+            title: source.title,
+            courseName: source.courseName,
+            teacher: source.teacher,
+            duration: source.duration,
+            inputFingerprint: source.inputFingerprint || '',
+            durationReliable: Boolean(source.durationReliable),
+            trackId: source.trackId,
+            force: Boolean(options?.force),
+            onProgress,
+          });
+          return { sections: res?.sections?.length || 0 };
+        } finally {
+          if (manifest?.streamId) mediaEngine.unpinSession?.(manifest.streamId);
+        }
+      },
+      export: async ({ item, options }) => {
+        const entry = getSummaryService().getExportEntry(item.lectureId);
+        if (!entry?.result) throw new Error('尚未生成可导出的复习文档。');
+        const course = mediaLibrary.getCourse(item.lectureId) || {};
+        const notes = await contentRepository.listNotes(item.lectureId);
+        const screenshots = await contentRepository.listScreenshots(item.lectureId);
+        const attachments = screenshots.filter((s) => s.filePath && isInsideDirectory(screenshotRoot(), s.filePath));
+        const outDir = options?.exportDir || path.join(ensureDownloadDir(), 'study-exports');
+        return exportStudyToDirectory({
+          document: entry.result,
+          format: options?.exportFormat || 'markdown',
+          outDir,
+          courseName: course.CourseName || item.courseKey || '',
+          date: item.date || course.StartTime || '',
+          title: course.Title || item.title || item.lectureId,
+          evidenceFiles: entry.evidenceFiles,
+          notes,
+          attachments,
+          context: {
+            title: course.Title || item.title || item.lectureId,
+            courseName: course.CourseName || '',
+            teacher: course.Teachers || '',
+          },
+        });
+      },
+    },
+  });
+  pipelineService.on('update', (payload) => send('pipeline:update', payload));
+  await pipelineService.start().catch(() => {});
 
   const importFile = argValue('--import-session') || process.env.BUCT_IMPORT_SESSION;
   if (importFile && fs.existsSync(importFile)) {
@@ -1738,11 +2095,17 @@ if (gotLock === null) {
     if (active) manager.pause(active.id);
     const activeCache = cacheManager && cacheManager.activeTask();
     if (activeCache) cacheManager.pause(activeCache.id);
+    if (powerSaveBlockerId !== null) {
+      try { powerSaveBlocker.stop(powerSaveBlockerId); } catch { /* ignore */ }
+      powerSaveBlockerId = null;
+    }
     const pendingSummaries = [...summaryJobs.values()];
     for (const id of summaryJobs.keys()) summaryService?.cancel(id);
     senseVoiceModelManager?.cancel();
     tinyAsrModelManager?.cancel();
     Promise.resolve()
+      .then(() => pipelineService?.stop())
+      .catch(() => {})
       .then(() => Promise.allSettled(pendingSummaries))
       .then(() => Promise.resolve(mediaEngine?.dispose()))
       .then(() => Promise.resolve(timelineFrameService?.dispose()))

@@ -4982,3 +4982,10 @@ window.smartclass.onWebVpnRequired((message) => {
     showToast(cleanError(error), 'error');
   }
 })();
+
+const switchCourseLibraryBtn = document.getElementById('switchCourseLibraryBtn');
+if (switchCourseLibraryBtn && api?.switchUi) {
+  switchCourseLibraryBtn.addEventListener('click', () => {
+    api.switchUi('course-library').catch((error) => showToast(cleanError(error), 'error'));
+  });
+}
