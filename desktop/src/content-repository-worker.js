@@ -11,7 +11,7 @@ const COURSE_FIELDS = [
   'Duration', 'VideoViewTimes', 'LiveViewTimes', 'Cover', 'CourseImageUri', 'ClassRoomName',
   'TeachingBuildingName', 'Tags', 'CloudVod', 'HasCaptions', 'ScheduleID',
 ];
-const SCOPE_TYPES = new Set(['course', 'lecture']);
+const SCOPE_TYPES = new Set(['course', 'lecture', 'group']);
 
 function nowIso() {
   return new Date().toISOString();
@@ -480,6 +480,10 @@ const methods = {
         updated_at = excluded.updated_at
     `).run(id, String(assetKey || 'default'), Math.round(position), Math.round(duration), rate, done ? 1 : 0, nowIso());
     return methods.getPlayback({ lectureId: id, assetKey });
+  },
+  listNotebook() {
+    return db.prepare(`SELECT id, lecture_id AS lectureId, position_ms AS positionMs, body
+      FROM notes WHERE deleted_at IS NULL AND draft = 0 ORDER BY updated_at DESC`).all();
   },
   listNotes(lectureId, { includeDeleted = false } = {}) {
     const id = String(lectureId || '');

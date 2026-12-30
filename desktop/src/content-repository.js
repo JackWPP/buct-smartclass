@@ -93,7 +93,7 @@ const METHODS = [
   'listFavorites', 'toggleFavorite',
   'replaceCatalog', 'getCatalog', 'upsertCourse', 'getCourse', 'getCourseMap',
   'getPlayback', 'updatePlayback',
-  'listNotes', 'createNote', 'updateNote', 'deleteNote',
+  'listNotebook', 'listNotes', 'createNote', 'updateNote', 'deleteNote',
   'listScreenshots', 'getScreenshot', 'addScreenshot', 'deleteScreenshot',
   'upsertMediaAsset', 'getMediaAsset', 'listMediaAssets', 'setMediaAssetState',
   'markChunkComplete', 'listCompletedChunks', 'removeMediaAsset', 'listResumableMediaAssets',
