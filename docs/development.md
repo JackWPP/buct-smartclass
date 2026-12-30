@@ -339,6 +339,15 @@ Skill 辅助脚本新增/修改后至少执行一次 PowerShell 语法解析（`
 3. `BUCT_CDP_PORT`、`BUCT_DOCS_COURSE_ID`、`BUCT_DOCS_OUTPUT_DIR`、`BUCT_DOCS_MODEL`、`BUCT_DOCS_EXPECT_ENGINE`、`BUCT_DOCS_EXPECT_SECTIONS` 可调整环境；`--help` 查看说明。
 4. 脚本恢复原来的视角、学习页签与播放位置。运行后必须用图片查看器检查每张最终 WebP，确认无私有信息再提交。
 
+### 生成宣传分享图
+
+```bash
+node scripts/render-promo.mjs
+node scripts/render-promo.mjs --only xiaohongshu-01-cover
+```
+
+脚本输出 README 横幅、两张 1242×1656 小红书竖版图和两张 1080×1080 朋友圈方图到 `docs/assets/promo/`。使用项目已有 Electron、系统字体与二维码依赖，不需要 Pillow，不访问校园账号；发布页默认指向 `v0.6.0`，可通过 `BUCT_PROMO_URL` 替换。每张图在独立进程中串行渲染，使用 Chromium 设备视口保证目标尺寸，并检查文字溢出、截图与页脚重叠。生成后仍须逐张人工检查。
+
 旧版合成图仍可通过 CDP 注入合成课程/收藏/任务后捕获。不要把含真实登录态的 `artifacts/` 或测试 data-dir 提交进仓库。
 
 ## 8. 发布新版本流程

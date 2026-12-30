@@ -1,46 +1,48 @@
 <div align="center">
-  <img src="docs/assets/icon.png" width="88" alt="Classroom Recast icon">
+  <img src="docs/assets/icon.png" width="76" alt="Classroom Recast icon">
   <h1>BUCT 智慧课堂 · Classroom Recast</h1>
-  <p><strong>把课堂录播，变成真正属于你的离线学习资料。</strong></p>
-  <p>面向 BUCT 智慧课堂的桌面客户端、Python CLI 与 Agent Skill。<br/>扫码登录 · 全链路 WebVPN · 智能 DNS · 课程收藏 · 断点续传 · 多段合并</p>
+  <p><strong>让课堂录播，成为真正好用的复习助手。</strong></p>
+  <p>双视角播放 · 本地 ASR · 证据化总结 · 思维导图 · 自测与带图笔记<br/>面向 BUCT 智慧课堂的桌面客户端、Python CLI 与 Agent Skill</p>
   <p>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.0-orange.svg" alt="License: MITNC-1.0"></a>
-    <a href="https://github.com/JackWPP/buct-smartclass/releases"><img src="https://img.shields.io/badge/Version-v0.6.0-4f7cff.svg" alt="Version v0.6.0"></a>
+    <a href="https://github.com/JackWPP/buct-smartclass/releases/tag/v0.6.0"><img src="https://img.shields.io/badge/Release-v0.6.0-4f7cff.svg" alt="Release v0.6.0"></a>
     <a href="#-快速开始"><img src="https://img.shields.io/badge/Desktop-macOS%20arm64%20%7C%20Windows-0ea5e9.svg" alt="macOS Apple Silicon and Windows desktop"></a>
     <a href="desktop/"><img src="https://img.shields.io/badge/Desktop-Electron%2045-478cbf.svg" alt="Electron 45"></a>
     <a href="smartclass.py"><img src="https://img.shields.io/badge/CLI-Python%203.10%2B-3776ab.svg" alt="Python 3.10+"></a>
   </p>
   <p>
-    <a href="https://github.com/JackWPP/buct-smartclass/releases"><strong>⬇️ 下载桌面端（macOS arm64 / Windows x64）</strong></a> ·
-    <a href="docs/user-guide.md">📖 用户指南</a> ·
-    <a href="docs/README.md">🗂 文档中心</a> ·
-    <a href="docs/agent-skill.md">🧩 Agent Skill</a>
+    <a href="https://github.com/JackWPP/buct-smartclass/releases/download/v0.6.0/BUCT-SmartClass-0.6.0-portable.exe"><strong>下载 Windows EXE</strong></a> ·
+    <a href="https://github.com/JackWPP/buct-smartclass/releases/tag/v0.6.0"><strong>全部下载与 CLI</strong></a> ·
+    <a href="docs/user-guide.md">用户指南</a> ·
+    <a href="docs/README.md">文档中心</a> ·
+    <a href="docs/agent-skill.md">Agent Skill</a>
   </p>
 </div>
 
-![BUCT 智慧课堂播放器与复习中心](docs/assets/screenshot-player.webp)
+![Classroom Recast：双视角播放、本地 ASR、证据化总结与思维导图](docs/assets/promo/readme-banner.jpg)
 
-<div align="center"><sub>主图使用公开课程的课件页面，不包含账号、Cookie、学号或课堂学生正脸。</sub></div>
+<div align="center"><sub>真实播放器与复习界面，使用公开课程课件页面，不包含账号、Cookie、学号或课堂学生正脸。</sub></div>
 
 ---
 
 ## ✨ 这是什么？
 
-**Classroom Recast** 是一个针对 BUCT 智慧课堂录播优化的本地播放与复习工具，重点解决这些问题：
+**Classroom Recast** 把“看录播”和“复习”放进同一个工作区。你可以直接播放教师画面与课件录屏，再把原句、课件帧、思维导图和自测题串回视频中的具体时刻。
 
-- **看得方便**：教师画面和课件录屏可切换、聚合、对照与交换，倍速、AB 循环、章节和时间点缩略图围绕课程整体时间联动。
-- **复习有依据**：在线课程无需完整下载即可转写和总结；逐字稿、画面证据、思维导图、自测问答与视频互相回跳，支持 Markdown 与学习包导出。
-- **不折腾登录**：手机扫码一次，会话保存在本机，不保存账号密码；校外可使用 WebVPN。
-- **把课找出来**：按课程名、教师、教室和标签检索，收藏值得二刷的录播。
-- **下载可控可靠**：队列、并行分块、暂停续传、失败重试、自动合并和时长校验，普通下载与播放缓存分开管理。
-
-它不是“抓取一个视频链接”的脚本，而是一套完整的小产品：**Electron 现代桌面 UI + 零依赖 Python CLI + 可被 AI Agent 直接执行的 Skill**。
+| 你更在意…… | 已经为你准备好 |
+|---|---|
+| **看得清楚** | 双视角切换、聚合、对照与交换；倍速、AB 循环、章节、时间点缩略图和全屏 |
+| **复习有依据** | 转写原句与课件画面作为证据，章节、知识点、思维导图、自测与问答都能回跳 |
+| **语音转写** | 本地 TinyASR / SenseVoice，或 DeepSeek ASR 与本地时间轴校订；句级和块级时间明确区分 |
+| **不想先下载整课** | 在线播放与按需 AI 分析；转写、总结、笔记和进度保存到本地 SQLite，重启继续 |
+| **导出与复用** | Markdown、Obsidian、完整学习包、SRT/VTT、Markmap/SVG/PNG，以及 Agent 学习成果接口 |
+| **可靠下载与校外访问** | 并行分块、断点续传、多段合并、时长校验、WebVPN，普通下载与播放缓存分开管理 |
 
 > 独立第三方项目，与北京化工大学、BUCT 智慧课堂平台及其运营方无隶属或官方背书关系。请仅用于你有权访问的课程与个人学习。
 
-> **0.6.0（当前源码）：** 下载器升级为“播放与复习助手”：双视角播放、AB 循环、章节/缩略图、可搜索逐字稿、TinyASR / SenseVoice + DeepSeek 校订、场景抽帧、分层证据化总结、思维导图、自测问答，以及 Markdown/Obsidian/学习包导出。真实课程迭代和外部项目调研见 [视频总结文档](docs/video-summary.md)。
+> **v0.6.0 已发布**：Windows 提供双击运行的 **portable EXE**，绿色 ZIP 用于 TEMP 受限环境，CLI 提供 wheel/sdist。最终 EXE 已验证真实播放、全屏、双实例、SQLite 重启续播与本地 ASR；签名状态与验收边界见 [Windows 专项说明](docs/windows-startup.md)。
 >
-> Windows 主产物为双击运行的 **portable EXE**，绿色 ZIP 用于 TEMP 受限环境。构建会验证真实视频、SQLite、截图、双实例、退出清理，并可用真实短音频验证两种本地 ASR；签名状态与验收边界见 [Windows 专项说明](docs/windows-startup.md)。
+> 真实长课验证中，TinyASR + 百炼 `deepseek-v4.1-flash-1214` 产出 **14 个章节、35 个知识点、32 道自测题，零降级节点**。调研与迭代记录见 [视频总结文档](docs/video-summary.md)。
 
 ## 🧭 一套项目，三种入口
 
@@ -48,39 +50,25 @@
 |---|---|---|
 | **普通同学 / 不想碰命令行** | **Electron 桌面端** · [Releases](https://github.com/JackWPP/buct-smartclass/releases)：Windows portable EXE + 绿色 ZIP；macOS 由维护者本地打包 DMG/ZIP | 双视角播放器、在线课程、AI 转写/总结、思维导图、自测、带图笔记导出，以及扫码登录、WebVPN、缓存与可靠下载 |
 | **开发者 / 自动化脚本** | **Python CLI** · `sc.cmd`（Win）/ `./sc`（macOS、Linux）/ `smartclass.py` · [CLI 手册](docs/cli.md) | 无需 Node；终端完成扫码、WebVPN、收藏、列表、解析、续传、合并与校验 |
-| **AI Agent 使用者** | **Agent Skill** · `skills/buct-smartclass/` · [Skill 说明](docs/agent-skill.md) | Agent 按标准工作流自动跑完，仅在扫码时请你确认一次 |
+| **AI Agent 使用者** | **Agent Skill** · `skills/buct-smartclass/` · [Skill 说明](docs/agent-skill.md) | 通过 `sc study list/show/export` 读取桌面端转写、总结和笔记，直接导出带图学习资料，无需重复生成 |
 
 桌面端与 CLI 各自独立实现（Node / Python），都围绕同一套站点协议与下载规则；桌面端内置 Electron、FFmpeg、FFprobe，**普通用户无需安装任何运行环境**。macOS 版支持 macOS 13+ 的 Apple Silicon（arm64）。当前源码的 Windows 主产物为**单文件 portable EXE**，双击即可运行，启动时解包到 TEMP 的独立目录；TEMP 受限时改用完整解压的绿色 ZIP。公开 Release 页面中的 NSIS 安装包属于历史版本。
 
 ## 🖥️ 界面预览
 
-更多截图与逐图说明见 **[完整产品图库](docs/gallery.md)**。新版图来自真实 Electron 界面与公开课件页面；旧版下载/登录图为合成演示数据。
+更多截图与逐图说明见 **[完整产品图库](docs/gallery.md)**；小红书、朋友圈与 README 宣传图位于 **[`docs/assets/promo/`](docs/assets/promo/)**。真实界面使用公开课件页面，旧版下载/登录图为合成演示数据。
+
+![双视角播放器与复习工作台](docs/assets/screenshot-player.webp)
 
 | 自测问答 · 答案与真实证据 | 课件证据 · 时间点画面 |
 | :---: | :---: |
 | ![自测问答与复习依据](docs/assets/screenshot-study.webp) | ![课件画面证据](docs/assets/screenshot-evidence.webp) |
 
-| 课程库 · 搜索、收藏与选择录播 | 下载管理 · 队列、暂停与续传 |
-| :---: | :---: |
-| ![课程库首页](docs/assets/screenshot-courses.webp) | ![下载管理](docs/assets/screenshot-downloads.webp) |
-
-**校外访问 · WebVPN** · 统一身份认证 / 短信二次认证 / 浏览器 Ticket 导入，一次认证后 API 与 MP4 全链路透传
-
-![WebVPN 设置弹窗](docs/assets/screenshot-webvpn.webp)
+**校外访问 · WebVPN** · 统一身份认证 / 短信二次认证 / 浏览器 Ticket 导入，一次认证后 API 与 MP4 全链路透传。详见 [用户指南](docs/user-guide.md)。
 
 ## 🚀 核心亮点
 
-### 🎨 为日常使用设计的桌面端
-
-- **课程库**：封面、教师、开课时间、时长、教室、播放量；首屏 24 条，支持“加载更多”、即时搜索与排序。
-- **录播详情滑出面板**：实时解析分段，展示三档下载内容的文件数与真实大小；在当前页面完成选轨与入队。
-- **我的收藏**：星标一键收藏，独立页面筛选；本地持久化，重启保留。
-- **WebVPN 校外访问**：顶部常驻入口 + 品牌化配置弹窗；支持统一身份认证（学号/密码 + 可选短信验证码）、浏览器 ticket 导入、状态检查、静默续签、透传开关与退出。认证成功后自动进入 WebVPN 模式，扫码登录、列表、解析、探测与下载全部经 `w.buct.edu.cn`。
-- **下载管理**：串行队列；实时百分比、已下载/总大小、速度、剩余时间、当前文件序号；已完成任务可播放/打开文件夹/移除记录。
-- **现代 UI 细节**：深色侧栏、柔和渐变、响应式网格、空状态/骨架屏/Toast 提示、键盘 `Ctrl+F`（macOS `Cmd+F`）搜索与 `Esc` 关闭详情；macOS 支持 `Cmd+W` 关窗、`Cmd+Q` 退出（自动暂停活动任务）与 `Cmd+H/M` 原生窗口行为。
-- **CLI 全流程与跨平台**：Windows `sc.cmd` / macOS、Linux、WSL `./sc`；登录时终端直接绘制可扫码 QR（UTF-8 半高块/无颜色字符，过期自动重绘）并保存 PNG；`favorites` 本地收藏、`history` 下载历史、`doctor` 诊断、WebVPN 透传一应俱全。
-
-### 🎧 课程聚合 · 学习中心 · AI 复习助手
+### 🎧 播放器 · 复习工作台 · Agent 接口
 
 - **按课程聚合（顶层页面）**：自动按 `课程名 + 教师` 归并全部录播，卡片显示录播数、总时长、已本地化/已缓存/已看完与平均学习进度；未缓存录播也可在课程聚合与**课程库详情**里直接在线播放，另可仅缓存、收藏或打开完整下载选项。
 - **以播放器为主入口**：在线课程与本地媒体合并到“学习中心”，支持最近课程与续播。教师画面和课件录屏可单独切换，也可使用“课件大画面 + 教师小窗”的聚合布局或等分对照；两路共用课程整体时间，切轨、倍速、AB 循环与 seek 保持同步。
@@ -126,7 +114,7 @@
 ### 📦 开箱即用的交付
 
 - **Windows 10/11 x64（当前源码）**：主产物为单文件 portable EXE，双击运行，内置 Electron + FFmpeg + FFprobe；绿色 ZIP 作为 TEMP 受限环境的回退。两种形态都包含完整 ASR 执行依赖，模型按需下载。
-- **macOS Apple Silicon（v0.5.0）**：通过 `npm run dist:mac` 在本地生成 `BUCT-SmartClass-0.5.0-macOS-arm64.dmg` 与 `.zip`，面向 macOS 13+ arm64；内置 Electron 与 FFmpeg/FFprobe 9.1（GPLv3）。GitHub 不再构建 macOS，签名、公证和分发由维护者本地完成。
+- **macOS Apple Silicon（本地构建）**：通过 `npm run dist:mac` 在本地生成 `BUCT-SmartClass-<version>-macOS-arm64.dmg` 与 `.zip`，面向 macOS 13+ arm64；内置 Electron 与 FFmpeg/FFprobe 9.1（GPLv3）。GitHub 不再构建 macOS，签名、公证和分发由维护者本地完成。
 - **Agent Skill**：标准 `SKILL.md` + CLI 参考 + 后台扫码/只读校验脚本 + 幂等安装器；安装到 `~/.agents/skills/buct-smartclass` 即可被发现。
 - **许可证透明**：原创代码/文档采用 MITNC-1.0；第三方组件许可文本随仓库与 Release 分发。
 
@@ -136,13 +124,13 @@
 
 **Windows 10/11 x64（当前发布流程）**
 
-1. 打开 **[Releases](https://github.com/JackWPP/buct-smartclass/releases)**，下载 `BUCT-SmartClass-<version>-portable.exe` 与同名 `.sha256`，核对后双击即可运行。
+1. 打开 **[v0.6.0 Release](https://github.com/JackWPP/buct-smartclass/releases/tag/v0.6.0)**，下载 `BUCT-SmartClass-0.6.0-portable.exe` 与同名 `.sha256`，核对后双击即可运行。
 2. portable 每次启动解包到 TEMP 的独立目录，正常退出时清理；数据保存在独立的 Electron `userData`。TEMP 不可写或不可执行时，改用同版本绿色 ZIP，完整解压后双击根目录 **`BUCT-SmartClass.exe`**。
 3. 不要直接运行绿色目录或 TEMP 中的 `BUCT-SmartClass-Electron.exe`。TEMP 要求、双实例修复、实际验收和签名说明见 [Windows 启动、发布与签名说明](docs/windows-startup.md)。
 
-**macOS 13+ Apple Silicon（v0.5.0）**
+**macOS 13+ Apple Silicon（本地构建）**
 
-1. 在 macOS arm64 上执行 `cd desktop && npm ci && npm run dist:mac`，生成 `release/BUCT-SmartClass-0.5.0-macOS-arm64.dmg` 与 `.zip`；GitHub Release 不再提供 macOS 资产。
+1. 在 macOS arm64 上执行 `cd desktop && npm ci && npm run dist:mac`，生成 `release/BUCT-SmartClass-<version>-macOS-arm64.dmg` 与 `.zip`；GitHub Release 不再提供 macOS 资产。
 2. 打开 DMG，将 `BUCT SmartClass.app` 拖入“应用程序”；首次启动若被 Gatekeeper 拦截：
    - macOS 13 / 14：在“应用程序”中右键点击应用 →“打开”→ 再次确认“打开”。
    - macOS 15 及以上：打开“系统设置 → 隐私与安全性”，在“已阻止打开”处点击“仍要打开”。
@@ -164,7 +152,7 @@ npm install
 npm start
 
 # macOS 发布包（arm64；先自动下载并校验固定版本的 FFmpeg/FFprobe）
-npm run dist:mac   # -> ../release/BUCT-SmartClass-0.5.0-macOS-arm64.dmg + .zip
+npm run dist:mac   # -> ../release/BUCT-SmartClass-<version>-macOS-arm64.dmg + .zip
 
 # Windows 一键构建（依赖 + 测试 + EXE/ZIP + 真实功能验收 + SHA-256）
 npm run release:win   # -> ..\release\BUCT-SmartClass-<version>-portable.exe + 绿色 ZIP
