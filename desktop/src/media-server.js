@@ -53,9 +53,11 @@ function baseHeaders(size, extra = {}) {
 }
 
 class LocalMediaServer {
-  constructor({ getSource, streamHandler = null } = {}) {
+  constructor({ getSource, streamHandler = null, directStreamHandler = null, mediaEngine = null } = {}) {
     this.getSource = getSource;
     this.streamHandler = streamHandler;
+    this.directStreamHandler = directStreamHandler;
+    this.mediaEngine = mediaEngine;
     this.server = null;
     this.port = 0;
     this.localTokens = new Map();
@@ -95,9 +97,25 @@ class LocalMediaServer {
     this.streamHandler = handler;
   }
 
+  setDirectStreamHandler(handler) {
+    this.directStreamHandler = handler;
+  }
+
+  setMediaEngine(engine) {
+    this.mediaEngine = engine || null;
+  }
+
   urlFor(pathname) {
     if (!this.port) throw new Error('本地媒体服务尚未启动。');
     return `http://127.0.0.1:${this.port}${pathname}`;
+  }
+
+  streamUrl(token, partIndex) {
+    return this.urlFor(`/stream/${token}/${partIndex}`);
+  }
+
+  directStreamUrl(token, partIndex) {
+    return this.urlFor(`/stream-direct/${token}/${partIndex}`);
   }
 
   registerLocal(newId) {
@@ -132,6 +150,22 @@ class LocalMediaServer {
     if (req.method === 'OPTIONS') {
       res.writeHead(204, baseHeaders(0));
       res.end();
+      return;
+    }
+    const directMatch = /^\/stream-direct\/([a-f0-9]{32,64})\/(\d+)$/.exec(parsed.pathname);
+    if (directMatch) {
+      const token = directMatch[1];
+      const partIndex = Number(directMatch[2]);
+      if (typeof this.directStreamHandler === 'function') {
+        await this.directStreamHandler(req, res, token, partIndex, parsed);
+        return;
+      }
+      if (this.mediaEngine && typeof this.mediaEngine.handleDirectStream === 'function') {
+        await this.mediaEngine.handleDirectStream(req, res, token, partIndex);
+        return;
+      }
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Direct stream not found');
       return;
     }
     if (parsed.pathname.startsWith('/stream/') && typeof this.streamHandler === 'function') {

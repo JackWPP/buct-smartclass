@@ -4,6 +4,10 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { deriveCourseName } = require('./aggregation');
 
+const zhCollator = typeof Intl !== 'undefined' && typeof Intl.Collator === 'function'
+  ? new Intl.Collator('zh-CN')
+  : null;
+
 const COURSE_FIELDS = [
   'NewID', 'VideoID', 'Title', 'CourseName', 'CourseID', 'Teachers', 'StartTime', 'StopTime',
   'Duration', 'VideoViewTimes', 'LiveViewTimes', 'Cover', 'CourseImageUri', 'ClassRoomName',
@@ -62,6 +66,8 @@ class MediaLibrary {
     this.repository = repository;
     this._pending = Promise.resolve();
     this._pendingError = null;
+    this._pendingCount = 0;
+    this._dirty = false;
     fs.mkdirSync(this.dataDir, { recursive: true });
     fs.mkdirSync(this.cacheDir, { recursive: true });
     this.state = repository ? this._defaultState() : this._load();
@@ -83,12 +89,24 @@ class MediaLibrary {
   }
 
   _queue(promise) {
-    this._pending = this._pending.then(() => promise).catch((error) => {
-      this._pendingError = error;
-    });
+    this._pendingCount += 1;
+    this._dirty = true;
+    this._pending = this._pending
+      .then(() => promise)
+      .catch((error) => {
+        this._pendingError = error;
+      })
+      .finally(() => {
+        this._pendingCount -= 1;
+        if (this._pendingCount <= 0) {
+          this._pendingCount = 0;
+          this._dirty = false;
+        }
+      });
   }
 
   async flush() {
+    if (!this._dirty && !this._pendingError) return;
     await this._pending;
     if (this._pendingError) {
       const error = this._pendingError;
@@ -191,7 +209,7 @@ class MediaLibrary {
     for (const tags of Object.values(this.state.tags)) {
       for (const tag of tags || []) set.add(tag);
     }
-    return [...set].sort((a, b) => a.localeCompare(b, 'zh-CN'));
+    return [...set].sort((a, b) => (zhCollator ? zhCollator.compare(a, b) : a.localeCompare(b, 'zh-CN')));
   }
 
   addTag(newId, rawTag) {
@@ -273,7 +291,7 @@ class MediaLibrary {
   _sourceFromTask(task, kind) {
     if (!task || task.state !== 'completed' || !task.newId) return null;
     const filePath = task.primary || (Array.isArray(task.files) ? task.files[0] : null);
-    if (!filePath || !fs.existsSync(filePath)) return null;
+    if (!filePath) return null;
     let stat;
     try {
       stat = fs.statSync(filePath);
@@ -307,37 +325,92 @@ class MediaLibrary {
     const add = (task, kind) => {
       const source = this._sourceFromTask(task, kind);
       if (!source) return;
-      if (!byNewId.has(source.newId)) byNewId.set(source.newId, []);
-      byNewId.get(source.newId).push(source);
+      let list = byNewId.get(source.newId);
+      if (!list) {
+        list = [];
+        byNewId.set(source.newId, list);
+      }
+      list.push(source);
     };
     for (const task of tasks || []) add(task, 'download');
     for (const task of cacheTasks || []) add(task, 'cache');
     return byNewId;
   }
 
+  _collectIndexed(tasks, cacheTasks) {
+    const byNewId = new Map();
+    const add = (task, kind) => {
+      const source = this._sourceFromTask(task, kind);
+      if (!source) return;
+      let bucket = byNewId.get(source.newId);
+      if (!bucket) {
+        bucket = { sources: [], downloadSource: null, cacheSource: null };
+        byNewId.set(source.newId, bucket);
+      }
+      bucket.sources.push(source);
+      if (kind === 'download' && !bucket.downloadSource) bucket.downloadSource = source;
+      else if (kind === 'cache' && !bucket.cacheSource) bucket.cacheSource = source;
+    };
+    for (const task of tasks || []) add(task, 'download');
+    for (const task of cacheTasks || []) add(task, 'cache');
+    return byNewId;
+  }
+
+  _normalizePlayback(value) {
+    if (!value || typeof value !== 'object') {
+      return { position: 0, duration: 0, playbackRate: 1, completed: false, lastPlayedAt: null };
+    }
+    return {
+      position: Math.max(0, Number(value.position) || 0),
+      duration: Math.max(0, Number(value.duration) || 0),
+      playbackRate: Math.max(0.25, Math.min(4, Number(value.playbackRate) || 1)),
+      completed: Boolean(value.completed),
+      lastPlayedAt: value.lastPlayedAt || null,
+    };
+  }
+
   listMedia(tasks = [], cacheTasks = []) {
-    const grouped = this._collect(tasks, cacheTasks);
-    const favorites = new Set((this.getFavorites() || []).map((item) => String(item.NewID || item.newId || item)));
+    const grouped = this._collectIndexed(tasks, cacheTasks);
+    if (!grouped.size) return [];
+    const favoriteList = this.getFavorites() || [];
+    const favorites = new Set();
+    for (let i = 0; i < favoriteList.length; i += 1) {
+      const item = favoriteList[i];
+      favorites.add(String(item.NewID || item.newId || item));
+    }
+    const catalogMap = this._catalogMap();
+    const storedCourses = this.state.courses;
+    const tagsByNewId = this.state.tags;
+    const playbackByNewId = this.state.playback;
     const items = [];
-    for (const [newId, sources] of grouped) {
-      const preferred = sources.find((item) => item.source === 'download') || sources.find((item) => item.source === 'cache');
+    for (const [newId, bucket] of grouped) {
+      const { sources, downloadSource, cacheSource } = bucket;
+      const preferred = downloadSource || cacheSource;
       if (!preferred) continue;
-      const downloadSource = sources.find((item) => item.source === 'download') || null;
-      const cacheSource = sources.find((item) => item.source === 'cache') || null;
-      const storedCourse = this.getCourse(newId) || {};
+      const fromCatalog = catalogMap.get(newId);
+      const fromStored = storedCourses[newId];
+      const storedCourse = (fromCatalog || fromStored)
+        ? { ...fromCatalog, ...fromStored, NewID: newId }
+        : {};
+      const hasStoredCourse = Boolean(storedCourse.Title || storedCourse.CourseName);
+      const resolvedStored = hasStoredCourse ? storedCourse : {};
       const taskCourse = preferred.course || downloadSource?.course || cacheSource?.course || {};
+      const title = resolvedStored.Title || taskCourse.Title || preferred.title || '未命名录播';
+      const teacher = resolvedStored.Teachers || taskCourse.Teachers || preferred.teacher || '';
       const course = {
         ...taskCourse,
-        ...storedCourse,
+        ...resolvedStored,
         NewID: newId,
-        Title: storedCourse.Title || taskCourse.Title || preferred.title || '未命名录播',
-        Teachers: storedCourse.Teachers || taskCourse.Teachers || preferred.teacher || '',
-        CourseName: storedCourse.CourseName || taskCourse.CourseName || deriveCourseName({
-          Title: storedCourse.Title || taskCourse.Title || preferred.title,
-          Teachers: storedCourse.Teachers || taskCourse.Teachers || preferred.teacher,
+        Title: title,
+        Teachers: teacher,
+        CourseName: resolvedStored.CourseName || taskCourse.CourseName || deriveCourseName({
+          Title: resolvedStored.Title || taskCourse.Title || preferred.title,
+          Teachers: resolvedStored.Teachers || taskCourse.Teachers || preferred.teacher,
         }),
       };
-      const playback = this.getPlayback(newId);
+      const playback = this._normalizePlayback(playbackByNewId[newId]);
+      const rawTags = tagsByNewId[newId];
+      const sortKey = String(playback.lastPlayedAt || course.StartTime || '');
       items.push({
         id: newId,
         newId,
@@ -366,26 +439,27 @@ class MediaLibrary {
           mode: item.mode,
           completedAt: item.completedAt,
         })),
-        tags: this.getTags(newId),
+        tags: Array.isArray(rawTags) ? [...rawTags] : [],
         favorite: favorites.has(newId),
         position: playback.position,
         completed: playback.completed,
         playbackRate: playback.playbackRate,
         lastPlayedAt: playback.lastPlayedAt,
         completedAt: preferred.completedAt,
+        _sortKey: sortKey,
       });
     }
-    return items.sort((a, b) => {
-      const aTime = a.lastPlayedAt || a.startTime || '';
-      const bTime = b.lastPlayedAt || b.startTime || '';
-      return String(bTime).localeCompare(String(aTime));
-    });
+    items.sort((a, b) => (b._sortKey < a._sortKey ? -1 : (b._sortKey > a._sortKey ? 1 : 0)));
+    for (let i = 0; i < items.length; i += 1) delete items[i]._sortKey;
+    return items;
   }
 
   getPlayableSource(newId, tasks = [], cacheTasks = []) {
-    const item = this.listMedia(tasks, cacheTasks).find((entry) => entry.newId === String(newId));
-    if (!item) return null;
-    return item;
+    const targetId = String(newId);
+    const matchingDownloads = (tasks || []).filter((task) => task && String(task.newId) === targetId);
+    const matchingCaches = (cacheTasks || []).filter((task) => task && String(task.newId) === targetId);
+    if (!matchingDownloads.length && !matchingCaches.length) return null;
+    return this.listMedia(matchingDownloads, matchingCaches)[0] || null;
   }
 
   removeCacheTask(task) {
@@ -410,7 +484,7 @@ class MediaLibrary {
     return removed;
   }
 
-  cacheStats(cacheTasks = []) {
+  cacheStats(cacheTasks = [], { engineSummary } = {}) {
     let bytes = 0;
     let files = 0;
     for (const task of cacheTasks) {
@@ -426,6 +500,23 @@ class MediaLibrary {
       } catch {
         // ignore
       }
+    }
+    if (engineSummary && typeof engineSummary === 'object') {
+      const engineBytes = Number(engineSummary.totalBytes) || 0;
+      const engineAssets = Number(engineSummary.assetCount) || 0;
+      return {
+        bytes: engineBytes + bytes,
+        files: engineAssets + files,
+        legacyBytes: bytes,
+        legacyFiles: files,
+        engineBytes,
+        engineAssets,
+        pinnedCount: Number(engineSummary.pinnedCount) || 0,
+        exportedCount: Number(engineSummary.exportedCount) || 0,
+        ephemeralCount: Number(engineSummary.ephemeralCount) || 0,
+        chunkCount: Number(engineSummary.chunkCount) || 0,
+        cacheDir: engineSummary.cacheDir || this.cacheDir,
+      };
     }
     return { bytes, files };
   }

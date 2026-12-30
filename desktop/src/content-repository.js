@@ -97,7 +97,10 @@ const METHODS = [
   'listScreenshots', 'getScreenshot', 'addScreenshot', 'deleteScreenshot',
   'upsertMediaAsset', 'getMediaAsset', 'listMediaAssets', 'setMediaAssetState',
   'markChunkComplete', 'listCompletedChunks', 'removeMediaAsset', 'listResumableMediaAssets',
-  'createAiJob', 'updateAiJob', 'getAiJob', 'listAiJobs',
+  'updateMediaAssetRetention',
+  'createAiJob', 'updateAiJob', 'getAiJob', 'listAiJobs', 'recoverStaleAiJobs',
+  'createPipelineJob', 'updatePipelineJob', 'getPipelineJob', 'listPipelineJobs', 'deletePipelineJob',
+  'upsertPipelineJobItem', 'listPipelineJobItems', 'updatePipelineJobItem', 'recoverStalePipelineJobs',
   'putAiState', 'getAiState',
   'getLibrarySnapshot',
 ];

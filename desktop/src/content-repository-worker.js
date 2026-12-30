@@ -67,6 +67,18 @@ db.exec('PRAGMA journal_mode = WAL');
 db.exec('PRAGMA foreign_keys = ON');
 db.exec('PRAGMA busy_timeout = 5000');
 db.exec('PRAGMA synchronous = NORMAL');
+db.exec('PRAGMA temp_store = MEMORY');
+db.exec('PRAGMA cache_size = -16000');
+
+const stmtCache = new Map();
+function stmt(sql) {
+  let prepared = stmtCache.get(sql);
+  if (!prepared) {
+    prepared = db.prepare(sql);
+    stmtCache.set(sql, prepared);
+  }
+  return prepared;
+}
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS meta (
@@ -184,7 +196,59 @@ db.exec(`
     imported_at TEXT NOT NULL,
     PRIMARY KEY (kind, task_id)
   );
+  CREATE TABLE IF NOT EXISTS pipeline_jobs (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    scope_json TEXT,
+    steps_json TEXT NOT NULL,
+    options_json TEXT,
+    status TEXT NOT NULL DEFAULT 'queued',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    started_at TEXT,
+    finished_at TEXT,
+    error_message TEXT
+  );
+  CREATE INDEX IF NOT EXISTS pipeline_jobs_by_status ON pipeline_jobs(status, created_at);
+  CREATE TABLE IF NOT EXISTS pipeline_job_items (
+    id TEXT PRIMARY KEY,
+    job_id TEXT NOT NULL,
+    lecture_id TEXT NOT NULL,
+    session_key TEXT,
+    course_key TEXT,
+    title TEXT,
+    date TEXT,
+    order_index INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'queued',
+    current_step TEXT,
+    step_states_json TEXT,
+    progress REAL NOT NULL DEFAULT 0,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    max_attempts INTEGER NOT NULL DEFAULT 3,
+    next_retry_at TEXT,
+    error_code TEXT,
+    error_message TEXT,
+    checkpoint_json TEXT,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (job_id) REFERENCES pipeline_jobs(id) ON DELETE CASCADE
+  );
+  CREATE INDEX IF NOT EXISTS pipeline_job_items_by_job ON pipeline_job_items(job_id, order_index);
+  CREATE INDEX IF NOT EXISTS pipeline_job_items_by_status ON pipeline_job_items(status, next_retry_at);
+  CREATE INDEX IF NOT EXISTS notes_notebook ON notes(deleted_at, draft, updated_at DESC);
+  CREATE INDEX IF NOT EXISTS media_assets_by_lecture_state ON media_assets(lecture_id, state);
+  CREATE INDEX IF NOT EXISTS media_assets_by_updated ON media_assets(updated_at DESC);
+  CREATE INDEX IF NOT EXISTS playback_by_updated ON playback(updated_at DESC);
+  CREATE INDEX IF NOT EXISTS favorites_by_scope ON favorites(scope_type, created_at DESC);
 `);
+
+// Idempotent column migration for media_assets.retention
+const mediaAssetCols = db.prepare('PRAGMA table_info(media_assets)').all();
+if (!mediaAssetCols.some((col) => col.name === 'retention')) {
+  db.exec("ALTER TABLE media_assets ADD COLUMN retention TEXT NOT NULL DEFAULT 'ephemeral'");
+  db.exec("UPDATE media_assets SET retention = 'pinned' WHERE pinned = 1");
+  db.exec("UPDATE media_assets SET retention = 'exported' WHERE pinned = 0 AND exported_path IS NOT NULL AND exported_path != ''");
+}
 
 function transaction(fn) {
   db.exec('BEGIN IMMEDIATE');
@@ -315,7 +379,7 @@ if (!legacyMarker) {
 
 function tagRows(scopeType, scopeId = null) {
   if (scopeId == null) {
-    return db.prepare('SELECT scope_type, scope_id, name, created_at FROM tags WHERE scope_type = ? ORDER BY scope_id, name_key')
+    return stmt('SELECT scope_type, scope_id, name, created_at FROM tags WHERE scope_type = ? ORDER BY scope_id, name_key')
       .all(scopeType).map((row) => ({
         scopeType: row.scope_type,
         scopeId: row.scope_id,
@@ -323,12 +387,43 @@ function tagRows(scopeType, scopeId = null) {
         createdAt: row.created_at,
       }));
   }
-  return db.prepare('SELECT name FROM tags WHERE scope_type = ? AND scope_id = ? ORDER BY name_key')
+  return stmt('SELECT name FROM tags WHERE scope_type = ? AND scope_id = ? ORDER BY name_key')
     .all(scopeType, String(scopeId)).map((row) => row.name);
+}
+
+function noteFromRow(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    lectureId: row.lecture_id,
+    assetKey: row.asset_key,
+    positionMs: row.position_ms,
+    body: row.body,
+    draft: Boolean(row.draft),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    deletedAt: row.deleted_at,
+  };
+}
+
+function screenshotFromRow(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    lectureId: row.lecture_id,
+    assetKey: row.asset_key,
+    positionMs: row.position_ms,
+    filePath: row.file_path,
+    width: row.width,
+    height: row.height,
+    noteId: row.note_id,
+    createdAt: row.created_at,
+  };
 }
 
 const methods = {
   close() {
+    stmtCache.clear();
     db.close();
     setImmediate(() => process.exit(0));
     return true;
@@ -338,7 +433,7 @@ const methods = {
     return tagRows(scopeType, scopeId);
   },
   listAllTags() {
-    const rows = db.prepare('SELECT name, MIN(created_at) AS created_at FROM tags GROUP BY name_key, name ORDER BY name_key').all();
+    const rows = stmt('SELECT name, MIN(created_at) AS created_at FROM tags GROUP BY name_key, name ORDER BY name_key').all();
     return rows.map((row) => ({ tag: row.name, createdAt: row.created_at }));
   },
   addTag({ scopeType, scopeId, tag } = {}) {
@@ -346,13 +441,13 @@ const methods = {
     const name = normalizeTag(tag);
     const key = name.toLocaleLowerCase('zh-CN');
     return transaction(() => {
-      const existing = db.prepare('SELECT COUNT(*) AS count FROM tags WHERE scope_type = ? AND scope_id = ?')
+      const existing = stmt('SELECT COUNT(*) AS count FROM tags WHERE scope_type = ? AND scope_id = ?')
         .get(scope.scopeType, scope.scopeId).count;
-      const duplicate = db.prepare('SELECT 1 AS found FROM tags WHERE scope_type = ? AND scope_id = ? AND name_key = ?')
+      const duplicate = stmt('SELECT 1 AS found FROM tags WHERE scope_type = ? AND scope_id = ? AND name_key = ?')
         .get(scope.scopeType, scope.scopeId, key);
       if (!duplicate) {
         if (existing >= 20) throw new Error('每个对象最多添加 20 个标签。');
-        db.prepare('INSERT INTO tags(scope_type, scope_id, name, name_key, created_at) VALUES (?, ?, ?, ?, ?)')
+        stmt('INSERT INTO tags(scope_type, scope_id, name, name_key, created_at) VALUES (?, ?, ?, ?, ?)')
           .run(scope.scopeType, scope.scopeId, name, key, nowIso());
       }
       return tagRows(scope.scopeType, scope.scopeId);
@@ -361,26 +456,26 @@ const methods = {
   removeTag({ scopeType, scopeId, tag } = {}) {
     const scope = validateScope(scopeType, scopeId);
     const key = cleanText(tag).replace(/^#+/, '').trim().toLocaleLowerCase('zh-CN');
-    db.prepare('DELETE FROM tags WHERE scope_type = ? AND scope_id = ? AND name_key = ?')
+    stmt('DELETE FROM tags WHERE scope_type = ? AND scope_id = ? AND name_key = ?')
       .run(scope.scopeType, scope.scopeId, key);
     return tagRows(scope.scopeType, scope.scopeId);
   },
   listFavorites(scopeType = null) {
     const rows = scopeType
-      ? db.prepare('SELECT scope_type, scope_id, created_at FROM favorites WHERE scope_type = ? ORDER BY created_at DESC').all(scopeType)
-      : db.prepare('SELECT scope_type, scope_id, created_at FROM favorites ORDER BY created_at DESC').all();
+      ? stmt('SELECT scope_type, scope_id, created_at FROM favorites WHERE scope_type = ? ORDER BY created_at DESC').all(scopeType)
+      : stmt('SELECT scope_type, scope_id, created_at FROM favorites ORDER BY created_at DESC').all();
     return rows.map((row) => ({ scopeType: row.scope_type, scopeId: row.scope_id, createdAt: row.created_at }));
   },
   toggleFavorite({ scopeType, scopeId } = {}) {
     const scope = validateScope(scopeType, scopeId);
     return transaction(() => {
-      const existing = db.prepare('SELECT 1 AS found FROM favorites WHERE scope_type = ? AND scope_id = ?')
+      const existing = stmt('SELECT 1 AS found FROM favorites WHERE scope_type = ? AND scope_id = ?')
         .get(scope.scopeType, scope.scopeId);
       if (existing) {
-        db.prepare('DELETE FROM favorites WHERE scope_type = ? AND scope_id = ?').run(scope.scopeType, scope.scopeId);
+        stmt('DELETE FROM favorites WHERE scope_type = ? AND scope_id = ?').run(scope.scopeType, scope.scopeId);
         return { favorite: false };
       }
-      db.prepare('INSERT INTO favorites(scope_type, scope_id, created_at) VALUES (?, ?, ?)')
+      stmt('INSERT INTO favorites(scope_type, scope_id, created_at) VALUES (?, ?, ?)')
         .run(scope.scopeType, scope.scopeId, nowIso());
       return { favorite: true };
     });
@@ -395,21 +490,22 @@ const methods = {
       list.push(course);
     }
     transaction(() => {
-      db.prepare('DELETE FROM catalog').run();
-      const insertCatalog = db.prepare('INSERT INTO catalog(position, course_id) VALUES (?, ?)');
-      const upsertCourse = db.prepare(`
+      stmt('DELETE FROM catalog').run();
+      const insertCatalog = stmt('INSERT INTO catalog(position, course_id) VALUES (?, ?)');
+      const upsertCourse = stmt(`
         INSERT INTO courses(id, data, updated_at) VALUES (?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at
       `);
+      const stamp = nowIso();
       list.forEach((course, index) => {
         insertCatalog.run(index, course.NewID);
-        upsertCourse.run(course.NewID, json(course), nowIso());
+        upsertCourse.run(course.NewID, json(course), stamp);
       });
     });
     return list;
   },
   getCatalog() {
-    const rows = db.prepare(`
+    const rows = stmt(`
       SELECT c.data FROM catalog AS cat JOIN courses AS c ON c.id = cat.course_id ORDER BY cat.position
     `).all();
     return rows.map((row) => parseJson(row.data, null)).filter(Boolean);
@@ -417,28 +513,42 @@ const methods = {
   upsertCourse(raw = {}) {
     const course = sanitizeCourse(raw);
     if (!course.NewID) throw new Error('课程缺少 NewID。');
-    db.prepare(`
+    stmt(`
       INSERT INTO courses(id, data, updated_at) VALUES (?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at
     `).run(course.NewID, json(course), nowIso());
     return course;
   },
   getCourse(id) {
-    const row = db.prepare('SELECT data FROM courses WHERE id = ?').get(String(id || ''));
+    const row = stmt('SELECT data FROM courses WHERE id = ?').get(String(id || ''));
     return row ? parseJson(row.data, null) : null;
   },
   getCourseMap(ids = []) {
     const map = {};
-    for (const id of ids || []) {
-      const course = methods.getCourse(id);
-      if (course) map[String(id)] = course;
+    const unique = [];
+    const seen = new Set();
+    for (const rawId of ids || []) {
+      const key = String(rawId || '');
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      unique.push(key);
+    }
+    const BATCH = 500;
+    for (let offset = 0; offset < unique.length; offset += BATCH) {
+      const slice = unique.slice(offset, offset + BATCH);
+      const placeholders = slice.map(() => '?').join(',');
+      const rows = stmt(`SELECT id, data FROM courses WHERE id IN (${placeholders})`).all(...slice);
+      for (const row of rows) {
+        const course = parseJson(row.data, null);
+        if (course) map[row.id] = course;
+      }
     }
     return map;
   },
   getPlayback({ lectureId, assetKey = 'default' } = {}) {
     const id = String(lectureId || '');
     if (!id) throw new Error('缺少录播 NewID。');
-    const row = db.prepare('SELECT * FROM playback WHERE lecture_id = ? AND asset_key = ?').get(id, String(assetKey || 'default'));
+    const row = stmt('SELECT * FROM playback WHERE lecture_id = ? AND asset_key = ?').get(id, String(assetKey || 'default'));
     if (!row) {
       return {
         lectureId: id,
@@ -469,7 +579,11 @@ const methods = {
     if (duration > 0) position = Math.min(position, duration);
     const rate = Math.max(0.25, Math.min(4, Number(playbackRate ?? previous.playbackRate) || 1));
     const done = completed !== undefined ? Boolean(completed) : (duration > 0 && position >= duration * 0.985);
-    db.prepare(`
+    const normalizedAssetKey = String(assetKey || 'default');
+    const roundedPos = Math.round(position);
+    const roundedDur = Math.round(duration);
+    const updatedAt = nowIso();
+    stmt(`
       INSERT INTO playback(lecture_id, asset_key, position_ms, duration_ms, playback_rate, completed, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(lecture_id, asset_key) DO UPDATE SET
@@ -478,29 +592,27 @@ const methods = {
         playback_rate = excluded.playback_rate,
         completed = excluded.completed,
         updated_at = excluded.updated_at
-    `).run(id, String(assetKey || 'default'), Math.round(position), Math.round(duration), rate, done ? 1 : 0, nowIso());
-    return methods.getPlayback({ lectureId: id, assetKey });
+    `).run(id, normalizedAssetKey, roundedPos, roundedDur, rate, done ? 1 : 0, updatedAt);
+    return {
+      lectureId: id,
+      assetKey: normalizedAssetKey,
+      positionMs: roundedPos,
+      durationMs: roundedDur,
+      playbackRate: rate,
+      completed: done,
+      updatedAt,
+    };
   },
   listNotebook() {
-    return db.prepare(`SELECT id, lecture_id AS lectureId, position_ms AS positionMs, body
+    return stmt(`SELECT id, lecture_id AS lectureId, position_ms AS positionMs, body
       FROM notes WHERE deleted_at IS NULL AND draft = 0 ORDER BY updated_at DESC`).all();
   },
   listNotes(lectureId, { includeDeleted = false } = {}) {
     const id = String(lectureId || '');
     const rows = includeDeleted
-      ? db.prepare('SELECT * FROM notes WHERE lecture_id = ? ORDER BY position_ms, created_at').all(id)
-      : db.prepare('SELECT * FROM notes WHERE lecture_id = ? AND deleted_at IS NULL ORDER BY position_ms, created_at').all(id);
-    return rows.map((row) => ({
-      id: row.id,
-      lectureId: row.lecture_id,
-      assetKey: row.asset_key,
-      positionMs: row.position_ms,
-      body: row.body,
-      draft: Boolean(row.draft),
-      createdAt: row.created_at,
-      updatedAt: row.updated_at,
-      deletedAt: row.deleted_at,
-    }));
+      ? stmt('SELECT * FROM notes WHERE lecture_id = ? ORDER BY position_ms, created_at').all(id)
+      : stmt('SELECT * FROM notes WHERE lecture_id = ? AND deleted_at IS NULL ORDER BY position_ms, created_at').all(id);
+    return rows.map(noteFromRow);
   },
   createNote({ lectureId, assetKey = 'default', positionMs = 0, body = '', draft = true } = {}) {
     const id = String(lectureId || '');
@@ -509,82 +621,69 @@ const methods = {
     if (text.length > 100000) throw new Error('单条笔记过长（最多 100000 字符）。');
     const noteId = crypto.randomUUID();
     const createdAt = nowIso();
-    db.prepare(`
+    const normalizedAssetKey = String(assetKey || 'default');
+    const pos = Math.max(0, Math.round(Number(positionMs) || 0));
+    stmt(`
       INSERT INTO notes(id, lecture_id, asset_key, position_ms, body, draft, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(noteId, id, String(assetKey || 'default'), Math.max(0, Math.round(Number(positionMs) || 0)), text, draft ? 1 : 0, createdAt, createdAt);
-    return methods.listNotes(id).find((note) => note.id === noteId);
+    `).run(noteId, id, normalizedAssetKey, pos, text, draft ? 1 : 0, createdAt, createdAt);
+    return noteFromRow(stmt('SELECT * FROM notes WHERE id = ?').get(noteId));
   },
   updateNote(id, patch = {}) {
-    const row = db.prepare('SELECT * FROM notes WHERE id = ?').get(String(id || ''));
+    const noteId = String(id || '');
+    const row = stmt('SELECT * FROM notes WHERE id = ?').get(noteId);
     if (!row) throw new Error('笔记不存在。');
     const body = patch.body !== undefined ? String(patch.body ?? '') : row.body;
     if (body.length > 100000) throw new Error('单条笔记过长（最多 100000 字符）。');
     const position = patch.positionMs !== undefined ? Math.max(0, Math.round(Number(patch.positionMs) || 0)) : row.position_ms;
     const draft = patch.draft !== undefined ? (patch.draft ? 1 : 0) : row.draft;
-    db.prepare('UPDATE notes SET body = ?, position_ms = ?, draft = ?, updated_at = ? WHERE id = ?')
-      .run(body, position, draft, nowIso(), String(id));
-    return methods.listNotes(row.lecture_id, { includeDeleted: true }).find((note) => note.id === String(id));
+    stmt('UPDATE notes SET body = ?, position_ms = ?, draft = ?, updated_at = ? WHERE id = ?')
+      .run(body, position, draft, nowIso(), noteId);
+    return noteFromRow(stmt('SELECT * FROM notes WHERE id = ?').get(noteId));
   },
   deleteNote(id) {
     return transaction(() => {
-      const row = db.prepare('SELECT lecture_id FROM notes WHERE id = ?').get(String(id || ''));
+      const noteId = String(id || '');
+      const row = stmt('SELECT lecture_id FROM notes WHERE id = ?').get(noteId);
       if (!row) return false;
       const stamp = nowIso();
-      db.prepare('UPDATE notes SET deleted_at = ?, updated_at = ? WHERE id = ?').run(stamp, stamp, String(id));
-      db.prepare('UPDATE screenshots SET note_id = NULL WHERE note_id = ?').run(String(id));
+      stmt('UPDATE notes SET deleted_at = ?, updated_at = ? WHERE id = ?').run(stamp, stamp, noteId);
+      stmt('UPDATE screenshots SET note_id = NULL WHERE note_id = ?').run(noteId);
       return true;
     });
   },
   listScreenshots(lectureId) {
-    return db.prepare('SELECT * FROM screenshots WHERE lecture_id = ? ORDER BY position_ms, created_at')
-      .all(String(lectureId || '')).map((row) => ({
-        id: row.id,
-        lectureId: row.lecture_id,
-        assetKey: row.asset_key,
-        positionMs: row.position_ms,
-        filePath: row.file_path,
-        width: row.width,
-        height: row.height,
-        noteId: row.note_id,
-        createdAt: row.created_at,
-      }));
+    return stmt('SELECT * FROM screenshots WHERE lecture_id = ? ORDER BY position_ms, created_at')
+      .all(String(lectureId || '')).map(screenshotFromRow);
   },
   getScreenshot(id) {
-    const row = db.prepare('SELECT * FROM screenshots WHERE id = ?').get(String(id || ''));
-    if (!row) return null;
-    return {
-      id: row.id,
-      lectureId: row.lecture_id,
-      assetKey: row.asset_key,
-      positionMs: row.position_ms,
-      filePath: row.file_path,
-      width: row.width,
-      height: row.height,
-      noteId: row.note_id,
-      createdAt: row.created_at,
-    };
+    return screenshotFromRow(stmt('SELECT * FROM screenshots WHERE id = ?').get(String(id || '')));
   },
   addScreenshot({ lectureId, assetKey = 'default', positionMs = 0, filePath, width = null, height = null, noteId = null } = {}) {
     if (!lectureId) throw new Error('缺少录播 NewID。');
     if (!filePath) throw new Error('缺少截图文件路径。');
     const id = crypto.randomUUID();
-    db.prepare(`
+    stmt(`
       INSERT INTO screenshots(id, lecture_id, asset_key, position_ms, file_path, width, height, note_id, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(id, String(lectureId), String(assetKey || 'default'), Math.max(0, Math.round(Number(positionMs) || 0)),
       String(filePath), width == null ? null : Math.round(Number(width) || 0), height == null ? null : Math.round(Number(height) || 0),
       noteId || null, nowIso());
-    return methods.listScreenshots(lectureId).find((shot) => shot.id === id);
+    return screenshotFromRow(stmt('SELECT * FROM screenshots WHERE id = ?').get(id));
   },
   deleteScreenshot(id) {
-    const row = db.prepare('SELECT lecture_id FROM screenshots WHERE id = ?').get(String(id || ''));
+    const shotId = String(id || '');
+    const row = stmt('SELECT lecture_id FROM screenshots WHERE id = ?').get(shotId);
     if (!row) return null;
-    db.prepare('DELETE FROM screenshots WHERE id = ?').run(String(id));
-    return { id: String(id), lectureId: row.lecture_id };
+    stmt('DELETE FROM screenshots WHERE id = ?').run(shotId);
+    return { id: shotId, lectureId: row.lecture_id };
   },
   _assetFromRow(row) {
     if (!row) return null;
+    const pinned = Boolean(row.pinned);
+    const retention = row.retention && ['ephemeral', 'pinned', 'exported'].includes(row.retention)
+      ? row.retention
+      : (pinned ? 'pinned' : (row.exported_path ? 'exported' : 'ephemeral'));
     return {
       assetKey: row.asset_key,
       lectureId: row.lecture_id,
@@ -595,7 +694,8 @@ const methods = {
       totalBytes: row.total_bytes,
       contentDigest: row.content_digest,
       state: row.state,
-      pinned: Boolean(row.pinned),
+      pinned,
+      retention,
       exportedPath: row.exported_path,
       createdAt: row.created_at,
       updatedAt: row.updated_at,
@@ -604,19 +704,26 @@ const methods = {
   upsertMediaAsset(asset = {}) {
     const key = String(asset.assetKey || '');
     if (!key) throw new Error('媒体资源缺少 assetKey。');
-    const existing = db.prepare('SELECT * FROM media_assets WHERE asset_key = ?').get(key);
+    const existing = stmt('SELECT * FROM media_assets WHERE asset_key = ?').get(key);
     const now = nowIso();
     const parts = Array.isArray(asset.parts) ? asset.parts : parseJson(asset.parts, []);
-    db.prepare(`
+    const pinned = asset.pinned != null ? (asset.pinned ? 1 : 0) : (existing?.pinned || 0);
+    const exportedPath = asset.exportedPath ?? existing?.exported_path ?? null;
+    const retention = asset.retention && ['ephemeral', 'pinned', 'exported'].includes(asset.retention)
+      ? asset.retention
+      : (existing?.retention && ['ephemeral', 'pinned', 'exported'].includes(existing.retention)
+        ? existing.retention
+        : (pinned ? 'pinned' : (exportedPath ? 'exported' : 'ephemeral')));
+    stmt(`
       INSERT INTO media_assets(
         asset_key, lecture_id, mode, title, duration, parts, total_bytes, content_digest,
-        state, pinned, exported_path, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        state, pinned, retention, exported_path, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(asset_key) DO UPDATE SET
         lecture_id = excluded.lecture_id, mode = excluded.mode, title = excluded.title,
         duration = excluded.duration, parts = excluded.parts, total_bytes = excluded.total_bytes,
         content_digest = excluded.content_digest, state = excluded.state, pinned = excluded.pinned,
-        exported_path = excluded.exported_path, updated_at = excluded.updated_at
+        retention = excluded.retention, exported_path = excluded.exported_path, updated_at = excluded.updated_at
     `).run(
       key,
       String(asset.lectureId || asset.newId || existing?.lecture_id || ''),
@@ -627,18 +734,37 @@ const methods = {
       Math.round(Number(asset.totalBytes ?? existing?.total_bytes ?? 0) || 0),
       asset.contentDigest ?? existing?.content_digest ?? null,
       asset.state || existing?.state || 'ready',
-      asset.pinned != null ? (asset.pinned ? 1 : 0) : (existing?.pinned || 0),
-      asset.exportedPath ?? existing?.exported_path ?? null,
+      pinned,
+      retention,
+      exportedPath,
       existing?.created_at || asset.createdAt || now,
       asset.updatedAt || now,
     );
     return methods.getMediaAsset(key);
   },
+  updateMediaAssetRetention(assetKey, retention, patch = {}) {
+    const key = String(assetKey || '');
+    const level = String(retention || '');
+    if (!['ephemeral', 'pinned', 'exported'].includes(level)) {
+      throw new Error(`无效的缓存保留策略：${level}`);
+    }
+    const current = methods.getMediaAsset(key);
+    if (!current) throw new Error('媒体资源不存在。');
+    const pinned = patch.pinned !== undefined ? Boolean(patch.pinned) : level === 'pinned';
+    return methods.upsertMediaAsset({
+      ...current,
+      ...patch,
+      assetKey: current.assetKey,
+      retention: level,
+      pinned,
+      updatedAt: patch.updatedAt || nowIso(),
+    });
+  },
   getMediaAsset(assetKey) {
-    return methods._assetFromRow(db.prepare('SELECT * FROM media_assets WHERE asset_key = ?').get(String(assetKey || '')));
+    return methods._assetFromRow(stmt('SELECT * FROM media_assets WHERE asset_key = ?').get(String(assetKey || '')));
   },
   listMediaAssets() {
-    return db.prepare('SELECT * FROM media_assets ORDER BY updated_at DESC').all().map(methods._assetFromRow);
+    return stmt('SELECT * FROM media_assets ORDER BY updated_at DESC').all().map(methods._assetFromRow);
   },
   setMediaAssetState(assetKey, state, patch = {}) {
     const current = methods.getMediaAsset(assetKey);
@@ -658,27 +784,28 @@ const methods = {
     if (!assetKey || !Number.isInteger(partIndex) || partIndex < 0 || !Number.isInteger(chunkIndex) || chunkIndex < 0) {
       throw new Error('分块记录无效。');
     }
-    if (!db.prepare('SELECT 1 AS found FROM media_assets WHERE asset_key = ?').get(assetKey)) {
+    if (!stmt('SELECT 1 AS found FROM media_assets WHERE asset_key = ?').get(assetKey)) {
       throw new Error('媒体资源不存在，不能记录分块。');
     }
     const digest = String(record.sha256 || '');
     if (!/^[a-f0-9]{64}$/.test(digest)) throw new Error('分块摘要无效。');
-    db.prepare(`
+    const bytes = Math.round(Number(record.bytes) || 0);
+    stmt(`
       INSERT INTO media_chunks(asset_key, part_index, chunk_index, bytes, sha256, updated_at)
       VALUES (?, ?, ?, ?, ?, ?)
       ON CONFLICT(asset_key, part_index, chunk_index) DO UPDATE SET
         bytes = excluded.bytes, sha256 = excluded.sha256, updated_at = excluded.updated_at
-    `).run(assetKey, partIndex, chunkIndex, Math.round(Number(record.bytes) || 0), digest, nowIso());
+    `).run(assetKey, partIndex, chunkIndex, bytes, digest, nowIso());
     return {
       assetKey,
       partIndex,
       chunkIndex,
-      bytes: Math.round(Number(record.bytes) || 0),
+      bytes,
       sha256: digest,
     };
   },
   listCompletedChunks(assetKey) {
-    return db.prepare('SELECT * FROM media_chunks WHERE asset_key = ? ORDER BY part_index, chunk_index')
+    return stmt('SELECT * FROM media_chunks WHERE asset_key = ? ORDER BY part_index, chunk_index')
       .all(String(assetKey || '')).map((row) => ({
         assetKey: row.asset_key,
         partIndex: row.part_index,
@@ -689,11 +816,13 @@ const methods = {
       }));
   },
   removeMediaAsset(assetKey) {
-    const result = db.prepare('DELETE FROM media_assets WHERE asset_key = ?').run(String(assetKey || ''));
+    const result = stmt('DELETE FROM media_assets WHERE asset_key = ?').run(String(assetKey || ''));
     return result.changes > 0;
   },
   listResumableMediaAssets() {
-    return methods.listMediaAssets().filter((asset) => asset.state !== 'complete' && asset.state !== 'removed');
+    return stmt("SELECT * FROM media_assets WHERE state NOT IN ('complete', 'removed') ORDER BY updated_at DESC")
+      .all()
+      .map(methods._assetFromRow);
   },
   _jobFromRow(row) {
     if (!row) return null;
@@ -716,7 +845,7 @@ const methods = {
     if (!kind) throw new Error('AI 任务缺少类型。');
     const jobId = String(id || crypto.randomUUID());
     const now = nowIso();
-    db.prepare(`
+    stmt(`
       INSERT INTO ai_jobs(id, kind, subject_id, stage, state, progress, input_fingerprint, config_fingerprint, payload, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(jobId, String(kind), subjectId == null ? null : String(subjectId), stage, state, Number(progress) || 0,
@@ -727,7 +856,7 @@ const methods = {
     const current = methods.getAiJob(id);
     if (!current) throw new Error('AI 任务不存在。');
     const next = { ...current, ...patch };
-    db.prepare(`
+    stmt(`
       UPDATE ai_jobs SET stage = ?, state = ?, progress = ?, payload = ?, error = ?, updated_at = ?
       WHERE id = ?
     `).run(next.stage ?? null, next.state ?? null, Number(next.progress) || 0,
@@ -735,18 +864,265 @@ const methods = {
     return methods.getAiJob(id);
   },
   getAiJob(id) {
-    return methods._jobFromRow(db.prepare('SELECT * FROM ai_jobs WHERE id = ?').get(String(id || '')));
+    return methods._jobFromRow(stmt('SELECT * FROM ai_jobs WHERE id = ?').get(String(id || '')));
   },
   listAiJobs({ subjectId = null } = {}) {
     const rows = subjectId == null
-      ? db.prepare('SELECT * FROM ai_jobs ORDER BY updated_at DESC').all()
-      : db.prepare('SELECT * FROM ai_jobs WHERE subject_id = ? ORDER BY updated_at DESC').all(String(subjectId));
+      ? stmt('SELECT * FROM ai_jobs ORDER BY updated_at DESC').all()
+      : stmt('SELECT * FROM ai_jobs WHERE subject_id = ? ORDER BY updated_at DESC').all(String(subjectId));
     return rows.map(methods._jobFromRow);
+  },
+  recoverStaleAiJobs() {
+    const now = nowIso();
+    const result = stmt(`
+      UPDATE ai_jobs
+      SET state = 'interrupted',
+          error = COALESCE(error, '进程异常退出，任务已中断'),
+          updated_at = ?
+      WHERE state = 'running'
+    `).run(now);
+    return { recovered: Number(result.changes) || 0 };
+  },
+  _pipelineJobFromRow(row) {
+    if (!row) return null;
+    return {
+      id: row.id,
+      name: row.name,
+      scope: row.scope,
+      scopeMeta: parseJson(row.scope_json, null),
+      steps: parseJson(row.steps_json, []),
+      options: parseJson(row.options_json, {}),
+      status: row.status,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+      startedAt: row.started_at,
+      finishedAt: row.finished_at,
+      errorMessage: row.error_message,
+    };
+  },
+  _pipelineItemFromRow(row) {
+    if (!row) return null;
+    return {
+      id: row.id,
+      jobId: row.job_id,
+      lectureId: row.lecture_id,
+      sessionKey: row.session_key,
+      courseKey: row.course_key,
+      title: row.title,
+      date: row.date,
+      orderIndex: row.order_index,
+      status: row.status,
+      currentStep: row.current_step,
+      stepStates: parseJson(row.step_states_json, {}),
+      progress: row.progress,
+      attempts: row.attempts,
+      maxAttempts: row.max_attempts,
+      nextRetryAt: row.next_retry_at,
+      errorCode: row.error_code,
+      errorMessage: row.error_message,
+      checkpoint: parseJson(row.checkpoint_json, null),
+      updatedAt: row.updated_at,
+    };
+  },
+  createPipelineJob(input = {}) {
+    const name = cleanText(input.name || '批处理任务');
+    const scope = cleanText(input.scope || 'lecture');
+    const steps = Array.isArray(input.steps)
+      ? input.steps
+      : parseJson(input.stepsJson ?? input.steps_json, []);
+    const scopeMeta = input.scopeMeta !== undefined
+      ? input.scopeMeta
+      : parseJson(input.scopeJson ?? input.scope_json, null);
+    const options = input.options !== undefined
+      ? input.options
+      : parseJson(input.optionsJson ?? input.options_json, {});
+    const id = String(input.id || crypto.randomUUID());
+    const now = nowIso();
+    db.prepare(`
+      INSERT INTO pipeline_jobs(
+        id, name, scope, scope_json, steps_json, options_json,
+        status, created_at, updated_at, started_at, finished_at, error_message
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      id,
+      name,
+      scope,
+      scopeMeta == null ? null : json(scopeMeta),
+      json(steps),
+      options == null ? null : json(options),
+      String(input.status || 'queued'),
+      input.createdAt || now,
+      input.updatedAt || now,
+      input.startedAt ?? null,
+      input.finishedAt ?? null,
+      input.errorMessage ?? null,
+    );
+    return methods.getPipelineJob(id);
+  },
+  getPipelineJob(id) {
+    return methods._pipelineJobFromRow(
+      stmt('SELECT * FROM pipeline_jobs WHERE id = ?').get(String(id || '')),
+    );
+  },
+  listPipelineJobs({ status = null } = {}) {
+    const rows = status
+      ? stmt('SELECT * FROM pipeline_jobs WHERE status = ? ORDER BY created_at DESC').all(String(status))
+      : stmt('SELECT * FROM pipeline_jobs ORDER BY created_at DESC').all();
+    return rows.map(methods._pipelineJobFromRow);
+  },
+  updatePipelineJob(id, patch = {}) {
+    const current = methods.getPipelineJob(id);
+    if (!current) throw new Error('流水线任务不存在。');
+    const next = { ...current, ...patch };
+    const scopeMeta = patch.scopeMeta !== undefined
+      ? patch.scopeMeta
+      : (patch.scopeJson !== undefined ? parseJson(patch.scopeJson, null) : current.scopeMeta);
+    const steps = patch.steps !== undefined
+      ? patch.steps
+      : (patch.stepsJson !== undefined ? parseJson(patch.stepsJson, []) : current.steps);
+    const options = patch.options !== undefined
+      ? patch.options
+      : (patch.optionsJson !== undefined ? parseJson(patch.optionsJson, {}) : current.options);
+    db.prepare(`
+      UPDATE pipeline_jobs
+      SET name = ?, scope = ?, scope_json = ?, steps_json = ?, options_json = ?,
+          status = ?, updated_at = ?, started_at = ?, finished_at = ?, error_message = ?
+      WHERE id = ?
+    `).run(
+      cleanText(next.name || current.name),
+      cleanText(next.scope || current.scope),
+      scopeMeta == null ? null : json(scopeMeta),
+      json(steps),
+      options == null ? null : json(options),
+      String(next.status || current.status),
+      patch.updatedAt || nowIso(),
+      next.startedAt ?? null,
+      next.finishedAt ?? null,
+      next.errorMessage ?? null,
+      String(id),
+    );
+    return methods.getPipelineJob(id);
+  },
+  deletePipelineJob(id) {
+    const result = db.prepare('DELETE FROM pipeline_jobs WHERE id = ?').run(String(id || ''));
+    return result.changes > 0;
+  },
+  upsertPipelineJobItem(item = {}) {
+    const jobId = String(item.jobId || item.job_id || '');
+    const lectureId = String(item.lectureId || item.lecture_id || '');
+    if (!jobId) throw new Error('流水线子项缺少 jobId。');
+    if (!lectureId) throw new Error('流水线子项缺少 lectureId。');
+    const id = String(item.id || crypto.randomUUID());
+    const existing = db.prepare('SELECT * FROM pipeline_job_items WHERE id = ?').get(id);
+    const stepStates = item.stepStates !== undefined
+      ? item.stepStates
+      : (item.stepStatesJson !== undefined
+        ? parseJson(item.stepStatesJson, {})
+        : (existing ? parseJson(existing.step_states_json, {}) : {}));
+    const checkpoint = item.checkpoint !== undefined
+      ? item.checkpoint
+      : (item.checkpointJson !== undefined
+        ? parseJson(item.checkpointJson, null)
+        : (existing ? parseJson(existing.checkpoint_json, null) : null));
+    const now = item.updatedAt || nowIso();
+    db.prepare(`
+      INSERT INTO pipeline_job_items(
+        id, job_id, lecture_id, session_key, course_key, title, date, order_index,
+        status, current_step, step_states_json, progress, attempts, max_attempts,
+        next_retry_at, error_code, error_message, checkpoint_json, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        lecture_id = excluded.lecture_id,
+        session_key = excluded.session_key,
+        course_key = excluded.course_key,
+        title = excluded.title,
+        date = excluded.date,
+        order_index = excluded.order_index,
+        status = excluded.status,
+        current_step = excluded.current_step,
+        step_states_json = excluded.step_states_json,
+        progress = excluded.progress,
+        attempts = excluded.attempts,
+        max_attempts = excluded.max_attempts,
+        next_retry_at = excluded.next_retry_at,
+        error_code = excluded.error_code,
+        error_message = excluded.error_message,
+        checkpoint_json = excluded.checkpoint_json,
+        updated_at = excluded.updated_at
+    `).run(
+      id,
+      jobId,
+      lectureId,
+      item.sessionKey ?? item.session_key ?? existing?.session_key ?? null,
+      item.courseKey ?? item.course_key ?? existing?.course_key ?? null,
+      item.title ?? existing?.title ?? null,
+      item.date ?? existing?.date ?? null,
+      Math.round(Number(item.orderIndex ?? item.order_index ?? existing?.order_index ?? 0) || 0),
+      String(item.status || existing?.status || 'queued'),
+      item.currentStep ?? item.current_step ?? existing?.current_step ?? null,
+      json(stepStates),
+      Number(item.progress ?? existing?.progress ?? 0) || 0,
+      Math.round(Number(item.attempts ?? existing?.attempts ?? 0) || 0),
+      Math.max(1, Math.round(Number(item.maxAttempts ?? item.max_attempts ?? existing?.max_attempts ?? 3) || 3)),
+      item.nextRetryAt ?? item.next_retry_at ?? existing?.next_retry_at ?? null,
+      item.errorCode ?? item.error_code ?? existing?.error_code ?? null,
+      item.errorMessage ?? item.error_message ?? existing?.error_message ?? null,
+      checkpoint == null ? null : json(checkpoint),
+      now,
+    );
+    return methods._pipelineItemFromRow(db.prepare('SELECT * FROM pipeline_job_items WHERE id = ?').get(id));
+  },
+  listPipelineJobItems(jobId = null, { status = null } = {}) {
+    let rows;
+    if (jobId != null && status != null) {
+      rows = db.prepare('SELECT * FROM pipeline_job_items WHERE job_id = ? AND status = ? ORDER BY order_index, id')
+        .all(String(jobId), String(status));
+    } else if (jobId != null) {
+      rows = db.prepare('SELECT * FROM pipeline_job_items WHERE job_id = ? ORDER BY order_index, id')
+        .all(String(jobId));
+    } else if (status != null) {
+      rows = db.prepare('SELECT * FROM pipeline_job_items WHERE status = ? ORDER BY order_index, id')
+        .all(String(status));
+    } else {
+      rows = db.prepare('SELECT * FROM pipeline_job_items ORDER BY job_id, order_index, id').all();
+    }
+    return rows.map(methods._pipelineItemFromRow);
+  },
+  updatePipelineJobItem(id, patch = {}) {
+    const existing = db.prepare('SELECT * FROM pipeline_job_items WHERE id = ?').get(String(id || ''));
+    if (!existing) throw new Error('流水线子项不存在。');
+    const current = methods._pipelineItemFromRow(existing);
+    return methods.upsertPipelineJobItem({
+      ...current,
+      ...patch,
+      id: current.id,
+      jobId: current.jobId,
+      lectureId: patch.lectureId ?? current.lectureId,
+      updatedAt: patch.updatedAt || nowIso(),
+    });
+  },
+  recoverStalePipelineJobs({ targetStatus = 'queued' } = {}) {
+    const nextStatus = targetStatus === 'paused' ? 'paused' : 'queued';
+    const now = nowIso();
+    return transaction(() => {
+      const runningJobs = db.prepare("SELECT id FROM pipeline_jobs WHERE status = 'running'").all();
+      const jobIds = runningJobs.map((row) => row.id);
+      const jobsResult = db.prepare("UPDATE pipeline_jobs SET status = ?, updated_at = ? WHERE status = 'running'")
+        .run(nextStatus, now);
+      const itemsResult = db.prepare("UPDATE pipeline_job_items SET status = ?, updated_at = ? WHERE status = 'running'")
+        .run(nextStatus, now);
+      return {
+        jobsRecovered: Number(jobsResult.changes) || 0,
+        itemsRecovered: Number(itemsResult.changes) || 0,
+        jobIds,
+        targetStatus: nextStatus,
+      };
+    });
   },
   putAiState({ key, kind = null, subjectId = null, fingerprint = null, data = null } = {}) {
     if (!key) throw new Error('AI 状态缺少 key。');
     const now = nowIso();
-    db.prepare(`
+    stmt(`
       INSERT INTO ai_states(key, kind, subject_id, fingerprint, data, updated_at)
       VALUES (?, ?, ?, ?, ?, ?)
       ON CONFLICT(key) DO UPDATE SET kind = excluded.kind, subject_id = excluded.subject_id,
@@ -755,7 +1131,7 @@ const methods = {
     return methods.getAiState(key);
   },
   getAiState(key) {
-    const row = db.prepare('SELECT * FROM ai_states WHERE key = ?').get(String(key || ''));
+    const row = stmt('SELECT * FROM ai_states WHERE key = ?').get(String(key || ''));
     if (!row) return null;
     return {
       key: row.key,
@@ -768,16 +1144,16 @@ const methods = {
   },
   getLibrarySnapshot() {
     const catalog = methods.getCatalog();
-    const courseRows = db.prepare('SELECT id, data FROM courses').all();
+    const courseRows = stmt('SELECT id, data FROM courses').all();
     const courses = {};
     for (const row of courseRows) courses[row.id] = parseJson(row.data, null);
     const tags = {};
-    for (const row of db.prepare("SELECT scope_id, name FROM tags WHERE scope_type = 'lecture' ORDER BY name_key").all()) {
+    for (const row of stmt("SELECT scope_id, name FROM tags WHERE scope_type = 'lecture' ORDER BY name_key").all()) {
       if (!tags[row.scope_id]) tags[row.scope_id] = [];
       tags[row.scope_id].push(row.name);
     }
     const playback = {};
-    for (const row of db.prepare("SELECT * FROM playback WHERE asset_key = 'default'").all()) {
+    for (const row of stmt("SELECT * FROM playback WHERE asset_key = 'default'").all()) {
       playback[row.lecture_id] = {
         position: row.position_ms / 1000,
         duration: row.duration_ms / 1000,

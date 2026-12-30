@@ -172,6 +172,8 @@ class TimelineFrameService {
     this.inflight = new Map();
     this.requests = new Map();
     this.latest = new Map();
+    this.diskCounts = new Map();
+    this.maxLatestEntries = 64;
     this.disposed = false;
     this.initPromise = null;
     this.lastDiskTouchMs = 0;
@@ -187,7 +189,7 @@ class TimelineFrameService {
     await this.initPromise;
   }
 
-  validateInput(input) {
+  validateInput(input, { checkExists = true } = {}) {
     const value = String(input || '');
     if (/^https?:\/\//i.test(value)) {
       if (!isLoopbackHttp(value)) throw new Error('时间点预览只允许读取本机媒体地址。');
@@ -195,7 +197,7 @@ class TimelineFrameService {
     }
     if (value.startsWith('file://')) throw new Error('时间点预览输入不接受文件 URL。');
     const resolved = path.resolve(value);
-    if (!fs.existsSync(resolved)) throw new Error('当前时间点没有可供预览的本地媒体。');
+    if (checkExists && !fs.existsSync(resolved)) throw new Error('当前时间点没有可供预览的本地媒体。');
     return resolved;
   }
 
@@ -273,6 +275,7 @@ class TimelineFrameService {
     this.requests.clear();
     this.latest.clear();
     this.memory.clear();
+    this.diskCounts.clear();
   }
 
   async _awaitRequest(request, scope, active) {
@@ -286,7 +289,11 @@ class TimelineFrameService {
         sequence: active.sequence,
         stale: false,
       };
+      this.latest.delete(scope);
       this.latest.set(scope, result);
+      while (this.latest.size > this.maxLatestEntries) {
+        this.latest.delete(this.latest.keys().next().value);
+      }
       return result;
     } catch (error) {
       if (!this._isCurrent(scope, active) || active.controller.signal.aborted) {
@@ -349,7 +356,10 @@ class TimelineFrameService {
         totalDurationMs: partDurationMs,
       };
     }
-    const mediaInput = this.validateInput(options.input || selectedPart?.url || selectedPart?.filePath || selectedPart?.path);
+    const mediaInput = this.validateInput(
+      options.input || selectedPart?.url || selectedPart?.filePath || selectedPart?.path,
+      { checkExists: false },
+    );
     const trackId = String(options.trackId || options.assetKey || selectedPart?.trackId || selectedPart?.trackName || 'default');
     const assetKey = String(options.assetKey || trackId || 'default');
     const view = options.view == null ? null : String(options.view);
@@ -439,13 +449,19 @@ class TimelineFrameService {
   }
 
   async _loadOrExtract(request, signal) {
+    if (!isLoopbackHttp(request.mediaInput)) {
+      try {
+        await fsp.access(request.mediaInput);
+      } catch {
+        throw new Error('当前时间点没有可供预览的本地媒体。');
+      }
+    }
     await this.init();
     if (signal.aborted) throw cancellationError('时间点预览已取消。');
     try {
       const data = await fsp.readFile(request.filePath);
       if (!data.length) throw new Error('empty preview');
       await this._touchDisk(request.filePath);
-      await this._pruneDisk(request.directory);
       const dataUrl = `data:image/jpeg;base64,${data.toString('base64')}`;
       this._storeMemory(request.cacheKey, { dataUrl, size: data.length });
       return {
@@ -473,9 +489,19 @@ class TimelineFrameService {
       if (signal.aborted) throw cancellationError('时间点预览已取消。');
       const data = await fsp.readFile(temporaryPath);
       if (!data.length) throw new Error('FFmpeg 没有生成有效的时间点预览。');
+      const existed = await fsp.access(request.filePath).then(() => true, () => false);
       await fsp.rename(temporaryPath, request.filePath);
       await this._touchDisk(request.filePath);
-      await this._pruneDisk(request.directory);
+      const knownCount = this.diskCounts.get(request.directory);
+      if (knownCount === undefined) {
+        await this._pruneDisk(request.directory);
+      } else {
+        const nextCount = existed ? knownCount : knownCount + 1;
+        this.diskCounts.set(request.directory, nextCount);
+        if (nextCount > this.maxDiskEntriesPerTrack) {
+          await this._pruneDisk(request.directory);
+        }
+      }
       const dataUrl = `data:image/jpeg;base64,${data.toString('base64')}`;
       this._storeMemory(request.cacheKey, { dataUrl, size: data.length });
       return {
@@ -501,12 +527,19 @@ class TimelineFrameService {
     try {
       entries = await fsp.readdir(directory, { withFileTypes: true });
     } catch (error) {
-      if (error.code === 'ENOENT') return;
+      if (error.code === 'ENOENT') {
+        this.diskCounts.set(directory, 0);
+        return;
+      }
       throw error;
     }
+    const matching = entries.filter((entry) => entry.isFile() && /^frame-[a-f0-9]{64}\.jpg$/.test(entry.name));
+    if (matching.length <= this.maxDiskEntriesPerTrack) {
+      this.diskCounts.set(directory, matching.length);
+      return;
+    }
     const frames = [];
-    for (const entry of entries) {
-      if (!entry.isFile() || !/^frame-[a-f0-9]{64}\.jpg$/.test(entry.name)) continue;
+    for (const entry of matching) {
       const filePath = path.join(directory, entry.name);
       try {
         const stat = await fsp.stat(filePath);
@@ -517,9 +550,12 @@ class TimelineFrameService {
     }
     frames.sort((a, b) => a.lastUsedMs - b.lastUsedMs || a.name.localeCompare(b.name));
     const excess = frames.length - this.maxDiskEntriesPerTrack;
+    let remaining = frames.length;
     for (let index = 0; index < excess; index += 1) {
       await fsp.rm(frames[index].filePath, { force: true }).catch(() => {});
+      remaining -= 1;
     }
+    this.diskCounts.set(directory, Math.max(0, remaining));
   }
 
   _runFfmpeg(request, outputPath, signal) {

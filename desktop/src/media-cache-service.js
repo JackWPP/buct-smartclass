@@ -159,6 +159,10 @@ class UnifiedMediaCacheService extends EventEmitter {
     this.chunkWaiters = new Map();
     this.rangeUnsupported = new Set();
     this.activeRequests = new Map();
+    this.pinnedTokens = new Set();
+    this.pausedConsumers = new Map();
+    this._assetLoads = new Map();
+    this.releasedAssets = new Set();
     this.mediaServer = null;
     this.disposed = false;
   }
@@ -172,6 +176,7 @@ class UnifiedMediaCacheService extends EventEmitter {
     });
     await this.store.init();
     this.store.on('chunk', (record) => {
+      if (record && record.assetKey) this.releasedAssets.delete(record.assetKey);
       this._settleChunkWaiters(record);
       this.emit('chunk', record);
     });
@@ -190,6 +195,9 @@ class UnifiedMediaCacheService extends EventEmitter {
 
   setMediaServer(server) {
     this.mediaServer = server || null;
+    if (this.mediaServer && typeof this.mediaServer.setMediaEngine === 'function') {
+      this.mediaServer.setMediaEngine(this);
+    }
   }
 
   _chunkKey(assetKey, partIndex, chunkIndex) {
@@ -197,10 +205,20 @@ class UnifiedMediaCacheService extends EventEmitter {
   }
 
   async _asset(assetKey) {
-    const asset = await this.repository.getMediaAsset(String(assetKey || ''));
-    if (!asset) throw mediaError('媒体资源不存在或已被清理。', 'MEDIA_NOT_FOUND');
-    if (!Array.isArray(asset.parts)) asset.parts = [];
-    return asset;
+    const key = String(assetKey || '');
+    const inflight = this._assetLoads.get(key);
+    if (inflight) return inflight;
+    const loading = Promise.resolve(this.repository.getMediaAsset(key))
+      .then((asset) => {
+        if (!asset) throw mediaError('媒体资源不存在或已被清理。', 'MEDIA_NOT_FOUND');
+        if (!Array.isArray(asset.parts)) asset.parts = [];
+        return asset;
+      })
+      .finally(() => {
+        if (this._assetLoads.get(key) === loading) this._assetLoads.delete(key);
+      });
+    this._assetLoads.set(key, loading);
+    return loading;
   }
 
   async getAssetInfo(assetKey) {
@@ -300,12 +318,13 @@ class UnifiedMediaCacheService extends EventEmitter {
     const token = crypto.randomBytes(24).toString('hex');
     const expiresAt = Date.now() + this.sessionTtlMs;
     this.tokens.set(token, { assetKey: asset.assetKey, expiresAt });
-    while (this.tokens.size > this.maxSessions) {
-      this.tokens.delete(this.tokens.keys().next().value);
-    }
+    this._evictExcessSessions();
     const makeUrl = (pathname) => (this.mediaServer && typeof this.mediaServer.urlFor === 'function'
       ? this.mediaServer.urlFor(pathname)
       : pathname);
+    const makeDirectUrl = (partIndex) => (this.mediaServer && typeof this.mediaServer.directStreamUrl === 'function'
+      ? this.mediaServer.directStreamUrl(token, partIndex)
+      : makeUrl(`/stream-direct/${token}/${partIndex}`));
     return {
       assetKey: asset.assetKey,
       streamId: token,
@@ -324,16 +343,58 @@ class UnifiedMediaCacheService extends EventEmitter {
         width: part.width || null,
         height: part.height || null,
         url: makeUrl(`/stream/${token}/${part.index}`),
+        directUrl: makeDirectUrl(part.index),
         remote: false,
       })),
     };
   }
 
+  _evictExcessSessions() {
+    while (this.tokens.size > this.maxSessions) {
+      let evicted = false;
+      for (const candidate of this.tokens.keys()) {
+        if (!this.pinnedTokens.has(candidate)) {
+          this.tokens.delete(candidate);
+          evicted = true;
+          break;
+        }
+      }
+      if (!evicted) break;
+    }
+  }
+
   _cleanupTokens() {
     const now = Date.now();
     for (const [token, value] of this.tokens) {
-      if (value.expiresAt <= now) this.tokens.delete(token);
+      if (!this.pinnedTokens.has(token) && value.expiresAt <= now) {
+        this.tokens.delete(token);
+      }
     }
+  }
+
+  pinSession(token) {
+    const id = String(token || '');
+    if (!id) return false;
+    const entry = this.tokens.get(id) || this.viewSessions.get(id);
+    if (!entry) return false;
+    this.pinnedTokens.add(id);
+    entry.expiresAt = Math.max(entry.expiresAt || 0, Date.now() + this.sessionTtlMs);
+    return true;
+  }
+
+  unpinSession(token) {
+    const id = String(token || '');
+    this.pinnedTokens.delete(id);
+    return this.tokens.has(id) || this.viewSessions.has(id);
+  }
+
+  renewSession(token, ttlMs = this.sessionTtlMs) {
+    const id = String(token || '');
+    const entry = this.tokens.get(id) || this.viewSessions.get(id);
+    if (!entry) return null;
+    const duration = Math.max(60 * 1000, Number(ttlMs) || this.sessionTtlMs);
+    entry.expiresAt = Date.now() + duration;
+    return { token: id, expiresAt: entry.expiresAt };
   }
 
   async refresh(assetKey) {
@@ -380,7 +441,7 @@ class UnifiedMediaCacheService extends EventEmitter {
   _cleanupViewSessions() {
     const now = Date.now();
     for (const [id, session] of this.viewSessions) {
-      if (session.expiresAt <= now) this.viewSessions.delete(id);
+      if (!this.pinnedTokens.has(id) && session.expiresAt <= now) this.viewSessions.delete(id);
     }
   }
 
@@ -395,7 +456,15 @@ class UnifiedMediaCacheService extends EventEmitter {
     this._cleanupViewSessions();
     this.viewSessions.set(session.viewSessionId, session);
     while (this.viewSessions.size > this.maxSessions) {
-      this.viewSessions.delete(this.viewSessions.keys().next().value);
+      let evicted = false;
+      for (const candidate of this.viewSessions.keys()) {
+        if (!this.pinnedTokens.has(candidate)) {
+          this.viewSessions.delete(candidate);
+          evicted = true;
+          break;
+        }
+      }
+      if (!evicted) break;
     }
   }
 
@@ -512,9 +581,9 @@ class UnifiedMediaCacheService extends EventEmitter {
   }
 
   async _fetchTask(task) {
-    const { assetKey, partIndex, chunkIndex, signal = null } = task;
+    const { assetKey, partIndex, chunkIndex, signal = null, asset: preloadedAsset = null } = task;
     if (signal?.aborted) throw new TaskCancelledError();
-    const asset = await this._asset(assetKey);
+    const asset = preloadedAsset || await this._asset(assetKey);
     const part = asset.parts[partIndex];
     if (!part) throw new Error('媒体分段不存在。');
     const geometry = chunkGeometry(part.size, this.chunkSize, chunkIndex);
@@ -571,6 +640,7 @@ class UnifiedMediaCacheService extends EventEmitter {
       'User-Agent': USER_AGENT,
       Referer: `${source.client?.baseUrl || ''}/`,
       Accept: '*/*',
+      Connection: 'keep-alive',
       Range: `bytes=${geometry.start}-${geometry.end}`,
     };
     let request = null;
@@ -811,8 +881,9 @@ class UnifiedMediaCacheService extends EventEmitter {
     priority = 0,
     demand = true,
     signal = null,
+    asset: preloadedAsset = null,
   } = {}) {
-    const asset = await this._asset(assetKey);
+    const asset = preloadedAsset || await this._asset(assetKey);
     const part = asset.parts[partIndex];
     if (!part) throw new Error('媒体分段不存在。');
     const geometry = chunkGeometry(part.size, this.chunkSize, chunkIndex);
@@ -833,14 +904,14 @@ class UnifiedMediaCacheService extends EventEmitter {
       this.scheduler.prefetch(key, {
         assetKey,
         priority,
-        run: () => this._fetchTask({ assetKey, partIndex, chunkIndex }),
+        run: () => this._fetchTask({ assetKey, partIndex, chunkIndex, asset }),
       });
       return null;
     }
     const waiter = this.scheduler.scheduleDemand(key, {
       assetKey,
       priority,
-      run: () => this._fetchTask({ assetKey, partIndex, chunkIndex }),
+      run: () => this._fetchTask({ assetKey, partIndex, chunkIndex, asset }),
     });
     const onAbort = () => waiter.cancel();
     signal?.addEventListener('abort', onAbort, { once: true });
@@ -854,7 +925,7 @@ class UnifiedMediaCacheService extends EventEmitter {
     return buffer;
   }
 
-  async _prefetchWindow(assetKey, partIndex, chunkCount, currentChunk) {
+  async _prefetchWindow(assetKey, partIndex, chunkCount, currentChunk, partSize = null, asset = null) {
     if (this.rangeUnsupported.has(assetKey) || this.sequential.has(`${assetKey}:${partIndex}`)) return;
     const to = Math.min(chunkCount - 1, currentChunk + this.lookaheadChunks);
     const keep = [];
@@ -862,15 +933,21 @@ class UnifiedMediaCacheService extends EventEmitter {
       keep.push(this._chunkKey(assetKey, partIndex, index));
     }
     this.scheduler.setFocus(assetKey, keep);
+    let resolvedSize = partSize;
+    let resolvedAsset = asset;
     for (let index = currentChunk + 1; index <= to; index += 1) {
       const key = this._chunkKey(assetKey, partIndex, index);
       if (this.scheduler.tasks.has(key)) continue;
-      const geometry = chunkGeometry((await this._asset(assetKey)).parts[partIndex].size, this.chunkSize, index);
+      if (resolvedSize == null) {
+        resolvedAsset = resolvedAsset || await this._asset(assetKey);
+        resolvedSize = resolvedAsset.parts[partIndex].size;
+      }
+      const geometry = chunkGeometry(resolvedSize, this.chunkSize, index);
       if (await this.store.hasChunk(assetKey, partIndex, index, geometry.bytes)) continue;
       this.scheduler.prefetch(key, {
         assetKey,
         priority: 1,
-        run: () => this._fetchTask({ assetKey, partIndex, chunkIndex: index }),
+        run: () => this._fetchTask({ assetKey, partIndex, chunkIndex: index, asset: resolvedAsset }),
       });
     }
   }
@@ -900,10 +977,12 @@ class UnifiedMediaCacheService extends EventEmitter {
   async handleRequest(req, res, parsed) {
     this._requireReady();
     const match = /^\/stream\/([a-f0-9]{32,64})\/(\d+)$/.exec(parsed.pathname);
-    const token = match ? this.tokens.get(match[1]) : null;
+    const tokenId = match ? match[1] : '';
+    const token = match ? this.tokens.get(tokenId) : null;
     const assetKey = token?.assetKey;
-    if (!token || !assetKey || token.expiresAt <= Date.now()) {
-      if (token && token.expiresAt <= Date.now()) this.tokens.delete(match[1]);
+    const expired = token && !this.pinnedTokens.has(tokenId) && token.expiresAt <= Date.now();
+    if (!token || !assetKey || expired) {
+      if (expired) this.tokens.delete(tokenId);
       res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
       res.end('Stream session not found or expired');
       return;
@@ -948,6 +1027,7 @@ class UnifiedMediaCacheService extends EventEmitter {
           priority: 0,
           demand: true,
           signal: abort.signal,
+          asset,
         });
       } catch (error) {
         if (abort.signal.aborted || CANCELLED_CODES.has(error.code)) {
@@ -966,7 +1046,7 @@ class UnifiedMediaCacheService extends EventEmitter {
       // Only start look-ahead after the first chunk has proven that Range
       // works. Advertising several speculative Range requests to a server
       // that ignores Range would otherwise launch multiple full-file GETs.
-      await this._prefetchWindow(assetKey, partIndex, geometry.chunkCount, firstChunk);
+      await this._prefetchWindow(assetKey, partIndex, geometry.chunkCount, firstChunk, size, asset);
       const firstStart = firstChunk * this.chunkSize;
       const initialFrom = range.start - firstStart;
       const initialTo = Math.min(range.end, firstStart + this.chunkSize - 1) - firstStart + 1;
@@ -979,12 +1059,13 @@ class UnifiedMediaCacheService extends EventEmitter {
             priority: 0,
             demand: true,
             signal: abort.signal,
+            asset,
           });
         } catch (error) {
           if (!abort.signal.aborted) res.destroy();
           return;
         }
-        await this._prefetchWindow(assetKey, partIndex, geometry.chunkCount, chunkIndex);
+        await this._prefetchWindow(assetKey, partIndex, geometry.chunkCount, chunkIndex, size, asset);
         const chunkStart = chunkIndex * this.chunkSize;
         const from = Math.max(range.start, chunkStart) - chunkStart;
         const to = Math.min(range.end, chunkStart + this.chunkSize - 1) - chunkStart + 1;
@@ -1005,18 +1086,235 @@ class UnifiedMediaCacheService extends EventEmitter {
     }
   }
 
+  async handleDirectStream(req, res, tokenId, rawPartIndex) {
+    this._requireReady();
+    const id = String(tokenId || '');
+    const token = this.tokens.get(id);
+    const assetKey = token?.assetKey;
+    const expired = token && !this.pinnedTokens.has(id) && token.expiresAt <= Date.now();
+    if (!token || !assetKey || expired) {
+      if (expired) this.tokens.delete(id);
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Stream session not found or expired');
+      return;
+    }
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      res.writeHead(405, { 'Content-Type': 'text/plain; charset=utf-8', Allow: 'GET, HEAD, OPTIONS' });
+      res.end();
+      return;
+    }
+    if (this.activeRequests.get(assetKey) > 0) this.activeRequests.set(assetKey, this.activeRequests.get(assetKey) + 1);
+    else this.activeRequests.set(assetKey, 1);
+    try {
+      const asset = await this._asset(assetKey);
+      const partIndex = normalizedPartIndex(asset, rawPartIndex);
+      const part = asset.parts[partIndex];
+      const size = Number(part.size) || 0;
+      const range = parseRangeHeader(req.headers.range, size);
+      if (!size || range.invalid) {
+        res.writeHead(416, baseHeaders(0, { 'Content-Range': `bytes */${size}` }));
+        res.end();
+        return;
+      }
+      const expectedLength = range.end - range.start + 1;
+      const responseHeaders = baseHeaders(expectedLength, {
+        'Content-Type': 'video/mp4',
+        ...(range.partial ? { 'Content-Range': `bytes ${range.start}-${range.end}/${size}` } : {}),
+      });
+      if (req.method === 'HEAD') {
+        res.writeHead(range.partial ? 206 : 200, responseHeaders);
+        res.end();
+        return;
+      }
+      const abort = new AbortController();
+      const onClose = () => {
+        if (!res.writableEnded) abort.abort();
+      };
+      res.on('close', onClose);
+      try {
+        let lastError = null;
+        let routeRecovered = false;
+        let streamed = false;
+        for (let round = 0; round < 2 && !streamed; round += 1) {
+          let refreshed = false;
+          for (let attempt = 1; attempt <= 2; attempt += 1) {
+            if (abort.signal.aborted) return;
+            let request = null;
+            try {
+              const source = await this._ensureSource(assetKey);
+              const sourcePart = source.parts[partIndex];
+              if (!sourcePart || !sourcePart.remoteUrl) {
+                throw mediaError('媒体地址尚未解析，请稍后重试。', 'MEDIA_SOURCE_MISSING');
+              }
+              const headers = {
+                'User-Agent': USER_AGENT,
+                Referer: `${source.client?.baseUrl || ''}/`,
+                Accept: '*/*',
+                Connection: 'keep-alive',
+                ...(range.partial ? { Range: `bytes=${range.start}-${range.end}` } : {}),
+              };
+              const { response } = await openStream(sourcePart.remoteUrl, {
+                method: 'GET',
+                headers,
+                timeout: source.client?.timeout || 30000,
+                webvpn: source.client?.webvpn || null,
+                onRequest: (upstreamRequest) => {
+                  request = upstreamRequest;
+                  const onAbort = () => {
+                    try { upstreamRequest.destroy(new TaskCancelledError()); } catch { /* ignore */ }
+                  };
+                  if (abort.signal.aborted) onAbort();
+                  else abort.signal.addEventListener('abort', onAbort, { once: true });
+                },
+              });
+              const status = response.statusCode || 0;
+              if (SIGNED_URL_CODES.has(status) || status === 416) {
+                response.resume();
+                if (!refreshed) {
+                  refreshed = true;
+                  await this.refresh(assetKey);
+                  continue;
+                }
+                throw mediaError(`视频服务器拒绝访问（HTTP ${status}）。`, 'MEDIA_SIGNED_URL_EXPIRED');
+              }
+              if (status !== 200 && status !== 206) {
+                response.resume();
+                const error = mediaError(`视频服务器返回 HTTP ${status}。`, status >= 500 ? 'MEDIA_UPSTREAM_TEMPORARY' : 'MEDIA_HTTP_ERROR');
+                error.httpStatus = status;
+                throw error;
+              }
+              let skipBytes = 0;
+              let remainingBytes = expectedLength;
+              if (status === 200 && range.partial) {
+                skipBytes = range.start;
+              } else if (status === 206) {
+                const contentRange = String(response.headers['content-range'] || '');
+                const crMatch = /^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/i.exec(contentRange.trim());
+                if (crMatch) {
+                  const crStart = Number(crMatch[1]);
+                  if (crStart !== range.start) {
+                    response.resume();
+                    throw mediaError('视频服务器返回的分段起始位置不一致。', 'MEDIA_BAD_RANGE');
+                  }
+                }
+              }
+              if (res.destroyed || abort.signal.aborted) {
+                if (request && !request.destroyed) request.destroy();
+                return;
+              }
+              res.writeHead(range.partial ? 206 : 200, responseHeaders);
+              streamed = true;
+              try {
+                for await (const incoming of response) {
+                  if (abort.signal.aborted || res.destroyed) {
+                    if (request && !request.destroyed) request.destroy();
+                    return;
+                  }
+                  let chunk = incoming;
+                  if (skipBytes > 0) {
+                    if (chunk.length <= skipBytes) {
+                      skipBytes -= chunk.length;
+                      continue;
+                    }
+                    chunk = chunk.subarray(skipBytes);
+                    skipBytes = 0;
+                  }
+                  if (chunk.length > remainingBytes) {
+                    chunk = chunk.subarray(0, remainingBytes);
+                  }
+                  if (chunk.length > 0) {
+                    if (!(await this._writeBuffer(res, chunk))) {
+                      if (request && !request.destroyed) request.destroy();
+                      return;
+                    }
+                    remainingBytes -= chunk.length;
+                  }
+                  if (remainingBytes <= 0) {
+                    if (request && !request.destroyed) request.destroy();
+                    break;
+                  }
+                }
+              } catch (streamError) {
+                if (request && !request.destroyed) request.destroy();
+                if (!abort.signal.aborted && !res.writableEnded) res.destroy();
+                return;
+              }
+              if (!res.writableEnded) res.end();
+              return;
+            } catch (error) {
+              if (request && !request.destroyed) request.destroy();
+              if (streamed || abort.signal.aborted || CANCELLED_CODES.has(error.code)) {
+                if (!res.writableEnded && !res.destroyed) res.destroy();
+                return;
+              }
+              lastError = error;
+              if (error.code === 'MEDIA_SOURCE_CHANGED' || error.code === 'MEDIA_SIZE_UNKNOWN') {
+                break;
+              }
+              if (attempt < 2) {
+                await sleep(300, abort.signal).catch(() => {});
+              }
+            }
+          }
+          if (!streamed && !routeRecovered && this.onTransportFailure && round === 0) {
+            routeRecovered = true;
+            let recovered = false;
+            try {
+              recovered = await this.onTransportFailure({ assetKey, error: lastError });
+            } catch {
+              recovered = false;
+            }
+            if (recovered) {
+              await this.refresh(assetKey);
+              continue;
+            }
+          }
+          break;
+        }
+        if (!streamed && !res.headersSent) {
+          const status = lastError?.code === 'MEDIA_SIGNED_URL_EXPIRED' ? 401 : 502;
+          res.writeHead(status, { 'Content-Type': 'text/plain; charset=utf-8' });
+          res.end(lastError?.message || '媒体直连取流失败。');
+        }
+      } finally {
+        res.off('close', onClose);
+      }
+    } catch (error) {
+      if (!res.headersSent) {
+        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end(error.message || '媒体资源不存在。');
+      } else if (!res.writableEnded) {
+        res.destroy();
+      }
+    } finally {
+      const active = (this.activeRequests.get(assetKey) || 1) - 1;
+      if (active > 0) this.activeRequests.set(assetKey, active);
+      else this.activeRequests.delete(assetKey);
+    }
+  }
+
   async fill(assetKey, { priority = 2 } = {}) {
     this._requireReady();
     const asset = await this._asset(assetKey);
     if (!asset.parts.length) throw new Error('媒体资源没有分段。');
     await this._ensureSource(assetKey);
-    const missing = [];
+    const candidates = [];
     for (const part of asset.parts) {
       const geometry = chunkGeometry(part.size, this.chunkSize, 0);
       for (let chunkIndex = 0; chunkIndex < geometry.chunkCount; chunkIndex += 1) {
         const chunk = chunkGeometry(part.size, this.chunkSize, chunkIndex);
-        if (await this.store.hasChunk(assetKey, part.index, chunkIndex, chunk.bytes)) continue;
-        missing.push({ partIndex: part.index, chunkIndex });
+        candidates.push({ partIndex: part.index, chunkIndex, bytes: chunk.bytes });
+      }
+    }
+    const missing = [];
+    const CHECK_BATCH = 32;
+    for (let offset = 0; offset < candidates.length; offset += CHECK_BATCH) {
+      const slice = candidates.slice(offset, offset + CHECK_BATCH);
+      const exists = await Promise.all(
+        slice.map((item) => this.store.hasChunk(assetKey, item.partIndex, item.chunkIndex, item.bytes)),
+      );
+      for (let i = 0; i < slice.length; i += 1) {
+        if (!exists[i]) missing.push({ partIndex: slice[i].partIndex, chunkIndex: slice[i].chunkIndex });
       }
     }
     if (missing.length) {
@@ -1025,15 +1323,16 @@ class UnifiedMediaCacheService extends EventEmitter {
       // probe has started the single sequential filler and the rest are just
       // waiters on that response.
       const first = missing.shift();
-      await this._ensureChunk(assetKey, first.partIndex, first.chunkIndex, { priority, demand: true });
+      await this._ensureChunk(assetKey, first.partIndex, first.chunkIndex, { priority, demand: true, asset });
       if (this.rangeUnsupported.has(assetKey) || [...this.sequential.keys()].some((key) => key.startsWith(`${assetKey}:`))) {
         for (const item of missing) {
-          await this._ensureChunk(assetKey, item.partIndex, item.chunkIndex, { priority, demand: true });
+          await this._ensureChunk(assetKey, item.partIndex, item.chunkIndex, { priority, demand: true, asset });
         }
       } else {
         await Promise.all(missing.map((item) => this._ensureChunk(assetKey, item.partIndex, item.chunkIndex, {
           priority,
           demand: true,
+          asset,
         })));
       }
     }
@@ -1138,25 +1437,152 @@ class UnifiedMediaCacheService extends EventEmitter {
     }
     await this.store.removeAsset(assetKey);
     await this.repository.removeMediaAsset(assetKey);
+    this.releasedAssets.delete(assetKey);
     this.sources.delete(assetKey);
     this.rangeUnsupported.delete(assetKey);
     return true;
+  }
+
+  _effectiveRetention(asset) {
+    if (asset?.retention && ['ephemeral', 'pinned', 'exported'].includes(asset.retention)) {
+      return asset.retention;
+    }
+    if (asset?.pinned) return 'pinned';
+    if (asset?.exportedPath) return 'exported';
+    return 'ephemeral';
+  }
+
+  async setRetention(assetKey, retention) {
+    this._requireReady();
+    const key = String(assetKey || '');
+    const level = String(retention || '');
+    if (!['ephemeral', 'pinned', 'exported'].includes(level)) {
+      throw new Error(`无效的缓存保留策略：${level}`);
+    }
+    const asset = await this._asset(key);
+    const pinned = level === 'pinned';
+    if (typeof this.repository.updateMediaAssetRetention === 'function') {
+      return this.repository.updateMediaAssetRetention(key, level, {
+        pinned,
+        updatedAt: new Date().toISOString(),
+      });
+    }
+    return this.repository.setMediaAssetState(key, asset.state || 'ready', {
+      pinned,
+      retention: level,
+      updatedAt: new Date().toISOString(),
+    });
+  }
+
+  async markExported(assetKey, exportedPath, { releaseChunks = false } = {}) {
+    this._requireReady();
+    const key = String(assetKey || '');
+    if (!exportedPath) throw new Error('缺少导出文件路径。');
+    const resolvedPath = path.resolve(String(exportedPath));
+    const asset = await this._asset(key);
+    const updatedAt = new Date().toISOString();
+    const updated = typeof this.repository.updateMediaAssetRetention === 'function'
+      ? await this.repository.updateMediaAssetRetention(key, 'exported', {
+        pinned: false,
+        exportedPath: resolvedPath,
+        updatedAt,
+      })
+      : await this.repository.setMediaAssetState(key, asset.state || 'complete', {
+        pinned: false,
+        retention: 'exported',
+        exportedPath: resolvedPath,
+        updatedAt,
+      });
+    if (releaseChunks) {
+      if ((this.activeRequests.get(key) || 0) > 0 || this.scheduler.isActiveAsset(key)
+        || [...this.sequential.keys()].some((mapKey) => mapKey.startsWith(`${key}:`))) {
+        throw new Error('媒体正在播放或缓存，暂时不能释放分块。');
+      }
+      await this.store.removeAsset(key);
+      this.releasedAssets.add(key);
+    }
+    return updated;
+  }
+
+  async _assetByteMetrics(asset, retention = this._effectiveRetention(asset)) {
+    const key = asset.assetKey;
+    if (this.releasedAssets.has(key)) {
+      return { bytes: 0, chunkCount: 0 };
+    }
+    if (typeof this.repository.listCompletedChunks === 'function') {
+      const rows = await this.repository.listCompletedChunks(key);
+      if (!Array.isArray(rows) || rows.length === 0) {
+        return { bytes: 0, chunkCount: 0 };
+      }
+      if (retention === 'exported') {
+        try {
+          await fsp.access(this.store.assetDir(key));
+        } catch (error) {
+          if (error && error.code === 'ENOENT') {
+            this.releasedAssets.add(key);
+            return { bytes: 0, chunkCount: 0 };
+          }
+          throw error;
+        }
+      }
+      let bytes = 0;
+      for (let i = 0; i < rows.length; i += 1) bytes += Number(rows[i].bytes) || 0;
+      return { bytes, chunkCount: rows.length };
+    }
+    return { bytes: await this.store.assetBytes(key), chunkCount: 0 };
+  }
+
+  async getStorageSummary() {
+    this._requireReady();
+    const assets = (await this.repository.listMediaAssets() || [])
+      .filter((asset) => asset && asset.state !== 'removed');
+    let totalBytes = 0;
+    let pinnedCount = 0;
+    let exportedCount = 0;
+    let ephemeralCount = 0;
+    let chunkCount = 0;
+    for (const asset of assets) {
+      const retention = this._effectiveRetention(asset);
+      if (retention === 'pinned') pinnedCount += 1;
+      else if (retention === 'exported') exportedCount += 1;
+      else ephemeralCount += 1;
+      const metrics = await this._assetByteMetrics(asset, retention);
+      totalBytes += metrics.bytes;
+      chunkCount += metrics.chunkCount;
+    }
+    return {
+      cacheDir: this.cacheRoot,
+      totalBytes,
+      assetCount: assets.length,
+      pinnedCount,
+      exportedCount,
+      ephemeralCount,
+      chunkCount,
+    };
   }
 
   async evict({ maxBytes }) {
     this._requireReady();
     const limit = Math.max(0, Number(maxBytes) || 0);
     const assets = (await this.repository.listMediaAssets())
-      .filter((asset) => !asset.pinned && !asset.exportedPath)
+      .filter((asset) => {
+        const retention = this._effectiveRetention(asset);
+        return !asset.pinned && !asset.exportedPath && retention === 'ephemeral';
+      })
       .sort((a, b) => String(a.updatedAt || '').localeCompare(String(b.updatedAt || '')));
     const removed = [];
+    const bytesByKey = new Map();
     let total = 0;
-    for (const asset of assets) total += await this.store.assetBytes(asset.assetKey);
+    for (const asset of assets) {
+      const { bytes } = await this._assetByteMetrics(asset, 'ephemeral');
+      bytesByKey.set(asset.assetKey, bytes);
+      total += bytes;
+    }
     for (const asset of assets) {
       if (total <= limit) break;
       if ((this.activeRequests.get(asset.assetKey) || 0) > 0 || this.scheduler.isActiveAsset(asset.assetKey)
-        || this.sequential.has(`${asset.assetKey}:0`)) continue;
-      const bytes = await this.store.assetBytes(asset.assetKey);
+        || [...this.sequential.keys()].some((key) => key.startsWith(`${asset.assetKey}:`))) continue;
+      const bytes = bytesByKey.get(asset.assetKey) || 0;
       try {
         await this.removeAsset(asset.assetKey);
         total -= bytes;
@@ -1166,6 +1592,32 @@ class UnifiedMediaCacheService extends EventEmitter {
       }
     }
     return { removed, totalBytes: total };
+  }
+
+  pauseConsumer(assetKey, consumerId = 'default') {
+    this._requireReady();
+    const key = String(assetKey || '');
+    const cid = String(consumerId || 'default');
+    let consumers = this.pausedConsumers.get(key);
+    if (!consumers) {
+      consumers = new Set();
+      this.pausedConsumers.set(key, consumers);
+    }
+    consumers.add(cid);
+    const result = this.pauseAsset(key);
+    return { paused: true, consumerCount: consumers.size, ...result };
+  }
+
+  resumeConsumer(assetKey, consumerId = 'default') {
+    this._requireReady();
+    const key = String(assetKey || '');
+    const cid = String(consumerId || 'default');
+    const consumers = this.pausedConsumers.get(key);
+    if (!consumers) return { paused: false, consumerCount: 0 };
+    consumers.delete(cid);
+    const remaining = consumers.size;
+    if (remaining === 0) this.pausedConsumers.delete(key);
+    return { paused: remaining > 0, consumerCount: remaining };
   }
 
   pauseAsset(assetKey) {
@@ -1206,6 +1658,10 @@ class UnifiedMediaCacheService extends EventEmitter {
     for (const filler of this.sequential.values()) filler.controller.abort();
     this.sequential.clear();
     this.tokens.clear();
+    this.pinnedTokens.clear();
+    this.pausedConsumers.clear();
+    this._assetLoads.clear();
+    this.releasedAssets.clear();
     this.sources.clear();
     this.resolvedPlans.clear();
     this.viewSessions.clear();
