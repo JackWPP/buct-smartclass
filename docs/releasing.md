@@ -151,6 +151,7 @@ npm run dist:mac
 
 - 仅支持 macOS 13+ Apple Silicon，不生成 Intel/Universal 包。
 - `scripts/fetch-mac-media-tools.sh` 校验固定版本 FFmpeg/FFprobe，并生成许可证、源码提供说明和版本文件。
+- `pack:mac` / `dist:mac` 结束后会运行 `scripts/verify-macos-package.mjs`，确认 TinyASR、SenseVoice 原生依赖和媒体工具都在包内。
 - DMG/ZIP 由维护者本地保存、校验和分发；Windows 构建机上的 Release 不包含这些资产。
 - 默认 ad-hoc、未公证配置仍保留；正式签名、Hardened Runtime 和公证需要维护者本地 Apple 凭据与实际验收。
 

@@ -1,19 +1,33 @@
 'use strict';
 
+const os = require('node:os');
 const path = require('node:path');
 const { fork, spawn } = require('node:child_process');
 
+function unpackedPath(target) {
+  return String(target || '').replace(`${path.sep}app.asar${path.sep}`, `${path.sep}app.asar.unpacked${path.sep}`);
+}
+
 function setChildPriority(pid) {
-  if (process.platform !== 'win32' || !Number.isInteger(Number(pid))) return;
+  const childPid = Number(pid);
+  if (!Number.isInteger(childPid)) return;
+  if (process.platform === 'win32') {
+    try {
+      const child = spawn('powershell.exe', [
+        '-NoProfile', '-NonInteractive', '-Command',
+        `try { (Get-Process -Id ${childPid}).PriorityClass = [System.Diagnostics.ProcessPriorityClass]::BelowNormal } catch {}`,
+      ], { windowsHide: true, stdio: 'ignore' });
+      child.on('error', () => {});
+      child.unref();
+    } catch {
+      // Process priority is best-effort; each engine enforces its own thread limit.
+    }
+    return;
+  }
   try {
-    const child = spawn('powershell.exe', [
-      '-NoProfile', '-NonInteractive', '-Command',
-      `try { (Get-Process -Id ${Number(pid)}).PriorityClass = [System.Diagnostics.ProcessPriorityClass]::BelowNormal } catch {}`,
-    ], { windowsHide: true, stdio: 'ignore' });
-    child.on('error', () => {});
-    child.unref();
+    os.setPriority(childPid, os.constants.priority.PRIORITY_BELOW_NORMAL);
   } catch {
-    // Process priority is best-effort; each engine enforces its own thread limit.
+    // macOS/Linux priority is best-effort; workers also lower their own priority.
   }
 }
 
@@ -24,8 +38,7 @@ class SenseVoiceSidecar {
   }
 
   transcribe(inputPath, { signal = null, onProgress = null } = {}) {
-    const workerPath = (this.workerPath || path.join(__dirname, 'sensevoice-worker.js'))
-      .replace(`${path.sep}app.asar${path.sep}`, `${path.sep}app.asar.unpacked${path.sep}`);
+    const workerPath = unpackedPath(this.workerPath || path.join(__dirname, 'sensevoice-worker.js'));
     return new Promise((resolve, reject) => {
       const child = fork(workerPath, [JSON.stringify(this.options)], { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
       this.setPriority(child.pid);
@@ -73,4 +86,4 @@ class SenseVoiceSidecar {
   }
 }
 
-module.exports = { SenseVoiceSidecar, setChildPriority };
+module.exports = { SenseVoiceSidecar, setChildPriority, unpackedPath };

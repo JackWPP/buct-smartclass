@@ -126,7 +126,7 @@
 ### 📦 开箱即用的交付
 
 - **Windows 10/11 x64（当前源码）**：主产物为单文件 portable EXE，双击运行，内置 Electron + FFmpeg + FFprobe；绿色 ZIP 作为 TEMP 受限环境的回退。两种形态都包含完整 ASR 执行依赖，模型按需下载。
-- **macOS Apple Silicon（v0.5.0）**：通过 `npm run dist:mac` 在本地生成 `BUCT-SmartClass-0.5.0-macOS-arm64.dmg` 与 `.zip`，面向 macOS 13+ arm64；内置 Electron 与 FFmpeg/FFprobe 9.1（GPLv3）。GitHub 不再构建 macOS，签名、公证和分发由维护者本地完成。
+- **macOS Apple Silicon（v0.6.0）**：通过 `npm run dist:mac` 在本地生成 `BUCT-SmartClass-0.6.0-macOS-arm64.dmg` 与 `.zip`，面向 macOS 13+ arm64；内置 Electron、FFmpeg/FFprobe 9.1（GPLv3），以及 TinyASR / SenseVoice 所需的解包运行时。GitHub 不再构建 macOS，签名、公证和分发由维护者本地完成。
 - **Agent Skill**：标准 `SKILL.md` + CLI 参考 + 后台扫码/只读校验脚本 + 幂等安装器；安装到 `~/.agents/skills/buct-smartclass` 即可被发现。
 - **许可证透明**：原创代码/文档采用 MITNC-1.0；第三方组件许可文本随仓库与 Release 分发。
 
@@ -140,9 +140,9 @@
 2. portable 每次启动解包到 TEMP 的独立目录，正常退出时清理；数据保存在独立的 Electron `userData`。TEMP 不可写或不可执行时，改用同版本绿色 ZIP，完整解压后双击根目录 **`BUCT-SmartClass.exe`**。
 3. 不要直接运行绿色目录或 TEMP 中的 `BUCT-SmartClass-Electron.exe`。TEMP 要求、双实例修复、实际验收和签名说明见 [Windows 启动、发布与签名说明](docs/windows-startup.md)。
 
-**macOS 13+ Apple Silicon（v0.5.0）**
+**macOS 13+ Apple Silicon（v0.6.0）**
 
-1. 在 macOS arm64 上执行 `cd desktop && npm ci && npm run dist:mac`，生成 `release/BUCT-SmartClass-0.5.0-macOS-arm64.dmg` 与 `.zip`；GitHub Release 不再提供 macOS 资产。
+1. 在 macOS arm64 上执行 `cd desktop && npm ci && npm run dist:mac`，生成 `release/BUCT-SmartClass-0.6.0-macOS-arm64.dmg` 与 `.zip`；GitHub Release 不再提供 macOS 资产。
 2. 打开 DMG，将 `BUCT SmartClass.app` 拖入“应用程序”；首次启动若被 Gatekeeper 拦截：
    - macOS 13 / 14：在“应用程序”中右键点击应用 →“打开”→ 再次确认“打开”。
    - macOS 15 及以上：打开“系统设置 → 隐私与安全性”，在“已阻止打开”处点击“仍要打开”。
@@ -164,7 +164,7 @@ npm install
 npm start
 
 # macOS 发布包（arm64；先自动下载并校验固定版本的 FFmpeg/FFprobe）
-npm run dist:mac   # -> ../release/BUCT-SmartClass-0.5.0-macOS-arm64.dmg + .zip
+npm run dist:mac   # -> ../release/BUCT-SmartClass-0.6.0-macOS-arm64.dmg + .zip
 
 # Windows 一键构建（依赖 + 测试 + EXE/ZIP + 真实功能验收 + SHA-256）
 npm run release:win   # -> ..\release\BUCT-SmartClass-<version>-portable.exe + 绿色 ZIP

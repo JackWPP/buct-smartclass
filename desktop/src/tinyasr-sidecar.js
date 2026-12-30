@@ -1,7 +1,7 @@
 'use strict';
 
 const path = require('node:path');
-const { SenseVoiceSidecar } = require('./sensevoice-sidecar');
+const { SenseVoiceSidecar, unpackedPath } = require('./sensevoice-sidecar');
 
 function segmentsFromWords(words) {
   const segments = [];
@@ -35,9 +35,8 @@ class TinyAsrSidecar extends SenseVoiceSidecar {
   }
 
   transcribe(inputPath, options = {}) {
-    this.options.runtimeDir = path.join(__dirname, '..', 'vendor', 'tinyasr')
-      .replace(`${path.sep}app.asar${path.sep}`, `${path.sep}app.asar.unpacked${path.sep}`);
-    this.workerPath = path.join(__dirname, 'tinyasr-worker.js');
+    this.options.runtimeDir = unpackedPath(path.join(__dirname, '..', 'vendor', 'tinyasr'));
+    this.workerPath = unpackedPath(path.join(__dirname, 'tinyasr-worker.js'));
     return super.transcribe(inputPath, options);
   }
 }
