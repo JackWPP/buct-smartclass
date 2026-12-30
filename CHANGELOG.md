@@ -6,7 +6,7 @@
 
 ### Added
 
-- 新增“打开的书本 + 播放按钮”矢量标识、合成双视角与复习截图、小红书/朋友圈宣传图及 README 横幅，提供 `render-brand.mjs`、`capture-promo.mjs`、`render-promo.mjs` 串行生成流程和分享文案；采用无二维码布局。
+- 新增“打开的书本 + 播放按钮”矢量标识、合成双视角与复习截图、六页小红书连载、朋友圈宣传图及 README 横幅，提供 `render-brand.mjs`、`capture-promo.mjs`、`capture-cli-promo.mjs`、`render-promo.mjs` 串行生成流程和分享文案；采用无二维码布局。CLI 页使用真实 `sc study list/export` 输出和实际生成的 Markdown 展示 Agent 知识库。
 
 ### Changed
 

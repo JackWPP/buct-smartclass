@@ -1,0 +1,233 @@
+{
+  "title": "数据结构 · 树与图",
+  "overview": "用两个视角理解树的遍历，再把重点变成可以回跳、可以自测的复习资料。",
+  "keyPoints": [
+    "先序遍历先访问根节点",
+    "中序遍历适合检查有序结构",
+    "将算法步骤与课件帧关联复习"
+  ],
+  "keyPointItems": [
+    {
+      "text": "先序遍历先访问根节点",
+      "evidence": [
+        "T001"
+      ]
+    },
+    {
+      "text": "中序遍历适合检查有序结构",
+      "evidence": [
+        "T002"
+      ]
+    },
+    {
+      "text": "将算法步骤与课件帧关联复习",
+      "evidence": [
+        "F001",
+        "T003"
+      ]
+    }
+  ],
+  "sections": [
+    {
+      "title": "先序遍历：从根节点开始",
+      "summary": "先访问根节点，再访问左子树与右子树，用访问顺序理解递归过程。",
+      "start": "0:00",
+      "end": "0:04",
+      "startMs": 0,
+      "endMs": 4000,
+      "evidence": [
+        "F001",
+        "T001"
+      ],
+      "verified": true
+    },
+    {
+      "title": "中序遍历：左、根、右",
+      "summary": "先访问左子树，再访问根节点，最后访问右子树，并将讲解与课件顺序对应。",
+      "start": "0:04",
+      "end": "0:08",
+      "startMs": 4000,
+      "endMs": 8000,
+      "evidence": [
+        "F002",
+        "T002"
+      ],
+      "verified": true
+    },
+    {
+      "title": "用对照加深记忆",
+      "summary": "把节点顺序与课件中的图示一一对照，形成可回跳的复习路径。",
+      "start": "0:08",
+      "end": "0:12",
+      "startMs": 8000,
+      "endMs": 12000,
+      "evidence": [
+        "T003"
+      ],
+      "verified": true
+    }
+  ],
+  "terms": [
+    {
+      "term": "树的高度",
+      "explanation": "从根节点到最远叶子节点的边数。"
+    }
+  ],
+  "questions": [
+    "先序遍历首先访问哪个节点？",
+    "中序遍历的访问顺序是什么？"
+  ],
+  "questionItems": [
+    {
+      "question": "先序遍历首先访问哪个节点？",
+      "answer": "首先访问根节点，然后依次访问左子树和右子树。",
+      "evidence": [
+        "T001"
+      ]
+    },
+    {
+      "question": "中序遍历的访问顺序是什么？",
+      "answer": "左子树 → 根节点 → 右子树。",
+      "evidence": [
+        "F002",
+        "T002"
+      ]
+    }
+  ],
+  "transcript": {
+    "engine": "demo",
+    "timePrecision": "segment",
+    "segments": [
+      {
+        "id": "T001",
+        "startMs": 0,
+        "endMs": 4000,
+        "start": 0,
+        "end": 4,
+        "text": "先序遍历先访问根节点，再依次访问左子树和右子树。"
+      },
+      {
+        "id": "T002",
+        "startMs": 4000,
+        "endMs": 8000,
+        "start": 4,
+        "end": 8,
+        "text": "中序遍历先访问左子树，再访问根节点，最后访问右子树。"
+      },
+      {
+        "id": "T003",
+        "startMs": 8000,
+        "endMs": 12000,
+        "start": 8,
+        "end": 12,
+        "text": "把遍历过程与课件中的节点顺序对照，更容易发现理解偏差。"
+      }
+    ]
+  },
+  "evidence": [
+    {
+      "id": "F001",
+      "kind": "frame",
+      "time": 0,
+      "end": 4,
+      "label": "先序遍历示意图"
+    },
+    {
+      "id": "F002",
+      "kind": "frame",
+      "time": 4,
+      "end": 8,
+      "label": "中序遍历示意图"
+    },
+    {
+      "id": "T001",
+      "kind": "transcript",
+      "time": 0,
+      "end": 4,
+      "startMs": 0,
+      "endMs": 4000
+    },
+    {
+      "id": "T002",
+      "kind": "transcript",
+      "time": 4,
+      "end": 8,
+      "startMs": 4000,
+      "endMs": 8000
+    },
+    {
+      "id": "T003",
+      "kind": "transcript",
+      "time": 8,
+      "end": 12,
+      "startMs": 8000,
+      "endMs": 12000
+    }
+  ],
+  "limitations": "",
+  "meta": {
+    "model": "功能演示",
+    "frameCount": 2,
+    "transcriptUsed": true,
+    "createdAt": "2026-12-30T11:07:56.731Z"
+  },
+  "mindmap": {
+    "title": "树的遍历",
+    "children": [
+      {
+        "title": "先序遍历",
+        "startMs": 0,
+        "evidence": [
+          "T001"
+        ],
+        "children": [
+          {
+            "title": "根节点"
+          },
+          {
+            "title": "左子树"
+          },
+          {
+            "title": "右子树"
+          }
+        ]
+      },
+      {
+        "title": "中序遍历",
+        "startMs": 4000,
+        "evidence": [
+          "T002"
+        ],
+        "children": [
+          {
+            "title": "左子树"
+          },
+          {
+            "title": "根节点"
+          },
+          {
+            "title": "右子树"
+          }
+        ]
+      },
+      {
+        "title": "复习路径",
+        "startMs": 8000,
+        "evidence": [
+          "T003"
+        ],
+        "children": [
+          {
+            "title": "双视角"
+          },
+          {
+            "title": "原句回跳"
+          },
+          {
+            "title": "自测导出"
+          }
+        ]
+      }
+    ]
+  }
+}

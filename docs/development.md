@@ -347,12 +347,14 @@ Skill 辅助脚本新增/修改后至少执行一次 PowerShell 语法解析（`
 node scripts/render-brand.mjs
 # 在隔离数据目录中用 0.6.0 实际界面捕获播放器、复习问答和真实 FFmpeg 证据
 node scripts/capture-promo.mjs
+# 真实 CLI 查询、导出和知识库截图
+node scripts/capture-cli-promo.mjs
 # 合成宣传图
 node scripts/render-promo.mjs
 node scripts/render-promo.mjs --only xiaohongshu-01-cover
 ```
 
-`render-brand.mjs` 生成“打开的书本 + 播放按钮”矢量标识，并同步 `docs/assets/icon.png`、`desktop/assets/icon.png` 与 `desktop/assets/icon.ico`。`capture-promo.mjs` 使用合成课程和明确标注的复习示例，验证双视角视频解码、0.6.0 页面、问答状态与证据图片，不复用旧课程截图或真实账号。`render-promo.mjs` 输出 README 横幅、两张 1242×1656 小红书竖版图和两张 1080×1080 朋友圈方图，不包含二维码。使用项目已有 Electron 与系统字体，不需要 Pillow；每张图在独立进程中串行渲染，并检查文字溢出、截图与页脚重叠。生成后仍须逐张人工检查。
+`render-brand.mjs` 生成“打开的书本 + 播放按钮”矢量标识，并同步 `docs/assets/icon.png`、`desktop/assets/icon.png` 与 `desktop/assets/icon.ico`。`capture-promo.mjs` 使用合成课程和明确标注的复习示例，验证双视角视频解码、0.6.0 页面、收藏标签、下载状态、问答、思维导图与证据图片，不复用旧课程截图或真实账号；思维导图截图会等待布局稳定，避免把过渡中的节点重叠带入素材。`capture-cli-promo.mjs` 实际执行 `sc study list` 与 `sc study export`，保存真实 Markdown 和统计输出；系统不允许原生窗口捕获时，使用相同真实输出渲染终端风格图片，并明确标注。`render-promo.mjs` 输出 README 横幅、六页 1242×1656 小红书连载和两张 1080×1080 朋友圈方图，不包含二维码。使用项目已有 Electron 与系统字体，不需要 Pillow；每张图在独立进程中串行渲染，并检查文字溢出、截图与页脚重叠。生成后仍须逐张人工检查。
 
 旧版合成图仍可通过 CDP 注入合成课程/收藏/任务后捕获。不要把含真实登录态的 `artifacts/` 或测试 data-dir 提交进仓库。
 

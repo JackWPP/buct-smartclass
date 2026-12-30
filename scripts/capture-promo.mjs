@@ -10,7 +10,6 @@ import { createRequire } from 'node:module';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const require = createRequire(path.join(root, 'desktop', 'package.json'));
-const { buildMindmap } = require('./src/study-document');
 const buildDir = path.join(root, 'desktop', 'build', 'promo-brand');
 const dataDir = path.join(buildDir, 'data');
 const sourceDir = path.join(root, 'docs', 'assets', 'promo', 'sources');
@@ -68,7 +67,16 @@ const result = {
   limitations: '',
   meta: { model: '功能演示', frameCount: 2, transcriptUsed: true, createdAt },
 };
-result.mindmap = buildMindmap(result, result.title);
+result.mindmap = {
+  title: '树的遍历',
+  children: [
+    { title: '先序遍历', startMs: 0, evidence: ['T001'], children: [{ title: '根节点' }, { title: '左子树' }, { title: '右子树' }] },
+    { title: '中序遍历', startMs: 4000, evidence: ['T002'], children: [{ title: '左子树' }, { title: '根节点' }, { title: '右子树' }] },
+    { title: '复习路径', startMs: 8000, evidence: ['T003'], children: [{ title: '双视角' }, { title: '原句回跳' }, { title: '自测导出' }] },
+  ],
+};
+await fsPromises.mkdir(sourceDir, { recursive: true });
+await fsPromises.writeFile(path.join(sourceDir, 'summary.json'), JSON.stringify(result, null, 2), 'utf8');
 
 const videoPath = path.join(buildDir, 'media', 'F001.mp4');
 const videoSize = fs.statSync(videoPath).size;
@@ -82,7 +90,23 @@ const task = {
   error: null, errorCode: null, warning: null,
 };
 fs.mkdirSync(path.join(dataDir, 'data'), { recursive: true });
-fs.writeFileSync(path.join(dataDir, 'data', 'downloads.json'), JSON.stringify([task], null, 2), 'utf8');
+const extraTasks = [
+  ['tree-traversal-02', '树与图 · 第 2 讲', 'paused', 0.64],
+  ['tree-properties-03', '二叉树性质 · 第 3 讲', 'paused', 0.38],
+  ['graph-basics-04', '图的基本概念 · 第 4 讲', 'completed', 1],
+  ['review-checklist-05', '复习清单 · 第 1 讲', 'failed', 0.27],
+].map(([id, title, state, overall]) => ({
+  ...task,
+  id, newId: `promo-${id}`, title, state,
+  course: { ...task.course, NewID: `promo-${id}`, Title: title },
+  primary: state === 'completed' ? videoPath : null,
+  files: state === 'completed' ? [videoPath] : [],
+  size: Math.round(videoSize * overall),
+  progress: { ...task.progress, overall, downloaded: Math.round(videoSize * overall), speed: 0, eta: state === 'paused' ? 96 : 0 },
+  error: state === 'failed' ? '网络连接中断，已保留当前进度。' : null,
+  errorCode: state === 'failed' ? 'NETWORK_ERROR' : null,
+}));
+fs.writeFileSync(path.join(dataDir, 'data', 'downloads.json'), JSON.stringify([task, ...extraTasks], null, 2), 'utf8');
 
 const listener = net.createServer();
 await new Promise((resolve) => listener.listen(0, '127.0.0.1', resolve));
@@ -271,6 +295,96 @@ try {
     if (document.querySelector('#screenshotBackdrop').classList.contains('hidden')) throw new Error('证据弹窗未显示');
   })()`);
   captures.push(await capture('evidence'));
+
+  const courses = [
+    { ...item.course, NewID: courseId, Title: '树的遍历 · 第 1 讲', Teachers: '合成教师', Duration: 3600, StartTime: '2026-12-20 08:00', ClassRoomName: '示范教室' },
+    { NewID: 'tree-traversal-02', Title: '树与图 · 第 2 讲', CourseName: '数据结构', Teachers: '合成教师', Duration: 4200, StartTime: '2026-12-22 08:00', ClassRoomName: '示范教室' },
+    { NewID: 'graph-basics-04', Title: '图的基本概念 · 第 4 讲', CourseName: '数据结构', Teachers: '合成教师', Duration: 3900, StartTime: '2026-12-24 08:00', ClassRoomName: '示范教室' },
+  ];
+  await evaluate(`(async()=>{
+    closeScreenshot();
+    const courses = ${JSON.stringify(courses)};
+    for (const [index, course] of courses.entries()) {
+      const tag = ['重点', '待复习', '难点'][index];
+      const result = await window.smartclass.addTag(course.NewID, tag);
+      state.media.tags[course.NewID] = result.tags;
+    }
+    await window.smartclass.toggleFavorite(courses[0]);
+    await window.smartclass.toggleFavorite(courses[1]);
+    state.courses = courses;
+    state.coursesLoaded = true;
+    state.favorites = await window.smartclass.listFavorites();
+    state.tasks = await window.smartclass.listDownloads();
+    state.media.items = courses.map((course) => ({
+      ...playerItemForCourse(course),
+      favorite: isFavorite(course.NewID),
+      tags: state.media.tags[course.NewID] || [],
+    }));
+    state.visibleCount = 3;
+    state.page = 'player';
+    state.player.showLibrary = true;
+    state.player.scope = 'all';
+    state.player.query = '';
+    state.player.tag = null;
+    enterApp();
+    renderPlayerLibrary();
+  })()`);
+  captures.push(await capture('courses', await evaluate(`(()=>{
+    const view = document.querySelector('#playerView').getBoundingClientRect();
+    return { x: view.x, y: view.y, width: view.width, height: Math.min(view.height, 620) };
+  })()`)));
+
+  await evaluate(`(async()=>{
+    state.page = 'downloads';
+    enterApp();
+    await window.smartclass.updateSettings({ downloadDir: 'D:/Courses/Demo' });
+    state.settings.downloadDir = 'D:/Courses/Demo';
+    state.tasks = await window.smartclass.listDownloads();
+    updateDownloadDirLabels();
+    renderDownloads();
+  })()`);
+  captures.push(await capture('downloads', await evaluate(`(()=>{
+    const view = document.querySelector('#downloadsView').getBoundingClientRect();
+    return { x: view.x, y: view.y, width: view.width, height: view.height };
+  })()`)));
+
+  await evaluate(`(async()=>{
+    await startPlayback(${JSON.stringify(item)}, ${JSON.stringify(source)}, { autoplay: false });
+    await loadSummaryForActive();
+    state.player.summary.result = ${JSON.stringify(result)};
+    renderSummary();
+    setStudyTab('mindmap');
+    document.querySelector('#mindmapCard').style.width = '1100px';
+    const start = Date.now();
+    while (document.querySelectorAll('#mindmapCanvas .markmap-node').length < 3 && Date.now() - start < 15000) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    if (document.querySelectorAll('#mindmapCanvas .markmap-node').length < 3) throw new Error('思维导图未生成');
+    mindmapInstance.setOptions({ duration: 0, spacingHorizontal: 140, spacingVertical: 18 });
+    await mindmapInstance.fit(1.2);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  })()`);
+  captures.push(await capture('mindmap', await evaluate(`(()=>{
+    const card = document.querySelector('#mindmapCard').getBoundingClientRect();
+    return { x: card.x, y: card.y, width: card.width, height: card.height };
+  })()`)));
+
+  await evaluate(`(async()=>{
+    setStudyTab('transcript');
+    document.querySelector('#transcriptCard').style.width = '1000px';
+    state.player.transcriptQuery = '根节点';
+    document.querySelector('#transcriptSearch').value = '根节点';
+    renderTranscript();
+    openTranscriptEvidence('T001');
+    await seekToOverall(0, false);
+    state.player.transcriptQuery = '根节点';
+    document.querySelector('#transcriptSearch').value = '根节点';
+    renderTranscript();
+  })()`);
+  captures.push(await capture('transcript', await evaluate(`(()=>{
+    const card = document.querySelector('#transcriptCard').getBoundingClientRect();
+    return { x: card.x, y: card.y, width: card.width, height: card.height };
+  })()`)));
   if (exceptions.length) throw new Error(exceptions.join('\n'));
   console.log(JSON.stringify({ ok: true, synthetic: true, captures }, null, 2));
 } finally {

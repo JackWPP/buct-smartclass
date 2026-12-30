@@ -10,7 +10,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const requireDesktop = createRequire(path.join(root, 'desktop', 'package.json'));
 const outputDir = path.join(root, 'docs', 'assets', 'promo');
 const only = process.argv.includes('--only') ? process.argv[process.argv.indexOf('--only') + 1] : '';
-const names = ['readme-banner', 'xiaohongshu-01-cover', 'xiaohongshu-02-study', 'moments-01-player', 'moments-02-review'];
+const names = ['readme-banner', 'xiaohongshu-01-cover', 'xiaohongshu-02-player', 'xiaohongshu-03-asr', 'xiaohongshu-04-review', 'xiaohongshu-05-evidence', 'xiaohongshu-06-agent', 'moments-01-player', 'moments-02-review'];
 
 if (!process.versions.electron) {
   const env = { ...process.env };
@@ -40,7 +40,7 @@ if (!process.versions.electron) {
   process.on('unhandledRejection', fail);
 
   function page({
-    assets, width, height, dark, title, subtitle, image, shotTop, shotWidth, shotRatio, shotX = null,
+    assets, width, height, dark, title, subtitle, image, shotTop, shotWidth, shotRatio, shotX = null, shot2 = null,
     titleSize, titleWidth = null, footer, footerSmall, chips = '', chipsTop = 0, panel = '', showVersion = true,
   }) {
     const left = width === 1600 ? 72 : width === 1080 ? 48 : 60;
@@ -80,6 +80,7 @@ h1{position:absolute;left:${left}px;top:${titleTop}px;width:${titleWidth ? `${ti
   ${showVersion ? '<div class="version">v0.6.0 · Windows x64</div>' : ''}
   <h1>${title}</h1><div class="subtitle">${subtitle}</div>
   <div class="shot"><img src="${image}"></div>
+  ${shot2 ? `<div class="shot second" style="left:${shotLeft}px;top:${shot2.top}px;width:${shot2.width}px;aspect-ratio:${shot2.ratio}"><img src="${shot2.image}" style="object-position:${shot2.objectPosition || '50% 50%'}"></div>` : ''}
   ${chips}${panel}
   <div class="footer"><div><div class="footer-main">${footer}</div><div class="footer-small">${footerSmall}</div></div></div>
 </div></html>`;
@@ -91,35 +92,78 @@ h1{position:absolute;left:${left}px;top:${titleTop}px;width:${titleWidth ? `${ti
       player: await dataUrl('promo/sources/player.png'),
       study: await dataUrl('promo/sources/study.png'),
       evidence: await dataUrl('promo/sources/evidence.png'),
+      courses: await dataUrl('promo/sources/courses.png'),
+      downloads: await dataUrl('promo/sources/downloads.png'),
+      mindmap: await dataUrl('promo/sources/mindmap.png'),
+      transcript: await dataUrl('promo/sources/transcript.png'),
+      cli: await dataUrl('promo/sources/cli.png'),
       icon: await dataUrl('icon.png'),
     };
-    const studySize = nativeImage.createFromPath(path.join(root, 'docs', 'assets', 'promo', 'sources', 'study.png')).getSize();
+    const ratio = (name) => {
+      const size = nativeImage.createFromPath(path.join(root, 'docs', 'assets', 'promo', 'sources', name)).getSize();
+      return size.width / size.height;
+    };
     const specs = [
       {
         name: 'readme-banner', format: 'jpg', width: 1600, height: 640, dark: true,
-        title: '让课堂录播<br>成为复习助手', titleSize: 68, titleWidth: 680,
-        subtitle: '双视角播放 · 本地 ASR<br>证据化总结 · 思维导图 · 自测问答',
+        title: '把智慧课堂，<br>变成你的复习知识库', titleSize: 68, titleWidth: 680,
+        subtitle: '双视角播放 · 本地 ASR<br>收藏与标签 · CLI + Agent',
         image: assets.player, shotTop: 70, shotWidth: 700, shotRatio: 1.625, shotX: 836,
         footer: '从课堂视频，到可回跳的复习资料',
         footerSmall: 'v0.6.0 · Windows EXE · Python CLI · GitHub 开源', showVersion: false,
       },
       {
         name: 'xiaohongshu-01-cover', format: 'png', width: 1242, height: 1656, dark: true,
-        title: '把课堂录播<br>变成复习资料', titleSize: 88,
-        subtitle: '双视角播放 · 本地 ASR · 证据化课程总结<br>思维导图 · 自测问答 · 带图笔记',
+        title: '一学期录播，<br>变成能回跳的复习库', titleSize: 88,
+        subtitle: '打通智慧课堂 · 本地 ASR · 收藏与标签<br>让 Agent 帮你组建整门课的知识库',
         image: assets.player, shotTop: 520, shotWidth: 1122, shotRatio: 1.625,
         chips: '<div class="chips"><div class="chip">双视角播放</div><div class="chip">本地 ASR</div><div class="chip">证据化总结</div></div>', chipsTop: 1235,
         panel: '<div class="feature-panel" style="top:1330px"><div class="panel-title">把课堂，变成你的复习路径</div><div class="panel-copy">原句、课件帧、思维导图和自测，都能回到视频中的具体时刻。</div></div>',
         footer: '从看视频，到真正复习', footerSmall: 'Windows 10/11 x64 · 本地持久化 · GitHub 开源',
       },
       {
-        name: 'xiaohongshu-02-study', format: 'png', width: 1242, height: 1656, dark: false,
-        title: '一节长课，<br>最后留下什么？', titleSize: 84,
-        subtitle: '一条可以回到原句与课件画面的复习路径。',
-        image: assets.study, shotTop: 464, shotWidth: 1122, shotRatio: studySize.width / studySize.height,
-        chips: '<div class="chips"><div class="chip">01 · 原句</div><div class="chip">02 · 课件帧</div><div class="chip">03 · 思维导图</div><div class="chip">04 · 自测导出</div></div>', chipsTop: 955,
-        panel: '<div class="feature-panel" style="top:1100px"><div class="panel-title">从一段视频，<br>到一条复习路径</div><div class="panel-copy">真实长课验收：14 章节 · 35 知识点 · 32 自测题，零降级节点。</div></div>',
-        footer: '每一条结论，都有复习依据', footerSmall: 'Markdown / Obsidian / 完整学习包',
+        name: 'xiaohongshu-02-player', format: 'png', width: 1242, height: 1656, dark: true,
+        title: '先把上课这件事，<br>变得顺手', titleSize: 88,
+        subtitle: '教师画面 + 课件录屏，切换、聚合、对照，同步看。',
+        image: assets.player, shotTop: 480, shotWidth: 1122, shotRatio: 1.625,
+        chips: '<div class="chips"><div class="chip">双视角</div><div class="chip">在线播放</div><div class="chip">断点续播</div></div>', chipsTop: 1235,
+        panel: '<div class="feature-panel" style="top:1330px"><div class="panel-title">双视角播放，<br>让讲解和课件同步出现</div><div class="panel-copy">支持在线播放、WebVPN、倍速、AB 循环和时间点预览。</div></div>',
+        footer: '在线播放 / WebVPN / 本地续播', footerSmall: '把上课这件事，先变得顺手',
+      },
+      {
+        name: 'xiaohongshu-03-asr', format: 'png', width: 1242, height: 1656, dark: false,
+        title: '让每句话，<br>都长成复习资料', titleSize: 88,
+        subtitle: '本地 ASR + DeepSeek 校订<br>原句、章节与画面互相关联。',
+        image: assets.transcript, shotTop: 520, shotWidth: 1122, shotRatio: ratio('transcript.png'),
+        chips: '<div class="chips"><div class="chip">TinyASR</div><div class="chip">SenseVoice</div><div class="chip">DeepSeek</div><div class="chip">句级时间</div></div>', chipsTop: 880,
+        panel: '<div class="feature-panel" style="top:1100px"><div class="panel-title">转写只是开始，<br>重点还要能回跳</div><div class="panel-copy">按句搜索、点击原句回跳，再用分层总结整理章节、知识点和自测题。</div></div>',
+        footer: '语音转写 · 证据化总结', footerSmall: '逐字稿 · 章节 · 术语 · 自测问答',
+      },
+      {
+        name: 'xiaohongshu-04-review', format: 'png', width: 1242, height: 1656, dark: false,
+        title: '收藏、标签、下载，<br>把重点留在自己手里', titleSize: 84,
+        subtitle: '喜欢就收藏，难点做标签，断点也能接着下。',
+        image: assets.courses, shotTop: 470, shotWidth: 1122, shotRatio: ratio('courses.png'),
+        shot2: { image: assets.downloads, top: 1000, width: 1122, ratio: 2.7, objectPosition: '50% 20%' },
+        chips: '<div class="chips"><div class="chip">收藏</div><div class="chip">标签</div><div class="chip">下载</div><div class="chip">续传</div></div>', chipsTop: 1440,
+        footer: '收藏、标签、下载与续传', footerSmall: '让复习进度也有自己的位置',
+      },
+      {
+        name: 'xiaohongshu-05-evidence', format: 'png', width: 1242, height: 1656, dark: true,
+        title: '每个结论，<br>都能回到那一秒', titleSize: 88,
+        subtitle: '原句、课件帧、思维导图和自测，共享同一条时间轴。',
+        image: assets.mindmap, shotTop: 480, shotWidth: 1122, shotRatio: ratio('mindmap.png'),
+        chips: '<div class="chips"><div class="chip">原句有 ID</div><div class="chip">画面有证据</div><div class="chip">复习有路径</div></div>', chipsTop: 1330,
+        footer: '每一条结论，都有复习依据', footerSmall: '思维导图 · 自测问答 · 带图笔记导出',
+      },
+      {
+        name: 'xiaohongshu-06-agent', format: 'png', width: 1242, height: 1656, dark: true,
+        title: '把一门课，<br>交给 Agent 建成知识库', titleSize: 84,
+        subtitle: 'CLI 读取已有转写和总结<br>导出 Markdown / Obsidian / 完整学习包。',
+        image: assets.cli, shotTop: 520, shotWidth: 1122, shotRatio: ratio('cli.png'),
+        chips: '<div class="chips"><div class="chip">sc study list</div><div class="chip">sc study show</div><div class="chip">sc study export</div></div>', chipsTop: 1300,
+        panel: '<div class="feature-panel" style="top:1360px"><div class="panel-title">让 Agent 复用已有学习成果</div><div class="panel-copy">真实执行 CLI 查询与导出，复用桌面端的转写、总结和课件证据。</div></div>',
+        footer: 'CLI + Agent Skill', footerSmall: '组建整门课的知识库',
       },
       {
         name: 'moments-01-player', format: 'png', width: 1080, height: 1080, dark: true,
@@ -132,7 +176,7 @@ h1{position:absolute;left:${left}px;top:${titleTop}px;width:${titleWidth ? `${ti
       {
         name: 'moments-02-review', format: 'png', width: 1080, height: 1080, dark: false,
         title: '结论，都能回到那一秒', titleSize: 54,
-        subtitle: '原句 / 课件帧 / 思维导图 / 自测题，都能定位到视频。',
+        subtitle: '原句、课件帧、思维导图和自测，都能定位到视频。',
         image: assets.evidence, shotTop: 292, shotWidth: 860, shotRatio: 1.6,
         chips: '<div class="chips"><div class="chip">原句回跳</div><div class="chip">课件证据</div><div class="chip">自测复习</div></div>', chipsTop: 855,
         footer: '带图笔记与 Markdown 学习包', footerSmall: 'TinyASR · SenseVoice · DeepSeek 校订',
@@ -167,10 +211,13 @@ h1{position:absolute;left:${left}px;top:${titleTop}px;width:${titleWidth ? `${ti
           const shot = document.querySelector('.shot').getBoundingClientRect();
           const chips = document.querySelector('.chips')?.getBoundingClientRect();
           const panel = document.querySelector('.feature-panel')?.getBoundingClientRect();
+          const second = document.querySelector('.shot.second')?.getBoundingClientRect();
+          const contentBottom = second ? second.bottom : shot.bottom;
+          if (second && (second.left < 0 || second.right > innerWidth || second.top < 0 || second.bottom > footer.top - 8)) throw new Error('第二张截图布局越界');
           if (shot.left < 0 || shot.right > innerWidth || shot.top < 0 || shot.bottom > innerHeight) throw new Error('宣传图布局越界');
           if (${spec.shotX == null ? 'true' : 'false'} && shot.bottom > footer.top - 8) throw new Error('截图与页脚重叠');
-          if (chips && (chips.top < shot.bottom || chips.bottom > footer.top)) throw new Error('标签布局越界');
-          if (panel && (panel.top < shot.bottom || panel.bottom > footer.top)) throw new Error('功能卡片布局越界');
+          if (chips && (chips.top < contentBottom || chips.bottom > footer.top)) throw new Error('标签布局越界');
+          if (panel && (panel.top < contentBottom || panel.bottom > footer.top)) throw new Error('功能卡片布局越界');
           for (const selector of ['h1','.subtitle','.version','.footer-main','.footer-small','.chip']) {
             for (const element of document.querySelectorAll(selector)) {
               if (element.scrollWidth > element.clientWidth + 1) throw new Error('文字溢出：'+selector+' '+element.textContent);
