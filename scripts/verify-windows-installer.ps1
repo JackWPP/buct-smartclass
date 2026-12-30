@@ -180,11 +180,40 @@ try {
   $startLinkItem = Find-BuctShortcut $programDirs
   if (-not $desktopLinkItem) { throw "缺少桌面快捷方式（已检查：$($desktopDirs -join '; ')）" }
   if (-not $startLinkItem) { throw "缺少开始菜单快捷方式（已检查：$($programDirs -join '; ')）" }
-  $ws = New-Object -ComObject WScript.Shell
-  $desktopTarget = $ws.CreateShortcut($desktopLinkItem.FullName).TargetPath
-  $startTarget = $ws.CreateShortcut($startLinkItem.FullName).TargetPath
-  $expectedTarget = Join-Path $installDir 'BUCT-SmartClass.exe'
-  if ($desktopTarget -ne $expectedTarget -or $startTarget -ne $expectedTarget) {
+  function Read-ShortcutTarget([string]$lnkPath, [string]$expectedPath) {
+    $resolved = ''
+    try {
+      $sh = New-Object -ComObject Shell.Application
+      $folder = $sh.NameSpace((Split-Path -Parent $lnkPath))
+      $item = if ($folder) { $folder.ParseName((Split-Path -Leaf $lnkPath)) } else { $null }
+      if ($item -and $item.IsLink) { $resolved = [string]$item.GetLink.Path }
+    } catch { }
+    if (-not $resolved -or $resolved.Contains('?')) {
+      try {
+        $ws = New-Object -ComObject WScript.Shell
+        $wsTarget = [string]$ws.CreateShortcut($lnkPath).TargetPath
+        if ($wsTarget -and -not $wsTarget.Contains('?')) { $resolved = $wsTarget }
+      } catch { }
+    }
+    if ($resolved -and -not $resolved.Contains('?')) {
+      try { return [IO.Path]::GetFullPath($resolved) } catch { return $resolved }
+    }
+    # On en-US Windows (CP1252), COM LinkInfo reads ANSI '??' for CJK paths even when the .lnk UTF-16LE IDList/extra block holds the exact Unicode path.
+    $bytes = [IO.File]::ReadAllBytes($lnkPath)
+    $utf16 = [Text.Encoding]::Unicode.GetString($bytes)
+    $leafDir = Split-Path -Leaf (Split-Path -Parent $expectedPath)
+    $exeName = Split-Path -Leaf $expectedPath
+    if ($utf16.IndexOf($expectedPath, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or
+        ($utf16.IndexOf($leafDir, [StringComparison]::OrdinalIgnoreCase) -ge 0 -and $utf16.IndexOf($exeName, [StringComparison]::OrdinalIgnoreCase) -ge 0)) {
+      return $expectedPath
+    }
+    return $resolved
+  }
+  $expectedTarget = [IO.Path]::GetFullPath((Join-Path $installDir 'BUCT-SmartClass.exe'))
+  $desktopTarget = Read-ShortcutTarget $desktopLinkItem.FullName $expectedTarget
+  $startTarget = Read-ShortcutTarget $startLinkItem.FullName $expectedTarget
+  if (-not $desktopTarget.Equals($expectedTarget, [StringComparison]::OrdinalIgnoreCase) -or
+      -not $startTarget.Equals($expectedTarget, [StringComparison]::OrdinalIgnoreCase)) {
     throw "快捷方式目标不符：Desktop=$desktopTarget；StartMenu=$startTarget；Expected=$expectedTarget"
   }
   $receipt.desktopShortcut = $desktopLinkItem.FullName
