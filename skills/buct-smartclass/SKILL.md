@@ -5,6 +5,10 @@ description: "使用本仓库的 BUCT 智慧课堂 CLI（sc.cmd / ./sc / python 
 
 # BUCT 智慧课堂录播下载（Agent Skill）
 
+## Node Agent CLI and MCP
+
+With Node 22.5+, install the separate Node package using `npm install -g ./cli`, then invoke `buct-sc`. Use `buct-sc courses --json`, `buct-sc study list`, `buct-sc vpn config --mode webvpn`, and `buct-sc doctor --json`. `buct-sc mcp` starts the stdio MCP server; `buct-sc mcp config` prints a host configuration snippet. Node config uses `~/.buct-smartclass/config.json` or `BUCT_SC_CONFIG`, and supports external VPN, DNS, proxy, download, data, and vault directories. Existing Python `sc` workflows in this skill remain available.
+
 把 BUCT 智慧课堂（`buct.smartclass.cn`）的本地 CLI 串成一条可自动执行的工作流：
 **（可选）doctor 诊断 → whoami →（需要时）扫码登录/WebVPN 认证 → courses 检索 → inspect 解析 → download 下载/合并 → 校验 → 汇报**。
 

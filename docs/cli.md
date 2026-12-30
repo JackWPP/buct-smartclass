@@ -1,5 +1,25 @@
 # Python CLI 使用手册
 
+## Installable Node CLI and MCP
+
+Node 22.5 or newer is required because the MCP server reads SQLite through Node's built in `node:sqlite`. From a checkout run `npm install -g ./cli` (or `npx --package ./cli buct-sc --help`); `scripts/install-node-cli.ps1` and `scripts/install-node-cli.sh` provide install helpers. The Node commands coexist with the Python `sc` commands below.
+
+```sh
+buct-sc login
+buct-sc whoami --json
+buct-sc courses --search 数学 --by-day --json
+buct-sc vpn config --mode webvpn --dnsServers 202.4.130.101,223.5.5.5
+buct-sc vpn login
+buct-sc vpn login --cookie 'wengine_vpn_ticket...=...'
+buct-sc doctor --json
+buct-sc mcp
+buct-sc mcp config
+```
+
+Configuration defaults to `~/.buct-smartclass/config.json`; `BUCT_SC_CONFIG` selects another file. It supports `mode`, `dnsServers`, `webvpnHost`, `proxyUrl`, `dataDir`, `downloadDir`, and `vaultDir`. The session path defaults to `<dataDir>/session.json`; session and WebVPN credential files are written with owner-only permissions where supported. `--json` emits one JSON value to stdout. Configure MCP clients with the snippet from `buct-sc mcp config` and the executable path if needed.
+
+MCP exposes course, session, study, notes, tags, doctor, export, and vault resource interfaces over JSON-RPC stdio. Local study queries use the desktop `dataDir` and vault documents under `vaultDir`.
+
 [← 返回文档中心](README.md)
 
 `smartclass.py` 是项目的命令行客户端，也是 Agent Skill 的默认执行内核。它只使用 Python 标准库，不依赖 Node/Electron；核心与启动器均支持 **Windows / macOS / Linux（含 WSL）**，适合脚本、自动化、远程 SSH 与不想安装桌面端的场景。

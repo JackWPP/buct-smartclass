@@ -1,0 +1,9 @@
+{
+  "name": "buct-smartclass-cli",
+  "version": "1.0.0",
+  "description": "Agent-first CLI and MCP server for BUCT SmartClass",
+  "bin": { "buct-sc": "./bin/buct-sc.js", "smartclass": "./bin/buct-sc.js" },
+  "engines": { "node": ">=22.5" },
+  "license": "SEE LICENSE IN ../LICENSE",
+  "dependencies": { "qrcode": "^1.5.4" }
+}
