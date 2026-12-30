@@ -6,7 +6,7 @@ const path = require('node:path');
 
 function loopbackMediaUrl(value) {
   const url = new URL(String(value || ''));
-  if (url.protocol !== 'http:' || !['127.0.0.1', 'localhost', '::1'].includes(url.hostname)) {
+  if (url.protocol !== 'http:' || !['127.0.0.1', 'localhost', '::1', '[::1]'].includes(url.hostname)) {
     throw new Error('在线学习输入必须来自本机媒体服务。');
   }
   return url.href;
@@ -16,16 +16,17 @@ function concatQuote(value) {
   return String(value).replace(/'/g, "'\\''");
 }
 
-function createOnlineStudyInput({ manifest, asset, course = {}, workRoot }) {
+function createOnlineStudyInput({ manifest, asset, course = {}, workRoot, useDirectStream = false }) {
   const parts = Array.isArray(manifest?.parts) ? manifest.parts : [];
   if (!parts.length) throw new Error('课程没有可分析的在线媒体分段。');
   if (!asset?.assetKey || !workRoot) throw new Error('在线学习输入缺少媒体身份或工作目录。');
   const timeline = parts.map((part, index) => {
     const duration = Number(part.duration) || 0;
     if (!(duration > 0)) throw new Error(`第 ${index + 1} 个媒体分段缺少时长，暂时无法建立连续时间轴。`);
+    const selectedUrl = useDirectStream && part.directUrl ? part.directUrl : part.url;
     return {
       index,
-      url: loopbackMediaUrl(part.url),
+      url: loopbackMediaUrl(selectedUrl),
       duration,
       size: Number(part.size) || 0,
       trackName: String(part.trackName || ''),
@@ -47,7 +48,7 @@ function createOnlineStudyInput({ manifest, asset, course = {}, workRoot }) {
   if (timeline.length > 1) {
     const directory = path.join(path.resolve(workRoot), String(asset.assetKey));
     fs.mkdirSync(directory, { recursive: true });
-    filePath = path.join(directory, 'online.ffconcat');
+    filePath = path.join(directory, useDirectStream ? 'online-direct.ffconcat' : 'online.ffconcat');
     const text = [
       'ffconcat version 1.0',
       ...timeline.flatMap((part) => [
@@ -70,6 +71,7 @@ function createOnlineStudyInput({ manifest, asset, course = {}, workRoot }) {
     inputFingerprint: signature,
     trackId: asset.mode || 'auto',
     online: true,
+    directStream: Boolean(useDirectStream),
     multiPart,
     durationReliable: multiPart,
   };

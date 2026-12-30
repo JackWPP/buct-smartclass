@@ -121,8 +121,8 @@ test('local ASR providers share one audio extraction cache', async () => {
   };
   try {
     const workDir = path.join(root, 'course');
-    await service.transcribe({ inputPath, workDir, config: { provider: 'tinyasr', model: 'tinyasr-zh' }, duration: 1 });
-    await service.transcribe({ inputPath, workDir, config: { provider: 'sensevoice', model: 'sensevoice-small-int8' }, duration: 1 });
+    await service.transcribe({ inputPath, workDir, config: { provider: 'tinyasr', model: 'tinyasr-zh' }, duration: 1, keepSharedAudio: true });
+    await service.transcribe({ inputPath, workDir, config: { provider: 'sensevoice', model: 'sensevoice-small-int8' }, duration: 1, keepSharedAudio: true });
     assert.equal(extractionCalls, 1);
     assert.equal(inputs[0], inputs[1]);
     assert.match(inputs[0], /shared-audio[\\/]pcm16-16k-mono\.wav$/);

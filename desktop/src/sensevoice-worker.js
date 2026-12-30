@@ -3,7 +3,7 @@
 const { workerData } = require('node:worker_threads');
 const fs = require('node:fs');
 const os = require('node:os');
-const { readWavePcm16 } = require('./wav');
+const { readWavePcm16Chunks } = require('./wav');
 
 try { os.setPriority(os.constants.priority.PRIORITY_BELOW_NORMAL); } catch { /* optional on unsupported platforms */ }
 
@@ -40,13 +40,10 @@ async function run(inputPath) {
     debug: false,
     numThreads: 1,
   }, 60);
-  const wave = readWavePcm16(inputPath);
-  const sampleRate = Number(wave.sampleRate) || 16000;
-  const durationMs = Math.round(wave.samples.length / sampleRate * 1000);
-  const chunkSize = Math.max(1, Math.floor(sampleRate * 0.2));
   const segments = [];
-  let offset = 0;
-  let finished = false;
+  let durationMs = 0;
+  let totalSamples = 0;
+  let processedSamples = 0;
   let lastProgress = -1;
   const processReady = async () => {
     while (!vad.isEmpty()) {
@@ -63,23 +60,27 @@ async function run(inputPath) {
       await new Promise((resolve) => setImmediate(resolve));
     }
   };
-  while (!finished) {
-    if (offset < wave.samples.length) {
-      const end = Math.min(offset + chunkSize, wave.samples.length);
-      vad.acceptWaveform(wave.samples.subarray(offset, end));
-      offset = end;
-    } else {
-      vad.flush();
-      finished = true;
+  for (const chunk of readWavePcm16Chunks(inputPath, { chunkSeconds: 60, overlapSeconds: 0 })) {
+    const sampleRate = Number(chunk.sampleRate) || 16000;
+    durationMs = chunk.durationMs || durationMs;
+    totalSamples = chunk.totalSamples || totalSamples;
+    const subChunkSize = Math.max(1, Math.floor(sampleRate * 0.2));
+    for (let offset = 0; offset < chunk.samples.length; offset += subChunkSize) {
+      const end = Math.min(offset + subChunkSize, chunk.samples.length);
+      vad.acceptWaveform(chunk.samples.subarray(offset, end));
+      processedSamples = chunk.sampleOffset + end;
+      await processReady();
+      const progress = totalSamples > 0 ? Math.min(0.99, processedSamples / totalSamples) : 0.99;
+      if (progress - lastProgress >= 0.02) {
+        lastProgress = progress;
+        emit('progress', { progress, segmentCount: segments.length });
+      }
+      await new Promise((resolve) => setImmediate(resolve));
     }
-    await processReady();
-    const progress = durationMs ? Math.min(0.99, offset / wave.samples.length) : 0.99;
-    if (progress - lastProgress >= 0.02 || finished) {
-      lastProgress = progress;
-      emit('progress', { progress, segmentCount: segments.length });
-    }
-    await new Promise((resolve) => setImmediate(resolve));
   }
+  vad.flush();
+  await processReady();
+  emit('progress', { progress: 0.99, segmentCount: segments.length });
   return { segments, durationMs, threads: numThreads };
 }
 

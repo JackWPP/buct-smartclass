@@ -14,6 +14,71 @@ function cleanText(value) {
   return String(value ?? '').replace(/\r\n/g, '\n').trim();
 }
 
+function writeJsonAtomic(filePath, value) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const temporary = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    fs.writeFileSync(temporary, JSON.stringify(value), { encoding: 'utf8', mode: 0o600 });
+    fs.renameSync(temporary, filePath);
+  } catch (error) {
+    try { fs.rmSync(temporary, { force: true }); } catch { /* ignore */ }
+    throw error;
+  }
+}
+
+function isLoopbackHttpUrl(value) {
+  try {
+    const parsed = new URL(String(value || ''));
+    return parsed.protocol === 'http:' && ['127.0.0.1', 'localhost', '::1', '[::1]'].includes(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
+function isVirtualOrConcatInput(value) {
+  return /\.ffconcat$/i.test(String(value || '')) || isLoopbackHttpUrl(value);
+}
+
+function isStreamExpiredError(error) {
+  return /\b(?:404|403|410)\b|not found|forbidden|gone|expired/i.test(String(error?.message || ''));
+}
+
+function selectOverlappingCloudSegments(cloudSegments, batchStartMs, batchEndMs, paddingMs = 15000) {
+  if (!Array.isArray(cloudSegments) || !cloudSegments.length) return [];
+  const windowStart = Math.max(0, (Number(batchStartMs) || 0) - paddingMs);
+  const windowEnd = (Number(batchEndMs) || 0) + paddingMs;
+  const selected = [];
+  for (const segment of cloudSegments) {
+    const hasStart = segment?.startMs != null || segment?.start != null;
+    const hasEnd = segment?.endMs != null || segment?.end != null;
+    if (!hasStart && !hasEnd) {
+      selected.push(segment);
+      continue;
+    }
+    const segStart = Number(segment.startMs ?? (segment.start != null ? Number(segment.start) * 1000 : NaN));
+    const segEnd = Number(segment.endMs ?? (segment.end != null ? Number(segment.end) * 1000 : segStart));
+    if (!Number.isFinite(segStart) || !Number.isFinite(segEnd)) {
+      selected.push(segment);
+      continue;
+    }
+    if (segEnd >= windowStart && segStart <= windowEnd) {
+      selected.push(segment);
+    }
+  }
+  return selected;
+}
+
+const CLOUD_AUDIO_FORMATS = {
+  wav: { ext: '.wav', args: ['-c:a', 'pcm_s16le'] },
+  ogg: { ext: '.ogg', args: ['-c:a', 'libopus', '-b:a', '24k', '-application', 'voip'] },
+  mp3: { ext: '.mp3', args: ['-c:a', 'libmp3lame', '-b:a', '32k'] },
+};
+
+function normalizeCloudAudioFormat(value) {
+  const format = cleanText(value || 'wav').toLowerCase();
+  return CLOUD_AUDIO_FORMATS[format] ? format : 'wav';
+}
+
 function extractJsonObject(raw) {
   const input = String(raw || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/i, '');
   try { return JSON.parse(input); } catch { /* try object boundaries */ }
@@ -108,9 +173,12 @@ function groupSpeechIntervals(intervals, maxDurationMs = 110000, maxGapMs = 4000
   return groups;
 }
 
-function runProcess(binary, args, { signal = null, timeoutMs = 3600000 } = {}) {
+function runProcess(binary, args, { signal = null, timeoutMs = 3600000, onStdout = null } = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn(binary, args, { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
+    const child = spawn(binary, args, {
+      windowsHide: true,
+      stdio: ['ignore', onStdout ? 'pipe' : 'ignore', 'pipe'],
+    });
     let stderr = '';
     let settled = false;
     const timer = setTimeout(() => {
@@ -135,6 +203,11 @@ function runProcess(binary, args, { signal = null, timeoutMs = 3600000 } = {}) {
         return;
       }
       signal.addEventListener('abort', onAbort, { once: true });
+    }
+    if (onStdout && child.stdout) {
+      child.stdout.on('data', (chunk) => {
+        try { onStdout(chunk.toString('utf8')); } catch { /* ignore */ }
+      });
     }
     child.stderr.on('data', (chunk) => { stderr = `${stderr}${chunk.toString('utf8')}`.slice(-200000); });
     child.once('error', (error) => finish(new Error(`无法启动媒体处理工具：${error.message}`)));
@@ -225,7 +298,7 @@ class TranscriptionService {
 
   _writeChunkCache(cacheDir, index, result) {
     const target = path.join(cacheDir, `chunk-${String(index).padStart(4, '0')}.json`);
-    fs.writeFileSync(target, JSON.stringify(result), 'utf8');
+    writeJsonAtomic(target, result);
   }
 
   _readChunkCache(cacheDir, index, force) {
@@ -238,15 +311,39 @@ class TranscriptionService {
     return path.join(path.dirname(path.dirname(cacheDir)), 'shared-audio', 'pcm16-16k-mono.wav');
   }
 
-  async _extractWholeWav(inputPath, target, signal) {
+  async _extractWholeWav(inputPath, target, signal, { durationMs = 0, onProgress = null } = {}) {
     if (fs.existsSync(target) && fs.statSync(target).size > 44) return target;
     fs.mkdirSync(path.dirname(target), { recursive: true });
     const partial = `${target}.${process.pid}.part.wav`;
+    let stdoutBuffer = '';
+    let lastRatio = -1;
+    const handleStdout = (chunk) => {
+      if (!onProgress || !(durationMs > 0)) return;
+      stdoutBuffer += chunk;
+      const lines = stdoutBuffer.split(/\r?\n/);
+      stdoutBuffer = lines.pop() || '';
+      for (const line of lines) {
+        const match = /^out_time_(?:us|ms)=(\d+)$/.exec(line.trim());
+        if (!match) continue;
+        const outTimeUs = Number(match[1]);
+        if (!Number.isFinite(outTimeUs) || outTimeUs < 0) continue;
+        const ratio = Math.min(0.99, (outTimeUs / 1000) / durationMs);
+        if (ratio - lastRatio >= 0.02) {
+          lastRatio = ratio;
+          onProgress({
+            phase: 'audio',
+            progress: 0.12 + 0.04 * ratio,
+            message: `正在提取课程音频 ${Math.round(ratio * 100)}%…`,
+          });
+        }
+      }
+    };
     try {
       await runProcess(this.ffmpegPath, [
-        '-hide_banner', '-loglevel', 'error', '-threads', '1', '-filter_threads', '1', '-y', ...mediaInputArguments(inputPath),
+        '-hide_banner', '-loglevel', 'error', '-nostats', '-progress', 'pipe:1',
+        '-threads', '1', '-filter_threads', '1', '-y', ...mediaInputArguments(inputPath),
         '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', partial,
-      ], { signal });
+      ], { signal, onStdout: onProgress ? handleStdout : null });
       if (!fs.existsSync(partial) || fs.statSync(partial).size <= 44) throw providerError('音频提取结果为空。', 'ASR_INPUT_EMPTY');
       fs.renameSync(partial, target);
       return target;
@@ -277,34 +374,65 @@ class TranscriptionService {
     return intervals.length ? intervals : [{ startMs: 0, endMs: durationMs }];
   }
 
-  async _extractCloudChunks(inputPath, cacheDir, durationMs, signal) {
+  async _extractCloudChunks(inputPath, cacheDir, durationMs, signal, { cloudAudioFormat = 'wav' } = {}) {
     const sharedAudio = this._sharedAudioPath(cacheDir);
     const sourcePath = fs.existsSync(sharedAudio) ? sharedAudio : inputPath;
     const intervals = await this._speechIntervals(sourcePath, durationMs, signal);
     const groups = groupSpeechIntervals(intervals, 110000, 4000);
     const audioDir = path.join(cacheDir, 'audio');
     fs.mkdirSync(audioDir, { recursive: true });
+    let activeFormat = normalizeCloudAudioFormat(cloudAudioFormat);
+    const seekAfterInput = isVirtualOrConcatInput(sourcePath);
+    const encodeChunk = async (group, index, format) => {
+      const spec = CLOUD_AUDIO_FORMATS[format];
+      const target = path.join(audioDir, `chunk-${String(index).padStart(4, '0')}${spec.ext}`);
+      if (fs.existsSync(target) && fs.statSync(target).size > 0) return target;
+      const partial = `${target}.${process.pid}.part${spec.ext}`;
+      const seekArgs = ['-ss', (group.startMs / 1000).toFixed(3), '-t', ((group.endMs - group.startMs) / 1000).toFixed(3)];
+      const inputArgs = seekAfterInput
+        ? [...mediaInputArguments(sourcePath), ...seekArgs]
+        : [...seekArgs, ...mediaInputArguments(sourcePath)];
+      try {
+        await runProcess(this.ffmpegPath, [
+          '-hide_banner', '-loglevel', 'error', '-threads', '1', '-filter_threads', '1', '-y',
+          ...inputArgs, '-vn', '-ac', '1', '-ar', '16000', ...spec.args, partial,
+        ], { signal });
+        if (!fs.existsSync(partial) || fs.statSync(partial).size === 0) {
+          throw providerError('音频分块提取结果为空。', 'ASR_INPUT_EMPTY');
+        }
+        fs.renameSync(partial, target);
+        return target;
+      } catch (error) {
+        fs.rmSync(partial, { force: true });
+        throw error;
+      }
+    };
     const chunks = [];
     for (let index = 0; index < groups.length; index += 1) {
       const group = groups[index];
-      const target = path.join(audioDir, `chunk-${String(index).padStart(4, '0')}.wav`);
-      if (!fs.existsSync(target)) {
-        await runProcess(this.ffmpegPath, [
-          '-hide_banner', '-loglevel', 'error', '-threads', '1', '-filter_threads', '1', '-y',
-          '-ss', (group.startMs / 1000).toFixed(3), '-t', ((group.endMs - group.startMs) / 1000).toFixed(3),
-          ...mediaInputArguments(sourcePath), '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', target,
-        ], { signal });
+      const wavFallback = path.join(audioDir, `chunk-${String(index).padStart(4, '0')}.wav`);
+      let target;
+      if (activeFormat !== 'wav' && fs.existsSync(wavFallback) && fs.statSync(wavFallback).size > 0) {
+        target = wavFallback;
+      } else {
+        try {
+          target = await encodeChunk(group, index, activeFormat);
+        } catch (error) {
+          if (signal?.aborted || error.code === 'AI_CANCELLED' || activeFormat === 'wav') throw error;
+          activeFormat = 'wav';
+          target = await encodeChunk(group, index, 'wav');
+        }
       }
       chunks.push({ ...group, path: target });
     }
     return chunks;
   }
 
-  async _transcribeLocal(inputPath, cacheDir, config, signal, onProgress) {
+  async _transcribeLocal(inputPath, cacheDir, config, signal, onProgress, durationMs = 0) {
     const tiny = config.localEngine === 'tinyasr';
     const sidecar = tiny ? this._tinyAsrSidecar(config) : this._senseVoiceSidecar(config);
     if (!sidecar) throw providerError(`本地 ${tiny ? 'TinyASR' : 'SenseVoice'} 模型尚未安装，请在 AI 设置中下载模型。`, 'ASR_MODEL_MISSING');
-    const wavPath = await this._extractWholeWav(inputPath, this._sharedAudioPath(cacheDir), signal);
+    const wavPath = await this._extractWholeWav(inputPath, this._sharedAudioPath(cacheDir), signal, { durationMs, onProgress });
     const raw = await sidecar.transcribe(wavPath, {
       signal,
       onProgress: (event) => onProgress?.({ phase: 'audio', progress: 0.16 + 0.24 * (Number(event.progress) || 0), message: `本地 ${tiny ? 'TinyASR' : 'SenseVoice'} 转写中，已处理 ${event.segmentCount || 0} ${tiny ? '字' : '句'}…` }),
@@ -318,19 +446,19 @@ class TranscriptionService {
     });
   }
 
-  async _transcribeSenseVoice(inputPath, cacheDir, config, signal, onProgress) {
-    return this._transcribeLocal(inputPath, cacheDir, { ...config, localEngine: 'sensevoice' }, signal, onProgress);
+  async _transcribeSenseVoice(inputPath, cacheDir, config, signal, onProgress, durationMs = 0) {
+    return this._transcribeLocal(inputPath, cacheDir, { ...config, localEngine: 'sensevoice' }, signal, onProgress, durationMs);
   }
 
-  async _transcribeTinyAsr(inputPath, cacheDir, config, signal, onProgress) {
-    return this._transcribeLocal(inputPath, cacheDir, { ...config, localEngine: 'tinyasr' }, signal, onProgress);
+  async _transcribeTinyAsr(inputPath, cacheDir, config, signal, onProgress, durationMs = 0) {
+    return this._transcribeLocal(inputPath, cacheDir, { ...config, localEngine: 'tinyasr' }, signal, onProgress, durationMs);
   }
 
-  async _transcribeWhisper(inputPath, cacheDir, signal, onProgress) {
+  async _transcribeWhisper(inputPath, cacheDir, signal, onProgress, durationMs = 0) {
     if (!this.whisperCli || !fs.existsSync(this.whisperCli) || !this.whisperModel || !fs.existsSync(this.whisperModel)) {
       throw providerError('本地 whisper.cpp 工具或模型尚未配置。', 'ASR_MODEL_MISSING');
     }
-    const wavPath = await this._extractWholeWav(inputPath, this._sharedAudioPath(cacheDir), signal);
+    const wavPath = await this._extractWholeWav(inputPath, this._sharedAudioPath(cacheDir), signal, { durationMs, onProgress });
     const outBase = path.join(cacheDir, 'whisper-result');
     onProgress?.({ phase: 'audio', progress: 0.2, message: '正在用本地 Whisper 转写课堂音频…' });
     await runProcess(this.whisperCli, ['-m', this.whisperModel, '-f', wavPath, '-l', 'zh', '-t', '1', '-oj', '-of', outBase], { signal });
@@ -344,7 +472,9 @@ class TranscriptionService {
   }
 
   async _transcribeCloud(inputPath, cacheDir, config, durationMs, signal, onProgress, force) {
-    const chunks = await this._extractCloudChunks(inputPath, cacheDir, durationMs, signal);
+    const chunks = await this._extractCloudChunks(inputPath, cacheDir, durationMs, signal, {
+      cloudAudioFormat: config.cloudAudioFormat,
+    });
     const segments = [];
     let complete = true;
     let reason = '';
@@ -355,7 +485,13 @@ class TranscriptionService {
       if (!result) {
         onProgress?.({ phase: 'audio', progress: 0.16 + 0.24 * index / Math.max(1, chunks.length), message: `正在转写音频 ${index + 1}/${chunks.length}…` });
         try {
-          result = await this.gateway.transcribe(config, { filePath: chunk.path, signal });
+          result = await this.gateway.transcribe(config, {
+            filePath: chunk.path,
+            signal,
+            language: config.language,
+            prompt: config.prompt,
+            responseFormat: config.responseFormat,
+          });
           this._writeChunkCache(cacheDir, index, result);
         } catch (error) {
           if (signal?.aborted || error.code === 'AI_CANCELLED') throw error;
@@ -391,9 +527,16 @@ class TranscriptionService {
   async _transcribeDeepSeekAligned(inputPath, cacheDir, config, durationMs, signal, onProgress, force) {
     onProgress?.({ phase: 'audio', progress: 0.16, message: `正在用本地 ${config.provider === 'tinyasr-aligned' ? 'TinyASR' : 'SenseVoice'} 建立课程时间轴…` });
     const local = await (config.provider === 'tinyasr-aligned'
-      ? this._transcribeTinyAsr(inputPath, cacheDir, config, signal, onProgress)
-      : this._transcribeSenseVoice(inputPath, cacheDir, config, signal, onProgress));
-    const cloudConfig = { ...config, provider: 'deepseek', model: '', capability: 'asr' };
+      ? this._transcribeTinyAsr(inputPath, cacheDir, config, signal, onProgress, durationMs)
+      : this._transcribeSenseVoice(inputPath, cacheDir, config, signal, onProgress, durationMs));
+    const cloudProvider = cleanText(config.cloudProvider) || 'deepseek';
+    const cloudConfig = {
+      ...config,
+      provider: cloudProvider,
+      baseUrl: cleanText(config.cloudBaseUrl) || (cloudProvider === 'deepseek' ? 'https://api.deepseek.com' : config.baseUrl),
+      model: config.cloudModel !== undefined ? cleanText(config.cloudModel) : (cloudProvider === 'deepseek' ? '' : cleanText(config.model)),
+      capability: 'asr',
+    };
     const cloud = await this._transcribeCloud(inputPath, cacheDir, cloudConfig, durationMs, signal, onProgress, force);
     if (!local.used || !cloud.used) {
       return normalizeTranscript({
@@ -413,27 +556,68 @@ class TranscriptionService {
       complete: local.complete && cloud.complete,
       reason: `云端校订未完成，已保留本地转写：${reason}`,
     });
+    const batchSize = 24;
+    const alignProvider = cleanText(config.alignmentProvider) || 'deepseek';
+    const alignBaseUrl = cleanText(config.alignmentBaseUrl) || config.baseUrl;
+    const alignModel = cleanText(config.alignmentModel) || 'deepseek-flash';
+    const alignmentCachePath = path.join(cacheDir, 'alignment-batches.json');
+    const alignmentFingerprint = crypto.createHash('sha256').update(JSON.stringify({
+      version: 'align-v2',
+      batchSize,
+      alignProvider,
+      alignBaseUrl,
+      alignModel,
+      local: local.segments.map((item) => [item.id, item.startMs, item.endMs, item.text]),
+      cloud: cloud.segments.map((item) => [item.id, item.startMs, item.endMs, item.text]),
+    })).digest('hex');
+    let cachedBatches = {};
+    if (!force && fs.existsSync(alignmentCachePath)) {
+      try {
+        const saved = JSON.parse(fs.readFileSync(alignmentCachePath, 'utf8'));
+        if (saved?.fingerprint === alignmentFingerprint && saved.batches && typeof saved.batches === 'object') {
+          cachedBatches = saved.batches;
+        }
+      } catch {
+        cachedBatches = {};
+      }
+    }
+    const persistAlignment = () => {
+      try {
+        writeJsonAtomic(alignmentCachePath, { fingerprint: alignmentFingerprint, batches: cachedBatches });
+      } catch { /* best-effort checkpoint */ }
+    };
     const aligned = new Map();
     const fallbackIds = new Set();
-    const batchSize = 24;
     for (let start = 0; start < local.segments.length; start += batchSize) {
       if (signal?.aborted) throw providerError('已取消语音转写。', 'AI_CANCELLED');
       const batch = local.segments.slice(start, start + batchSize);
+      const batchIndex = Math.floor(start / batchSize);
+      const batchKey = String(batchIndex);
+      if (Array.isArray(cachedBatches[batchKey])) {
+        for (const item of cachedBatches[batchKey]) aligned.set(String(item.id), cleanText(item.text));
+        continue;
+      }
+      const batchStartMs = batch[0]?.startMs ?? 0;
+      const batchEndMs = batch[batch.length - 1]?.endMs ?? batchStartMs;
+      const referenceSegments = selectOverlappingCloudSegments(cloud.segments, batchStartMs, batchEndMs, 15000);
+      const referenceText = referenceSegments.length
+        ? referenceSegments.map((item) => `${item.id}: ${item.text}`).join('\n')
+        : (cloud.segments.length ? '（该时间窗无云端参考）' : '');
       onProgress?.({
         phase: 'audio',
         progress: 0.38 + 0.04 * start / Math.max(1, local.segments.length),
-        message: `正在校订课堂文字 ${Math.floor(start / batchSize) + 1}/${Math.ceil(local.segments.length / batchSize)}…`,
+        message: `正在校订课堂文字 ${batchIndex + 1}/${Math.ceil(local.segments.length / batchSize)}…`,
       });
       try {
         const response = await this.gateway.chat({
-          provider: config.alignmentProvider || 'deepseek',
-          baseUrl: config.alignmentBaseUrl || config.baseUrl,
-          model: config.alignmentModel || 'deepseek-flash',
+          provider: alignProvider,
+          baseUrl: alignBaseUrl,
+          model: alignModel,
           capability: 'asr',
         }, {
           messages: [
             { role: 'system', content: '你是课堂转写校订器。输入包含同一课程的两份转写：带真实句段 ID 和时间的本地转写，以及更准确的云端转写。你的唯一任务是按本地 ID 校订文字，不得增删 ID、合并句段、改变顺序或补充未出现的知识。保留教师原意，修正常见术语、数字和中英文混写，去除无意义语气词。只输出 JSON：{"segments":[{"id":"T001","text":"校订后的原句"}]}' },
-            { role: 'user', content: `本地句段：\n${batch.map((item) => `${item.id}: ${item.text}`).join('\n')}\n\n云端参考：\n${cloud.segments.map((item) => `${item.id}: ${item.text}`).join('\n')}` },
+            { role: 'user', content: `本地句段：\n${batch.map((item) => `${item.id}: ${item.text}`).join('\n')}\n\n云端参考：\n${referenceText}` },
           ],
           maxTokens: 8192,
           phase: 'alignment',
@@ -453,7 +637,10 @@ class TranscriptionService {
           for (const item of batch) fallbackIds.add(item.id);
           continue;
         }
-        for (const item of parsed.segments) aligned.set(String(item.id), cleanText(item.text));
+        const batchEntries = parsed.segments.map((item) => ({ id: String(item.id), text: cleanText(item.text) }));
+        for (const item of batchEntries) aligned.set(item.id, item.text);
+        cachedBatches[batchKey] = batchEntries;
+        persistAlignment();
       } catch (error) {
         if (signal?.aborted || error.code === 'AI_CANCELLED') throw error;
         if ([401, 403].includes(error.httpStatus)) return fallback(error.message);
@@ -471,16 +658,26 @@ class TranscriptionService {
     });
     return normalizeTranscript({
       segments,
-      engine: `deepseek+${config.provider === 'tinyasr-aligned' ? 'tinyasr' : 'sensevoice'}-aligned`,
-      model: `${local.model}+${config.alignmentModel || 'deepseek-flash'}`,
+      engine: `${cloudProvider}+${config.provider === 'tinyasr-aligned' ? 'tinyasr' : 'sensevoice'}-aligned`,
+      model: `${local.model}+${alignModel}`,
       timePrecision: 'segment',
       complete: local.complete && cloud.complete,
       reason: fallbackIds.size ? `${fallbackIds.size} 个句段校订不可靠，已保留本地原文。` : '',
     });
   }
 
-  async transcribe({ inputPath, workDir, config, duration = 0, signal = null, onProgress = null, force = false } = {}) {
-    if (!inputPath || !fs.existsSync(inputPath) && !/^http:\/\/127\.0\.0\.1(?::\d+)?\//i.test(inputPath)) {
+  async transcribe({
+    inputPath,
+    workDir,
+    config,
+    duration = 0,
+    signal = null,
+    onProgress = null,
+    force = false,
+    keepSharedAudio = false,
+    onStreamExpired = null,
+  } = {}) {
+    if (!inputPath || (!fs.existsSync(inputPath) && !isLoopbackHttpUrl(inputPath))) {
       throw providerError('找不到待转写的媒体文件。', 'ASR_INPUT_MISSING');
     }
     const normalized = {
@@ -495,6 +692,14 @@ class TranscriptionService {
       alignmentProvider: config?.alignmentProvider,
       alignmentBaseUrl: config?.alignmentBaseUrl,
       alignmentModel: config?.alignmentModel,
+      cloudProvider: config?.cloudProvider,
+      cloudBaseUrl: config?.cloudBaseUrl,
+      cloudModel: config?.cloudModel,
+      cloudAudioFormat: config?.cloudAudioFormat,
+      language: config?.language,
+      prompt: config?.prompt,
+      responseFormat: config?.responseFormat,
+      keepSharedAudio: Boolean(keepSharedAudio || config?.keepSharedAudio),
     };
     if (normalized.provider === 'none') return normalizeTranscript({ segments: [], engine: 'none', complete: true, reason: '未启用语音转写。' });
     const cacheDir = this._cacheDir(workDir, normalized);
@@ -508,7 +713,7 @@ class TranscriptionService {
         continue;
       }
       if (cached) {
-        fs.writeFileSync(path.join(cacheDir, 'transcript.json'), JSON.stringify(cached), 'utf8');
+        writeJsonAtomic(path.join(cacheDir, 'transcript.json'), cached);
         break;
       }
     }
@@ -516,29 +721,48 @@ class TranscriptionService {
       onProgress?.({ phase: 'audio', progress: 0.4, message: '已复用上次的语音转写。' });
       return cached;
     }
-    let durationMs = Math.max(0, Number(duration) * 1000 || 0);
-    if (!durationMs) {
-      const probed = await ffprobeDuration(inputPath, this.ffprobePath);
-      durationMs = Math.max(0, Number(probed) * 1000 || 0);
-    }
+    let currentInputPath = inputPath;
+    let streamRetried = false;
     let result;
-    if (normalized.provider === 'sensevoice') {
-      result = await this._transcribeSenseVoice(inputPath, cacheDir, normalized, signal, onProgress);
-    } else if (normalized.provider === 'tinyasr') {
-      result = await this._transcribeTinyAsr(inputPath, cacheDir, normalized, signal, onProgress);
-    } else if (['deepseek-aligned', 'tinyasr-aligned'].includes(normalized.provider)) {
-      if (!durationMs) throw providerError('无法确定音频时长，不能安全分块转写。', 'ASR_DURATION_UNKNOWN');
-      result = await this._transcribeDeepSeekAligned(inputPath, cacheDir, normalized, durationMs, signal, onProgress, force);
-    } else if (normalized.provider === 'whisper.cpp') {
-      result = await this._transcribeWhisper(inputPath, cacheDir, signal, onProgress);
-    } else {
-      if (!durationMs) throw providerError('无法确定音频时长，不能安全分块转写。', 'ASR_DURATION_UNKNOWN');
-      result = await this._transcribeCloud(inputPath, cacheDir, normalized, durationMs, signal, onProgress, force);
+    for (;;) {
+      let durationMs = Math.max(0, Number(duration) * 1000 || 0);
+      if (!durationMs) {
+        const probed = await ffprobeDuration(currentInputPath, this.ffprobePath);
+        durationMs = Math.max(0, Number(probed) * 1000 || 0);
+      }
+      try {
+        if (normalized.provider === 'sensevoice') {
+          result = await this._transcribeSenseVoice(currentInputPath, cacheDir, normalized, signal, onProgress, durationMs);
+        } else if (normalized.provider === 'tinyasr') {
+          result = await this._transcribeTinyAsr(currentInputPath, cacheDir, normalized, signal, onProgress, durationMs);
+        } else if (['deepseek-aligned', 'tinyasr-aligned'].includes(normalized.provider)) {
+          if (!durationMs) throw providerError('无法确定音频时长，不能安全分块转写。', 'ASR_DURATION_UNKNOWN');
+          result = await this._transcribeDeepSeekAligned(currentInputPath, cacheDir, normalized, durationMs, signal, onProgress, force);
+        } else if (normalized.provider === 'whisper.cpp') {
+          result = await this._transcribeWhisper(currentInputPath, cacheDir, signal, onProgress, durationMs);
+        } else {
+          if (!durationMs) throw providerError('无法确定音频时长，不能安全分块转写。', 'ASR_DURATION_UNKNOWN');
+          result = await this._transcribeCloud(currentInputPath, cacheDir, normalized, durationMs, signal, onProgress, force);
+        }
+        break;
+      } catch (error) {
+        if (signal?.aborted || error.code === 'AI_CANCELLED' || streamRetried || typeof onStreamExpired !== 'function' || !isStreamExpiredError(error)) {
+          throw error;
+        }
+        streamRetried = true;
+        const refreshed = await onStreamExpired({ inputPath: currentInputPath, error });
+        const nextPath = typeof refreshed === 'string' ? refreshed : refreshed?.inputPath;
+        if (nextPath) currentInputPath = nextPath;
+        else if (!refreshed) throw error;
+      }
     }
-    if (result.complete && result.used) fs.writeFileSync(path.join(cacheDir, 'transcript.json'), JSON.stringify(result), 'utf8');
+    if (result.complete && result.used) writeJsonAtomic(path.join(cacheDir, 'transcript.json'), result);
     if (result.complete) {
-      for (const name of ['audio', 'sensevoice-input.wav', 'tinyasr-input.wav', 'whisper-input.wav']) {
+      for (const name of ['audio', 'sensevoice-input.wav', 'tinyasr-input.wav', 'whisper-input.wav', 'alignment-batches.json']) {
         fs.rmSync(path.join(cacheDir, name), { recursive: true, force: true });
+      }
+      if (!normalized.keepSharedAudio) {
+        fs.rmSync(path.dirname(this._sharedAudioPath(cacheDir)), { recursive: true, force: true });
       }
     }
     return result;
@@ -552,4 +776,6 @@ module.exports = {
   groupSpeechIntervals,
   formatTimestamp,
   runProcess,
+  selectOverlappingCloudSegments,
+  isLoopbackHttpUrl,
 };

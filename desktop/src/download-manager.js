@@ -19,7 +19,16 @@ const {
 } = require('./core');
 const { resolveMediaPlan } = require('./media-plan');
 
+const { mediaInputArguments } = require('./online-study-input');
+
 const ACTIVE_STATES = new Set(['queued', 'downloading', 'merging']);
+
+function asarUnpackedPath(candidate) {
+  const value = String(candidate || '');
+  const marker = `${path.sep}app.asar${path.sep}`;
+  const replacement = `${path.sep}app.asar.unpacked${path.sep}`;
+  return value.includes(marker) ? value.replace(marker, replacement) : value;
+}
 
 function resolveBinary(kind) {
   const override = kind === 'ffmpeg' ? process.env.BUCT_FFMPEG_PATH : process.env.BUCT_FFPROBE_PATH;
@@ -31,11 +40,11 @@ function resolveBinary(kind) {
   try {
     if (kind === 'ffmpeg') {
       const candidate = require('ffmpeg-static');
-      if (candidate) return candidate.replace('app.asar', 'app.asar.unpacked');
+      if (candidate) return asarUnpackedPath(candidate);
     } else {
       const mod = require('ffprobe-static');
       const candidate = typeof mod === 'string' ? mod : mod.path;
-      if (candidate) return candidate.replace('app.asar', 'app.asar.unpacked');
+      if (candidate) return asarUnpackedPath(candidate);
     }
   } catch {
     // 回退到 PATH
@@ -80,12 +89,14 @@ function runProbe(binary, args, timeoutMs = 30000) {
   });
 }
 
-async function ffprobeDuration(filePath) {
-  const result = await runProbe(resolveBinary('ffprobe'), [
+async function ffprobeDuration(filePath, ffprobePath = null) {
+  const binary = ffprobePath || resolveBinary('ffprobe');
+  const inputArgs = mediaInputArguments(filePath);
+  const result = await runProbe(binary, [
     '-v', 'error',
     '-show_entries', 'format=duration',
     '-of', 'default=noprint_wrappers=1:nokey=1',
-    filePath,
+    ...inputArgs,
   ]);
   if (result.code !== 0) return null;
   const value = Number(result.stdout.trim());
@@ -827,4 +838,4 @@ class DownloadManager extends EventEmitter {
   }
 }
 
-module.exports = { DownloadManager, resolveBinary, ffprobeDuration };
+module.exports = { DownloadManager, resolveBinary, ffprobeDuration, asarUnpackedPath };

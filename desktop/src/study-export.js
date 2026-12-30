@@ -79,4 +79,69 @@ async function writeStudyExport({ result, evidenceFiles = {}, notes = [], attach
   return { path: target, bytes: fs.statSync(target).size };
 }
 
-module.exports = { FORMATS, safeName, markdownFor, writeStudyExport };
+function normalizeExportDate(value) {
+  if (value instanceof Date && !Number.isNaN(value.getTime())) {
+    return value.toISOString().slice(0, 10);
+  }
+  const text = String(value || '').trim();
+  const match = /^(\d{4}-\d{2}-\d{2})/.exec(text);
+  if (match) return match[1];
+  if (text) {
+    const parsed = new Date(text);
+    if (!Number.isNaN(parsed.getTime())) return parsed.toISOString().slice(0, 10);
+  }
+  return new Date().toISOString().slice(0, 10);
+}
+
+async function exportStudyToDirectory({
+  document,
+  format = 'markdown',
+  outDir,
+  courseName = '',
+  date = '',
+  title = '',
+  evidenceFiles = {},
+  notes = [],
+  attachments = [],
+  context = {},
+} = {}) {
+  const meta = FORMATS[format];
+  if (!meta) throw new Error('不支持的导出格式。');
+  if (['svg', 'png'].includes(format)) throw new Error('图片导出请使用渲染层生成的图像数据。');
+  if (!document || !outDir) throw new Error('没有可导出的学习文档或输出目录。');
+  const root = path.resolve(outDir);
+  const safeCourse = safeName(courseName || context.courseName || '未分类课程');
+  const safeDate = normalizeExportDate(date || context.date || document.meta?.generatedAt);
+  const safeTitle = safeName(title || context.title || document.title || '课程复习笔记');
+  const targetDir = path.join(root, safeCourse, safeDate);
+  fs.mkdirSync(targetDir, { recursive: true });
+  const target = path.join(targetDir, `${safeTitle}.${meta.extension}`);
+  const temporary = `${target}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    await writeStudyExport({
+      result: document,
+      evidenceFiles,
+      notes,
+      attachments,
+      format,
+      destination: temporary,
+      context: {
+        ...context,
+        title: title || context.title || document.title || safeTitle,
+        courseName: courseName || context.courseName || safeCourse,
+        date: safeDate,
+      },
+    });
+    fs.renameSync(temporary, target);
+  } catch (error) {
+    try { fs.rmSync(temporary, { force: true }); } catch { /* ignore */ }
+    throw error;
+  }
+  return {
+    path: target,
+    relativePath: path.relative(root, target),
+    bytes: fs.statSync(target).size,
+  };
+}
+
+module.exports = { FORMATS, safeName, markdownFor, writeStudyExport, exportStudyToDirectory };

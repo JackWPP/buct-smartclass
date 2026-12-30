@@ -42,6 +42,25 @@ function createUpstreamRuntime({ threads, recognition, helper }, onMessage) {
   return api;
 }
 
+const wasmHashCache = new Map();
+
+function readVerifiedWasm(filePath, expectedHash) {
+  const resolved = path.resolve(filePath);
+  const stat = fs.statSync(resolved);
+  const cacheKey = `${resolved}|${stat.size}|${stat.mtimeMs}`;
+  const binary = fs.readFileSync(resolved);
+  let actualHash = wasmHashCache.get(cacheKey);
+  if (!actualHash) {
+    actualHash = crypto.createHash('sha256').update(binary).digest('hex');
+    wasmHashCache.set(cacheKey, actualHash);
+  }
+  if (actualHash !== expectedHash) {
+    wasmHashCache.delete(cacheKey);
+    throw new Error('TinyASR 运行时完整性校验失败。');
+  }
+  return binary;
+}
+
 async function transcribe(options, inputPath) {
   for (const [label, target] of [['模型', options.modelPath], ['VAD', options.vadPath], ['运行时', options.runtimeDir]]) {
     if (!target || !fs.existsSync(target)) throw new Error(`TinyASR ${label}尚未安装。`);
@@ -52,11 +71,8 @@ async function transcribe(options, inputPath) {
     recognition: fs.readFileSync(path.join(options.runtimeDir, 'worker.js'), 'utf8'),
     helper: fs.readFileSync(path.join(options.runtimeDir, 'helper.js'), 'utf8'),
   };
-  const single = fs.readFileSync(path.join(options.runtimeDir, 'tinyasr-relaxed.wasm'));
-  const threaded = fs.readFileSync(path.join(options.runtimeDir, 'tinyasr-mt-relaxed.wasm'));
-  for (const [name, binary] of [['single', single], ['threaded', threaded]]) {
-    if (crypto.createHash('sha256').update(binary).digest('hex') !== provenance.wasm[name]) throw new Error('TinyASR 运行时完整性校验失败。');
-  }
+  const single = readVerifiedWasm(path.join(options.runtimeDir, 'tinyasr-relaxed.wasm'), provenance.wasm.single);
+  const threaded = readVerifiedWasm(path.join(options.runtimeDir, 'tinyasr-mt-relaxed.wasm'), provenance.wasm.threaded);
   const wave = readWavePcm16(inputPath);
   if (wave.sampleRate !== 16000) throw new Error('TinyASR 输入采样率必须为 16000 Hz。');
   const words = [];
@@ -86,8 +102,9 @@ async function transcribe(options, inputPath) {
   });
   runtime.postMessage({ type: 'model', file: 'zh.tzf', buf: fs.readFileSync(options.modelPath) });
   await loadedPromise;
+  const durationSec = wave.samples.length / wave.sampleRate;
   const donePromise = new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('TinyASR 音频识别超时。')), Math.max(180000, wave.samples.length / wave.sampleRate * 3000));
+    const timer = setTimeout(() => reject(new Error('TinyASR 音频识别超时。')), Math.max(240000, Math.round(durationSec * 5000)));
     runtime.onDone = (message) => {
       if (message.type === 'filedone') { clearTimeout(timer); resolve(message); }
       else if (message.type === 'error') { clearTimeout(timer); reject(new Error(message.text)); }
@@ -97,8 +114,8 @@ async function transcribe(options, inputPath) {
   const result = await donePromise;
   return {
     segments: segmentsFromWords(words),
-    durationMs: Math.round(wave.samples.length / wave.sampleRate * 1000),
-    elapsedMs: Math.round(result.rtf * wave.samples.length / wave.sampleRate * 1000),
+    durationMs: Math.round(durationSec * 1000),
+    elapsedMs: Math.round(result.rtf * durationSec * 1000),
     threads: ready.threads,
   };
 }
@@ -110,14 +127,37 @@ if (path.resolve(process.argv[1] || '') === __filename) {
       .catch((error) => parentPort.postMessage({ type: 'error', error: error.message, stack: error.stack }));
   } else {
     try { os.setPriority(os.constants.priority.PRIORITY_BELOW_NORMAL); } catch {}
+    let activeWorker = null;
+    let shuttingDown = false;
+    const terminateActiveWorker = async () => {
+      const worker = activeWorker;
+      activeWorker = null;
+      if (!worker) return;
+      try { await worker.terminate(); } catch { /* ignore */ }
+    };
+    const shutdown = (exitCode = 0) => {
+      if (shuttingDown) return;
+      shuttingDown = true;
+      terminateActiveWorker().finally(() => process.exit(exitCode));
+    };
+    process.on('disconnect', () => shutdown(0));
+    process.on('SIGTERM', () => shutdown(0));
+    process.on('SIGINT', () => shutdown(0));
     process.on('message', (message) => {
       if (message?.type !== 'transcribe') return;
-      const worker = new Worker(__filename, { workerData: { options: JSON.parse(process.argv[2] || '{}'), inputPath: message.inputPath } });
-      worker.on('message', (value) => process.send?.(value));
-      worker.once('error', (error) => process.send?.({ type: 'error', error: error.message, stack: error.stack }));
-      worker.once('exit', (code) => { if (code) process.send?.({ type: 'error', error: `TinyASR 工作线程退出（${code}）。` }); });
+      terminateActiveWorker().finally(() => {
+        if (shuttingDown) return;
+        const worker = new Worker(__filename, { workerData: { options: JSON.parse(process.argv[2] || '{}'), inputPath: message.inputPath } });
+        activeWorker = worker;
+        worker.on('message', (value) => process.send?.(value));
+        worker.once('error', (error) => process.send?.({ type: 'error', error: error.message, stack: error.stack }));
+        worker.once('exit', (code) => {
+          if (activeWorker === worker) activeWorker = null;
+          if (code && !shuttingDown) process.send?.({ type: 'error', error: `TinyASR 工作线程退出（${code}）。` });
+        });
+      });
     });
   }
 }
 
-module.exports = { createUpstreamRuntime, transcribe };
+module.exports = { createUpstreamRuntime, transcribe, readVerifiedWasm };

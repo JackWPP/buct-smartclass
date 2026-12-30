@@ -2,7 +2,7 @@
 
 const os = require('node:os');
 const path = require('node:path');
-const { fork, spawn } = require('node:child_process');
+const { fork } = require('node:child_process');
 
 function unpackedPath(target) {
   return String(target || '').replace(`${path.sep}app.asar${path.sep}`, `${path.sep}app.asar.unpacked${path.sep}`);
@@ -10,25 +10,18 @@ function unpackedPath(target) {
 
 function setChildPriority(pid) {
   const childPid = Number(pid);
-  if (!Number.isInteger(childPid)) return;
-  if (process.platform === 'win32') {
-    try {
-      const child = spawn('powershell.exe', [
-        '-NoProfile', '-NonInteractive', '-Command',
-        `try { (Get-Process -Id ${childPid}).PriorityClass = [System.Diagnostics.ProcessPriorityClass]::BelowNormal } catch {}`,
-      ], { windowsHide: true, stdio: 'ignore' });
-      child.on('error', () => {});
-      child.unref();
-    } catch {
-      // Process priority is best-effort; each engine enforces its own thread limit.
-    }
-    return;
-  }
+  if (!Number.isInteger(childPid) || childPid <= 0) return;
   try {
     os.setPriority(childPid, os.constants.priority.PRIORITY_BELOW_NORMAL);
   } catch {
-    // macOS/Linux priority is best-effort; workers also lower their own priority.
+    // Process priority is best-effort; each engine enforces its own thread limit.
   }
+}
+
+function cancelledError() {
+  const error = new Error('已取消本地语音识别。');
+  error.code = 'AI_CANCELLED';
+  return error;
 }
 
 class SenseVoiceSidecar {
@@ -38,28 +31,42 @@ class SenseVoiceSidecar {
   }
 
   transcribe(inputPath, { signal = null, onProgress = null } = {}) {
+    if (signal?.aborted) return Promise.reject(cancelledError());
     const workerPath = unpackedPath(this.workerPath || path.join(__dirname, 'sensevoice-worker.js'));
     return new Promise((resolve, reject) => {
       const child = fork(workerPath, [JSON.stringify(this.options)], { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
       this.setPriority(child.pid);
       let settled = false;
+      let exited = false;
       let stderr = '';
+      child.once('exit', () => { exited = true; });
       const finish = (error, result) => {
         if (settled) return;
         settled = true;
         signal?.removeEventListener('abort', onAbort);
-        const timer = setTimeout(() => {
+        const settle = () => {
           if (error) reject(error);
           else resolve(result);
-        }, 2000);
-        child.once('exit', () => {
+        };
+        if (exited) {
+          settle();
+          return;
+        }
+        let exitHandled = false;
+        const done = () => {
+          if (exitHandled) return;
+          exitHandled = true;
           clearTimeout(timer);
-          if (error) reject(error);
-          else resolve(result);
-        });
+          settle();
+        };
+        const timer = setTimeout(() => {
+          try { child.kill('SIGKILL'); } catch { /* ignore */ }
+          done();
+        }, 2000);
+        child.once('exit', done);
         try { child.kill(); } catch { /* ignore */ }
       };
-      const onAbort = () => finish(new Error('已取消本地语音识别。'));
+      const onAbort = () => finish(cancelledError());
       if (signal) {
         if (signal.aborted) {
           onAbort();
