@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80" viewBox="0 0 80 80" fill="none" stroke="#131411" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round">
+  <title>智慧课堂</title>
+  <style>@media (prefers-color-scheme:dark){.outline{stroke:#f8f9f5;stroke-width:7}}</style>
+  <g transform="rotate(-7 39 38)">
+    <path fill="#8bc41c" stroke="#8bc41c" stroke-width="2.4" d="M40 19Q38 6 22 5C24 15 31 18 40 19C42 8 49 4 61 5C58 14 50 18 40 19Z"/>
+    <path class="outline" fill="white" d="M18 43C14 32 18 21 27 18C33 15 44 15 50 18C59 22 63 29 60 42L54 53L24 54Z"/>
+    <path fill="#131411" d="M18 40Q13 30 21 23C27 13 48 14 54 20Q64 26 60 40L55 36L52 27Q48 33 40 32L41 27Q34 34 28 33L29 28Q25 35 18 40Z"/>
+    <path d="M30 40v1M46 40v1" stroke-width="4.5"/>
+  </g>
+  <path fill="white" class="outline" d="M11 42Q24 43 39 54Q51 44 69 41L67 67Q51 68 40 75Q28 68 13 67Z"/>
+  <path d="M11 42Q24 43 39 54Q51 44 69 41L67 67Q51 68 40 75Q28 68 13 67ZM39 54L40 74"/>
+  <path fill="white" d="M11 50C4 51 5 63 13 62C20 61 19 49 11 50ZM69 50C76 50 75 62 68 62C60 62 62 50 69 50Z"/>
+</svg>

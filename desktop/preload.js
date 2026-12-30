@@ -59,6 +59,8 @@ contextBridge.exposeInMainWorld('smartclass', {
   readScreenshot: (id) => call('screenshots:read', { id }),
   deleteScreenshot: (id) => call('screenshots:delete', { id }),
   revealScreenshot: (id) => call('screenshots:reveal', { id }),
+  getCourseLibrary: () => call('course-library:library'),
+  toggleGroupFavorite: (key) => call('course-library:favorite', key),
   getGroupedCourses: () => call('courses:grouped'),
   enqueueCache: (course, mode) => call('media:cacheEnqueue', { course, mode }),
   pauseCache: (id) => call('media:cachePause', id),

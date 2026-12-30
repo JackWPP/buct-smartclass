@@ -718,7 +718,8 @@ function createWindow() {
   mainWindow.webContents.on('will-navigate', (event, url) => {
     if (!url.startsWith('file:')) event.preventDefault();
   });
-  mainWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  const entry = cliArgs.includes('--course-library') ? 'course-library/index.html' : 'index.html';
+  mainWindow.loadFile(path.join(__dirname, 'renderer', entry));
   mainWindow.webContents.once('did-finish-load', () => {
     probeRuntime().catch(() => {});
   });
@@ -944,7 +945,7 @@ function registerIpc() {
     return webVpnInfo();
   });
 
-  handle('courses:list', async ({ sort = 'StartTime' } = {}) => {
+  handle('courses:list', async ({ sort = 'StartTime', requireOnline = false } = {}) => {
     if (!credentials.load()) throw new SessionExpired();
     const client = createClient();
     await client.syncClock();
@@ -957,7 +958,7 @@ function registerIpc() {
     } catch (error) {
       if (error instanceof SessionExpired) credentials.clear();
       const cached = mediaLibrary.getCatalog();
-      if (!(error instanceof SessionExpired) && cached.length) return cached;
+      if (!requireOnline && !(error instanceof SessionExpired) && cached.length) return cached;
       throw error;
     }
   });
@@ -1233,6 +1234,27 @@ function registerIpc() {
       return true;
     }
     throw new Error('截图文件不存在。');
+  });
+
+  // React 课程页按课程和教师收藏整门课，原客户端的单讲收藏保持独立。
+  handle('course-library:favorite', async (key) => {
+    const groups = groupCourses(mediaLibrary.getCatalog());
+    if (!groups.some((group) => group.key === key)) throw new Error('当前目录中没有这门课。');
+    return contentRepository.toggleFavorite({ scopeType: 'group', scopeId: key });
+  });
+
+  handle('course-library:library', async () => {
+    const catalog = mediaLibrary.getCatalog();
+    const [notes, favorites] = await Promise.all([
+      contentRepository.listNotebook(), contentRepository.listFavorites('group'),
+    ]);
+    const media = catalog.map(({ NewID }) => ({
+      newId: String(NewID), ...mediaLibrary.getPlayback(NewID),
+    })).filter((item) => item.lastPlayedAt);
+    return {
+      groups: groupCourses(catalog, { media, tags: mediaLibrary.getTagsMap() }),
+      notes, favorites: favorites.map((item) => item.scopeId),
+    };
   });
 
   handle('courses:grouped', async () => {
