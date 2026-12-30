@@ -59,6 +59,21 @@ contextBridge.exposeInMainWorld('smartclass', {
   readScreenshot: (id) => call('screenshots:read', { id }),
   deleteScreenshot: (id) => call('screenshots:delete', { id }),
   revealScreenshot: (id) => call('screenshots:reveal', { id }),
+  listSemesters: () => call('semesters:list'),
+  getTimetable: (options) => call('timetable:get', options),
+  listKnowledge: (options) => call('knowledge:list', options),
+  getKnowledge: (id) => call('knowledge:get', id),
+  searchKnowledge: (query, options) => call('knowledge:search', query, options),
+  deleteKnowledge: (id) => call('knowledge:delete', id),
+  openVault: () => call('knowledge:openVault'),
+  synthesizeKnowledge: (options) => call('knowledge:synthesize', options),
+  onKnowledgeUpdate: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on('knowledge:update', listener);
+    return () => ipcRenderer.removeListener('knowledge:update', listener);
+  },
+  searchGlobal: (query) => call('search:global', query),
+  getMcpConfig: () => call('mcp:config'),
   getCourseLibrary: () => call('course-library:library'),
   toggleGroupFavorite: (key) => call('course-library:favorite', key),
   getGroupedCourses: () => call('courses:grouped'),

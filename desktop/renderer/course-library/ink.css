@@ -4621,3 +4621,187 @@ aside {
     animation: none;
   }
 }
+
+/* Campus pages use the same paper, rules and annotation color as the reader. */
+.campusTitle, .weekNav, .meetingTools, .vaultFilters, .viewModes {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.campusTitle {
+  flex-wrap: wrap;
+  padding-bottom: 22px;
+  gap: 12px;
+}
+.campusTitle h1 {
+  font-size: clamp(34px, 3.15vw, 50px);
+  font-weight: 400;
+  letter-spacing: .06em;
+  margin-right: 16px;
+}
+.campus small, .hitGroup, .agentConnect small {
+  color: var(--sub);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.campus input, .campus select, .inkPill, .weekNav button {
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 8px 12px;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+}
+.inkPill, .weekNav button { display: inline-flex; align-items: center; gap: 5px; }
+.inkPill svg, .weekNav svg, .meetingTools svg, .vaultRemove svg { width: 15px; height: 15px; }
+.inkPill:hover, .weekNav button:hover, .vaultDocuments button:hover, .meetingTools button:hover {
+  color: var(--accent);
+  background: var(--tint);
+}
+.inkPill:disabled, .weekNav button:disabled { opacity: .55; }
+.legendLine { display: inline-block; width: 22px; height: 3px; background: var(--accent); vertical-align: middle; }
+.weekScroll { overflow: auto; border: 1px solid var(--line); border-radius: 14px; }
+.weekGrid {
+  min-width: 954px;
+  display: grid;
+  grid-template-columns: 54px repeat(7, minmax(0, 1fr));
+  font-variant-numeric: tabular-nums;
+}
+.weekRow { display: contents; }
+.weekGrid header, .weekGrid > span, .weekRow > div {
+  padding: 10px 5px;
+  box-shadow: 1px 1px 0 var(--line);
+}
+.weekRow > div { min-height: clamp(176px, 22vh, 250px); }
+.weekGrid header {
+  text-align: center;
+  background: var(--rail);
+  font-weight: 560;
+  display: grid;
+  place-content: center;
+}
+.weekGrid .isToday { background: var(--tint); color: var(--accent); }
+.meetingCard {
+  border: 1px solid var(--line);
+  border-top: 3px solid var(--accent);
+  padding: 10px 8px 5px;
+  background: var(--paper);
+  border-radius: 8px;
+  box-shadow: 0 2px 5px #28160006;
+  transition: border-color .2s;
+}
+.weekRow:nth-child(2n) .meetingCard { border-top-color: #a3734a; }
+.weekRow:last-child .meetingCard { border-top-color: #678493; }
+.meetingCard + .meetingCard { margin-top: 8px; }
+.meetingCard:hover, .meetingCard:focus-within { border-color: var(--accent); }
+.meetingCard > button { display: grid; gap: 4px; width: 100%; text-align: left; }
+.meetingCard b { color: var(--ink); font-size: 14px; line-height: 1.45; overflow-wrap: anywhere; }
+.meetingCard span, .meetingCard small { color: var(--sub); line-height: 1.5; font-size: 11px; }
+.meetingCard strong { color: var(--accent); font-size: 12px; font-weight: 550; }
+.meetingProgress { height: 3px; background: var(--soft); margin: 8px 0 4px; }
+.meetingProgress i { display: block; height: 100%; background: var(--accent); }
+.meetingTools { justify-content: space-between; gap: 2px; }
+.meetingTools button { border: 0; padding: 5px 2px; font-size: 11px; border-radius: 5px; }
+.meetingTools svg { width: 14px; }
+.meetingTools .inkPill svg { display: none; }
+.sessionActions .inkPill { padding: 3px 8px; color: var(--accent); font-size: 12px; }
+.vaultColumns {
+  display: grid;
+  grid-template-columns: clamp(238px, 22vw, 340px) minmax(0, 1fr);
+  gap: clamp(24px, 4vw, 68px);
+  align-items: start;
+  padding-top: 24px;
+  border-top: 1px solid var(--line);
+}
+.vaultColumns aside { position: sticky; top: 16px; max-height: calc(100vh - 48px); overflow-y: auto; }
+.vaultColumns input, .vaultColumns select, .scopeForm select { min-width: 0; width: 100%; }
+.vaultFilters { margin: 8px 0 18px; }
+.vaultFilters select:last-child { flex-basis: 140px; }
+.vaultDocuments button {
+  display: grid;
+  text-align: left;
+  padding: 14px 12px;
+  border-top: 1px solid var(--line);
+  gap: 5px;
+  width: 100%;
+}
+.vaultDocuments button[aria-current=true] { background: var(--tint); box-shadow: inset 3px 0 var(--accent); }
+.vaultDocuments b { font-size: 14px; font-weight: 540; line-height: 1.7; }
+.vaultRemove { float: right; font-size: 12px; color: var(--sub); gap: 5px; }
+.inkReader { max-width: 76ch; line-height: 1.95; color: var(--text); overflow-wrap: anywhere; }
+.inkReader h2, .inkReader h3 { font-weight: 550; color: var(--ink); }
+.inkReader h2 { font-size: 28px; line-height: 1.5; margin: 12px 0; }
+.inkReader h3 { margin: 32px 0 12px; padding-top: 20px; border-top: 1px solid var(--line); font-size: 22px; }
+.inkReader h4 { margin: 22px 0 5px; font-weight: 600; }
+.inkReader p { white-space: pre-wrap; }
+.inkReader .leadText { color: var(--accent); padding: 14px 18px; background: var(--tint); border-radius: 8px; }
+.citation { color: var(--accent); background: var(--tint); font: 12px/1.55 Consolas, monospace; padding: 3px 7px; border-radius: 6px; margin: 3px 5px 3px 0; }
+.citation:hover { text-decoration: underline; }
+.agentConnect { overflow: auto; max-height: 64vh; overflow-wrap: anywhere; }
+.agentConnect pre { white-space: pre-wrap; background: var(--rail); padding: 12px; margin: 12px 0; font-size: 13px; user-select: text; }
+.hitGroup { font-weight: 500; margin: 15px 8px 5px; color: var(--accent); }
+.finder .rec > div { min-width: 0; }
+.finder .rec small { white-space: normal; overflow-wrap: anywhere; }
+.finder .rec code { color: var(--accent); font-size: 12px; }
+.screen .screenStage.views-compare { display: grid; grid-template-rows: minmax(0, 1fr); grid-template-columns: 1fr 1fr; align-items: center; aspect-ratio: 16/9; }
+.screen:is(.fillWindow, :fullscreen) .screenStage.views-compare { aspect-ratio: auto; }
+.screen .screenStage.views-compare video { width: 100%; min-width: 0; height: 100%; position: static; object-fit: contain; }
+.screen .screenStage.views-pip .secondaryView {
+  position: absolute; top: 4%; right: 3%; width: 32%; height: auto; aspect-ratio: 16/9;
+  border: 1px solid #faf6ea88; background: #141410; border-radius: 7px; box-shadow: 0 5px 16px #0004;
+}
+.screen .controls .viewModes {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 12px;
+  background: #24241fd9;
+  color: #fff;
+  padding: 3px;
+  border-radius: 16px;
+  gap: 2px;
+}
+.viewModes button { font-size: 12px; border-radius: 16px; padding: 5px 10px; }
+.viewModes button[aria-pressed=true], .viewModes button:hover { background: #fbf6e8; color: #343025; }
+@media (max-width: 900px) {
+  .vaultColumns { grid-template-columns: minmax(0, 1fr); }
+  .vaultColumns aside { position: static; max-height: 260px; }
+}
+
+.scopeForm {
+  padding: 12px;
+  display: grid;
+  gap: 8px;
+  background: var(--rail);
+  border-radius: 10px;
+  margin: 12px 0;
+}
+.scopeForm button { justify-content: center; }
+.inkReader p, .inkReader h4 { user-select: text; }
+.vaultColumns > div { min-width: 0; }
+.vaultFilters select, .scopeForm select { text-overflow: ellipsis; }
+.agentConnect { padding: 10px; }
+.campus button:focus-visible, .viewModes button:focus-visible {
+  outline-offset: 2px;
+  outline: 2px solid var(--accent);
+}
+.meetingTools button { min-height: 30px; }
+.meetingTools > button:not(.inkPill) { min-width: 22px; justify-content: center; }
+.meetingTools .inkPill { background: var(--tint); color: var(--accent); }
+.meetingCard span:empty { display: none; }
+.meetingCard b { font-weight: 570; }
+.screen .screenStage .secondaryView { cursor: pointer; }
+.screen.clean .secondaryView { cursor: none; }
+.screen:is(.fillWindow, :fullscreen) .screenStage.views-pip .secondaryView { bottom: auto; }
+.screen .viewModes button { height: auto; width: auto; white-space: nowrap; }
+@media (max-width: 1250px) {
+  .weekGrid { min-width: 840px; }
+  .meetingTools > button:not(.inkPill) { min-width: 19px; }
+  .meetingCard { padding: 8px 5px; }
+}
+@media (max-width: 680px) {
+  .campusTitle { gap: 8px; }
+  .campusTitle h1 { width: 100%; }
+  .campusTitle .push { display: none; }
+  .screen .viewModes button { padding: 4px 6px; font-size: 11px; }
+}

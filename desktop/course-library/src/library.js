@@ -124,6 +124,11 @@ function buildLessonSessions(courseKey, lessons, rawSessions) {
 export function adapt(snapshot) {
   const logs = {}, index = new Map()
   const keys = new Map()
+  const meetingsByCourse = new Map()
+  for (const meeting of snapshot?.meetings || []) {
+    if (!meetingsByCourse.has(meeting.courseKey)) meetingsByCourse.set(meeting.courseKey, [])
+    meetingsByCourse.get(meeting.courseKey).push(meeting)
+  }
   const groups = Array.isArray(snapshot?.groups) ? snapshot.groups : []
   courses = groups.map((group, tile) => {
     const { key, name, teacher, lectures = [], sessions: rawSessions = [] } = group || {}
@@ -145,7 +150,18 @@ export function adapt(snapshot) {
         }
       }
     })
-    const sessions = buildLessonSessions(key, lessons, rawSessions)
+    const meetings = meetingsByCourse.get(key)
+    const indexById = new Map(lessons.map((l, i) => [l.id, i]))
+    const sessions = meetings?.length ? meetings.map(m => {
+      const indices = m.lectureIds.map(id => indexById.get(id)).filter(Number.isInteger)
+      const entries = indices.map(i => lessons[i])
+      return {
+        ...m, sessionKey: m.key, indices, lectures: entries.map(l => l.raw),
+        downloadCount: entries.filter(l => l.local).length, cacheCount: entries.filter(l => l.cached).length,
+        label: [m.teachingWeek && '第 ' + m.teachingWeek + ' 周', m.weekday + ' ' + m.block +
+          (m.periodRange ? ' 第 ' + m.periodRange.replace('-', '–') + ' 节' : ''), m.date].filter(Boolean).join(' · '),
+      }
+    }).filter(s => s.indices.length) : buildLessonSessions(key, lessons, rawSessions)
     const courseTags = [...new Set(lessons.flatMap((l) => l.tags || []))]
     return {
       id: key,
@@ -176,6 +192,6 @@ export function adapt(snapshot) {
 export function preferences() {
   try { return JSON.parse(localStorage.getItem('smartclass-settings')) || {} } catch { return {} }
 }
-export function savePreferences({ theme, layout, speed, auto, volume }) {
-  localStorage.setItem('smartclass-settings', JSON.stringify({ theme, layout, speed, auto, volume }))
+export function savePreferences({ theme, layout, speed, courseSpeeds, auto, volume }) {
+  localStorage.setItem('smartclass-settings', JSON.stringify({ theme, layout, speed, courseSpeeds, auto, volume }))
 }
