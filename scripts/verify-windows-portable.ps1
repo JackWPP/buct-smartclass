@@ -21,7 +21,8 @@ if ((Get-Item -LiteralPath $exe).Length -lt 50MB) { throw 'portable EXE 体积�
 if ([IO.Path]::GetExtension($video) -ine '.mp4') { throw '播放器验收需要 MP4 合成视频。' }
 $data = [IO.Path]::GetFullPath($DataDir)
 $output = [IO.Path]::GetFullPath($OutputDir)
-$tempRoot = [IO.Path]::GetFullPath($env:TEMP).TrimEnd('\') + '\'
+$resolvedTemp = (& node -e "const fs=require('node:fs');console.log(fs.realpathSync.native(process.env.TEMP||process.argv[1]))" $env:TEMP 2>$null | Select-Object -First 1)
+$tempRoot = [IO.Path]::GetFullPath($(if ($resolvedTemp) { $resolvedTemp.Trim() } else { $env:TEMP })).TrimEnd('\') + '\'
 if ($data.StartsWith($tempRoot, [StringComparison]::OrdinalIgnoreCase)) {
   throw '数据目录必须与 TEMP 解包目录分离。'
 }
@@ -72,6 +73,7 @@ $task = [ordered]@{
 [IO.File]::WriteAllText((Join-Path $fixtureDir 'downloads.json'), (ConvertTo-Json -InputObject @($task) -Depth 6), [Text.UTF8Encoding]::new($false))
 
 $script:runtimeRoot = ''
+$script:activeDebugPort = 0
 $script:running = @()
 $script:unpackRoots = @()
 $success = $false
@@ -134,15 +136,21 @@ function Start-Portable([int]$DebugPort = 0) {
 }
 
 function Get-CoreProcesses {
+  $debugFlag = if ($script:activeDebugPort -gt 0) { "--remote-debugging-port=$($script:activeDebugPort)" } else { '' }
   $all = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | ForEach-Object {
     $executable = ([string]$_.ExecutablePath).Replace('"', '')
+    $cmdLine = [string]$_.CommandLine
     if ($_.Name -eq 'BUCT-SmartClass-Electron.exe' -and $executable -and (
       ($script:runtimeRoot -and $executable.StartsWith($script:runtimeRoot, [StringComparison]::OrdinalIgnoreCase)) -or
-      (-not $script:runtimeRoot -and [string]$_.CommandLine -and $_.CommandLine.Contains($data))
+      (-not $script:runtimeRoot -and $cmdLine -and $cmdLine.IndexOf($data, [StringComparison]::OrdinalIgnoreCase) -ge 0 -and
+        (-not $debugFlag -or $cmdLine.IndexOf($debugFlag, [StringComparison]::OrdinalIgnoreCase) -ge 0))
     )) { $_ }
   })
   if (-not $script:runtimeRoot -and $all.Count) {
-    $script:runtimeRoot = [IO.Path]::GetFullPath((Split-Path -Parent $all[0].ExecutablePath.Replace('"', ''))).TrimEnd('\')
+    $primary = $all | Where-Object { -not $debugFlag -or ([string]$_.CommandLine).IndexOf($debugFlag, [StringComparison]::OrdinalIgnoreCase) -ge 0 } | Select-Object -First 1
+    if ($primary) {
+      $script:runtimeRoot = [IO.Path]::GetFullPath((Split-Path -Parent $primary.ExecutablePath.Replace('"', ''))).TrimEnd('\')
+    }
   }
   return @($all | Where-Object {
     -not $script:runtimeRoot -or $_.ExecutablePath.Replace('"', '').StartsWith($script:runtimeRoot, [StringComparison]::OrdinalIgnoreCase)
@@ -175,8 +183,8 @@ function Wait-MainWindow([Diagnostics.Process]$outer, [int]$seconds) {
     $windows = @(Get-MainWindows)
     if ($windows.Count) { return $windows }
     $outer.Refresh()
-    if ($outer.HasExited -and $outer.ExitCode -ne 0) {
-      throw "portable 启动失败，退出码 0x$('{0:X8}' -f $outer.ExitCode)。"
+    if ($outer.HasExited) {
+      throw "portable 在显示主窗口前提前退出，退出码 0x$('{0:X8}' -f $outer.ExitCode)。"
     }
     Start-Sleep -Milliseconds 200
   }
@@ -184,7 +192,10 @@ function Wait-MainWindow([Diagnostics.Process]$outer, [int]$seconds) {
     $p = Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue
     "pid=$($_.ProcessId) hwnd=$($p.MainWindowHandle) title='$($p.MainWindowTitle)'"
   })
-  throw "portable 在 ${seconds} 秒内没有显示主窗口（coreCount=$($diag.Count): $($diag -join '; ')）。"
+  $anyBuct = @(Get-CimInstance Win32_Process -Filter "Name LIKE 'BUCT-SmartClass%'" -ErrorAction SilentlyContinue | ForEach-Object {
+    "name=$($_.Name) pid=$($_.ProcessId) exe=$($_.ExecutablePath) cmd=$($_.CommandLine)"
+  })
+  throw "portable 在 ${seconds} 秒内没有显示主窗口（coreCount=$($diag.Count): $($diag -join '; '); runtimeRoot='$($script:runtimeRoot)'; outerExited=$($outer.HasExited); allBuct=$($anyBuct.Count): $($anyBuct -join ' | ')）。"
 }
 
 function Wait-SecondExit($item) {
@@ -234,6 +245,7 @@ $debugPort = ([Net.IPEndPoint]$listener.LocalEndpoint).Port
 $listener.Stop()
 
 try {
+  $script:activeDebugPort = $debugPort
   $first = Start-Portable -DebugPort $debugPort
   $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSec)
   $second = $null
