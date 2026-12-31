@@ -270,6 +270,10 @@ jobs:
         run: npm --prefix desktop ci
 
       - name: Pack macOS arm64 app bundle
+        env:
+          # ci.yml has no signing secrets; allow electron-builder to run ad-hoc signing (-c.mac.identity=-) on PR builds.
+          CSC_FOR_PULL_REQUEST: 'true'
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: npm --prefix desktop run pack:mac
 
       - name: Verify macOS arm64 startup & runtime
