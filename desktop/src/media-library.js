@@ -462,6 +462,12 @@ class MediaLibrary {
     return this.listMedia(matchingDownloads, matchingCaches)[0] || null;
   }
 
+  getDownloadSource(taskId, tasks) {
+    // 同一节录播可能下载了多个机位，只解析用户点选的任务。
+    const task = (tasks || []).find((entry) => entry && entry.id === String(taskId || ''));
+    return task ? this.getPlayableSource(task.newId, [task]) : null;
+  }
+
   removeCacheTask(task) {
     if (!task) return false;
     let removed = false;
@@ -522,8 +528,17 @@ class MediaLibrary {
   }
 }
 
+function resolveLocalDownloadSource(mediaLibrary, taskId, newId, tasks) {
+  const id = String(taskId);
+  const source = mediaLibrary.getDownloadSource(id, tasks);
+  if (!source) throw new Error('找不到对应的下载任务媒体文件。');
+  if (String(source.newId) !== String(newId)) throw new Error('下载任务与录播不匹配。');
+  return { source, assetKey: `download:${id}` };
+}
+
 module.exports = {
   MediaLibrary,
+  resolveLocalDownloadSource,
   sanitizeCourseSnapshot,
   normalizeTag,
   isInside,

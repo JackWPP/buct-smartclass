@@ -261,6 +261,10 @@ def _open_local_file(path: Path) -> bool:
         if sys.platform == "win32":
             os.startfile(str(path))  # type: ignore[attr-defined]
             return True
+        if sys.platform == "darwin":
+            proc = subprocess.run(["open", str(path)], check=False)
+            if proc.returncode == 0:
+                return True
         return bool(webbrowser.open(path.resolve().as_uri()))
     except Exception:
         return False
@@ -1119,16 +1123,41 @@ def _probe_url(url: str, resolver: DirectResolver, timeout: float = 12.0) -> dic
         }
 
 
+def _find_media_tool(name: str) -> str | None:
+    env_key = "BUCT_FFMPEG_PATH" if name == "ffmpeg" else "BUCT_FFPROBE_PATH"
+    env_val = os.environ.get(env_key, "").strip()
+    candidates: list[str] = []
+    if env_val:
+        candidates.append(env_val)
+    which = shutil.which(name)
+    if which:
+        candidates.append(which)
+    if sys.platform == "darwin":
+        candidates.extend([
+            f"/opt/homebrew/bin/{name}",
+            f"/usr/local/bin/{name}",
+            str(BASE_DIR / "desktop" / "build" / "macos-arm64" / name),
+            f"/Applications/BUCT SmartClass.app/Contents/Resources/media-tools/{name}",
+        ])
+    for candidate in dict.fromkeys(candidates):
+        path = Path(candidate)
+        if path.is_file() and os.access(path, os.X_OK):
+            return str(path)
+    return None
+
+
 def _tool_info(name: str) -> dict[str, Any]:
-    path = shutil.which(name)
+    path = _find_media_tool(name)
     if not path:
         return {"available": False, "path": None, "version": None}
-    version = None
     try:
         proc = subprocess.run([path, "-version"], capture_output=True, text=True, timeout=8)
-        version = (proc.stdout or proc.stderr or "").splitlines()[0][:150]
+        if proc.returncode != 0:
+            return {"available": False, "path": path, "version": None}
+        lines = (proc.stdout or proc.stderr or "").splitlines()
+        version = lines[0][:150] if lines else None
     except Exception:
-        pass
+        return {"available": False, "path": path, "version": None}
     return {"available": True, "path": path, "version": version}
 
 
@@ -1181,15 +1210,16 @@ def cmd_doctor(client: SmartClassClient, args: argparse.Namespace) -> int:
     proxy_env = _proxy_env_summary()
     direct_ready = bool(direct_probe.get("ok"))
     webvpn_ready = webvpn_state == "valid"
+    vpn_cmd = "python smartclass.py webvpn login" if os.name == "nt" else "./sc webvpn login"
     advice: list[str] = []
     if any(hosts[h].get("system_fake") for h in hosts) and any(hosts[h].get("direct_ip") for h in hosts):
         advice.append("检测到系统 DNS 返回 Clash 伪 IP（198.18.x）；已由直连 DNS 绕过，无需关闭代理。")
     if not direct_ready and not webvpn_ready:
-        advice.append("直连不可用：校外环境请运行 `webvpn login`，并在命令前加 `--webvpn`。")
+        advice.append(f"直连不可用：校外环境请运行 `{vpn_cmd}`，并在命令前加 `--webvpn`。")
     if direct_ready and webvpn_ready:
         advice.append("直连与 WebVPN 均可用；日常用直连，校外/受限时使用 --webvpn。")
     if webvpn_state in ("missing", "expired"):
-        advice.append("如需校外访问：运行 `python smartclass.py webvpn login` 完成一次认证，再使用 `--webvpn`。")
+        advice.append(f"如需校外访问：运行 `{vpn_cmd}` 完成一次认证，再使用 `--webvpn`。")
     if not session_info["logged_in"]:
         advice.append("当前智慧课堂会话不可用：运行 `login`（WebVPN 模式下用 `--webvpn login`）扫码。")
     if not tools["ffmpeg"]["available"] or not tools["ffprobe"]["available"]:
@@ -1717,7 +1747,7 @@ def ffmpeg_concat(
     reencode: bool = False,
     log: Any = print,
 ) -> None:
-    ffmpeg = shutil.which("ffmpeg")
+    ffmpeg = _find_media_tool("ffmpeg")
     if not ffmpeg:
         raise SmartClassError("找不到 ffmpeg，无法合并；分段文件已保留。")
     list_path = work_dir / ".concat.txt"
@@ -1758,7 +1788,7 @@ def ffmpeg_concat(
 
 
 def ffprobe_duration(path: Path) -> float | None:
-    ffprobe = shutil.which("ffprobe")
+    ffprobe = _find_media_tool("ffprobe")
     if not ffprobe:
         return None
     try:
@@ -2273,7 +2303,11 @@ def default_desktop_study_data_dir() -> Path | None:
     release = BASE_DIR / "release"
     if release.is_dir():
         candidates.extend(sorted(release.glob("BUCT-SmartClass-*-win-x64/userdata/data"), reverse=True))
-    return next((candidate for candidate in candidates if candidate.is_dir()), None)
+    existing = [candidate for candidate in candidates if candidate.is_dir()]
+    for candidate in existing:
+        if (candidate / "content.db").is_file() or (candidate / "summaries.json").is_file():
+            return candidate
+    return existing[0] if existing else None
 
 
 def study_node_runtime() -> str | None:

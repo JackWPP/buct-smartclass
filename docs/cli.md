@@ -28,7 +28,8 @@ npx --package ./cli buct-sc --help
 ```
 
 - 配置文件默认位于 `~/.buct-smartclass/config.json`（可用 `BUCT_SC_CONFIG` 覆盖），支持字段：`mode`（`auto | direct | webvpn`）、`dnsServers`、`webvpnHost`、`proxyUrl`、`dataDir`、`downloadDir`、`vaultDir`。
-- 数据与会话自动互通：`dataDir` 优先 `BUCT_APP_DATA_DIR`，其次自动探测桌面端 `userData/data`；`sessionPath` 依次探测 `BUCT_SESSION_PATH`、`<dataDir>/session.json`、`<repo>/.smartclass/session.json`、`~/.buct-smartclass/data/session.json`。凭据文件以 `0600` 权限写入。
+- 安装脚本说明：`scripts/install-node-cli.sh` 依赖仓库中的 `desktop/src/core.js` 并以符号链接形式安装，请保留仓库目录不要移动或删除；若 `buct-sc` 不在 `PATH`，将 `npm prefix -g` 下的 `bin` 目录加入 `PATH`。
+- 数据与会话自动互通：`dataDir` 优先 `config.json` 的 `dataDir`，其次 `BUCT_APP_DATA_DIR`，再其次自动探测桌面端 `userData/data`；`sessionPath` 依次探测 `BUCT_SESSION_PATH`、`<dataDir>/session.json`、`<repo>/.smartclass/session.json`、`~/.buct-smartclass/data/session.json`。若尚无 `session.json` 且 `dataDir` 为自动探测的 Electron `Application Support` / `AppData` 目录，新明文会话会落到 `<repo>/.smartclass/session.json` 或 `~/.buct-smartclass/data/session.json`，不会写入 Electron 钥匙串/DPAPI 管理的数据目录。凭据文件以 `0600` 权限写入。
 - 加 `--json` 时，stdout 严格输出单一 JSON 值，便于脚本或 Agent 解析。
 
 ### 1.2 常用命令
@@ -60,7 +61,7 @@ buct-sc vpn logout
 ### 1.3 内置 stdio MCP Server（`buct-sc mcp`）
 
 ```bash
-buct-sc mcp config    # 输出标准 mcpServers JSON 配置片段
+buct-sc mcp config    # 输出标准 mcpServers JSON 配置片段（macOS 自动输出 Node 与脚本绝对路径及 BUCT_APP_DATA_DIR）
 buct-sc mcp           # 启动 JSON-RPC 2.0 stdio MCP 服务
 ```
 

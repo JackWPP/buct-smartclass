@@ -8,9 +8,10 @@ const os = require('node:os');
 const path = require('node:path');
 
 const { deriveCourseName, courseKey, groupCourses } = require('../src/aggregation');
-const { MediaLibrary } = require('../src/media-library');
+const { MediaLibrary, resolveLocalDownloadSource } = require('../src/media-library');
 const { LocalMediaServer, parseRangeHeader } = require('../src/media-server');
 const { ProgressivePlaybackService } = require('../src/progressive-stream');
+const { playbackRequest, previewCacheKey } = require('../renderer/player-view-model');
 
 function tempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -136,6 +137,45 @@ test('MediaLibrary persists tags, playback, catalog and merges download/cache so
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('download playback and frame requests use the selected task for a lecture with two tracks', async (t) => {
+  const root = tempDir('buct-download-play-');
+  const library = new MediaLibrary({ dataDir: root, cacheDir: path.join(root, 'cache') });
+  const tasks = ['auto', 'VGA'].map((mode) => ({
+    id: mode, newId: 'lecture', state: 'completed', mode,
+    files: [writeFile(path.join(root, mode + '.mp4'), mode)],
+  }));
+  const server = new LocalMediaServer({
+    getSource: (newId) => library.getPlayableSource(newId, tasks),
+  });
+  t.after(async () => {
+    await server.stop();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  await server.start();
+  const autoRequest = playbackRequest({ downloadTaskId: 'auto' }, null, 'lecture', 5000);
+  const vgaRequest = playbackRequest({ downloadTaskId: 'VGA' }, null, 'lecture', 5000);
+  assert.notEqual(previewCacheKey(autoRequest), previewCacheKey(vgaRequest));
+
+  const auto = resolveLocalDownloadSource(library, autoRequest.downloadTaskId, autoRequest.newId, tasks);
+  const vga = resolveLocalDownloadSource(library, vgaRequest.downloadTaskId, vgaRequest.newId, tasks);
+  assert.equal(auto.source.filePath, tasks[0].files[0]);
+  assert.equal(vga.source.filePath, tasks[1].files[0]);
+  assert.equal(auto.assetKey, 'download:auto');
+  assert.equal(vga.assetKey, 'download:VGA');
+  assert.equal(vga.source.localTaskId, 'VGA');
+  const local = server.registerLocalSource(vga.source);
+  assert.equal(await (await fetch(local.url)).text(), 'VGA');
+  assert.equal(library.getPlayableSource('lecture', tasks).mode, 'auto');
+  assert.throws(() => resolveLocalDownloadSource(library, 'VGA', 'other-lecture', tasks), /下载任务与录播不匹配/);
+  assert.equal(library.getDownloadSource('unknown', tasks), null);
+  tasks[1].state = 'paused';
+  assert.equal(library.getDownloadSource('VGA', tasks), null);
+  tasks[1].state = 'completed';
+  fs.unlinkSync(tasks[1].files[0]);
+  assert.equal(library.getDownloadSource('VGA', tasks), null);
+  assert.throws(() => resolveLocalDownloadSource(library, 'VGA', 'lecture', tasks), /找不到对应的下载任务媒体文件/);
 });
 
 test('LocalMediaServer serves tokenized files with Range and HEAD support', async () => {

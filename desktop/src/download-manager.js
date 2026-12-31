@@ -33,18 +33,32 @@ function asarUnpackedPath(candidate) {
 function resolveBinary(kind) {
   const override = kind === 'ffmpeg' ? process.env.BUCT_FFMPEG_PATH : process.env.BUCT_FFPROBE_PATH;
   if (override && fs.existsSync(override)) return override;
-  if (process.platform === 'darwin' && process.resourcesPath) {
-    const bundled = path.join(process.resourcesPath, 'media-tools', kind);
-    if (fs.existsSync(bundled)) return bundled;
+  if (process.platform === 'darwin') {
+    if (process.resourcesPath) {
+      const bundled = path.join(process.resourcesPath, 'media-tools', kind);
+      if (fs.existsSync(bundled)) return bundled;
+    }
+    const devBundled = path.join(__dirname, '..', 'build', 'macos-arm64', kind);
+    if (fs.existsSync(devBundled)) return devBundled;
+    for (const candidate of [`/opt/homebrew/bin/${kind}`, `/usr/local/bin/${kind}`]) {
+      if (fs.existsSync(candidate)) return candidate;
+    }
+    return kind;
   }
   try {
     if (kind === 'ffmpeg') {
       const candidate = require('ffmpeg-static');
-      if (candidate) return asarUnpackedPath(candidate);
+      if (candidate) {
+        const unpacked = asarUnpackedPath(candidate);
+        if (fs.existsSync(unpacked)) return unpacked;
+      }
     } else {
       const mod = require('ffprobe-static');
       const candidate = typeof mod === 'string' ? mod : mod.path;
-      if (candidate) return asarUnpackedPath(candidate);
+      if (candidate) {
+        const unpacked = asarUnpackedPath(candidate);
+        if (fs.existsSync(unpacked)) return unpacked;
+      }
     }
   } catch {
     // 回退到 PATH

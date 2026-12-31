@@ -114,22 +114,28 @@ function loadQrCode() {
   return null;
 }
 
-function qrHalf(matrix) {
+function qrHalf(matrix, { border = 0, ansi = false } = {}) {
   if (!matrix) return "";
   const isBitMatrix =
     typeof matrix.size === "number" && typeof matrix.get === "function";
   const size = isBitMatrix ? matrix.size : matrix.length;
-  const at = isBitMatrix
-    ? (y, x) => Boolean(y < size && matrix.get(y, x))
-    : (y, x) => Boolean(matrix[y]?.[x]);
+  const pad = Math.max(0, Number(border) || 0);
+  const total = size + pad * 2;
+  const rawAt = isBitMatrix
+    ? (y, x) => Boolean(y >= 0 && x >= 0 && y < size && x < size && matrix.get(y, x))
+    : (y, x) => Boolean(y >= 0 && x >= 0 && y < size && x < size && matrix[y]?.[x]);
+  const at = (y, x) => rawAt(y - pad, x - pad);
+  const prefix = ansi ? "\x1b[38;5;16m\x1b[48;5;255m" : "";
+  const suffix = ansi ? "\x1b[0m" : "";
   let out = "";
-  for (let y = 0; y < size; y += 2) {
-    for (let x = 0; x < size; x++) {
+  for (let y = 0; y < total; y += 2) {
+    let line = "";
+    for (let x = 0; x < total; x++) {
       const top = at(y, x);
       const bottom = at(y + 1, x);
-      out += top ? (bottom ? "█" : "▀") : bottom ? "▄" : " ";
+      line += top ? (bottom ? "█" : "▀") : bottom ? "▄" : " ";
     }
-    out += "\n";
+    out += `${prefix}${line}${suffix}\n`;
   }
   return out;
 }
@@ -203,12 +209,18 @@ async function login(c, opts = {}) {
     if (QR) {
       try {
         const matrix = QR.create(url, { errorCorrectionLevel: "M" }).modules;
+        const qrDir = path.dirname(c.sessionPath);
+        const qrFile = path.join(qrDir, "login_qr.png");
         process.stderr.write(
-          `Scan to sign in (refreshing QR every ~80s)\n${qrHalf(matrix)}\n`,
+          `Scan to sign in (refreshing QR every ~80s)\n${qrHalf(matrix, {
+            border: 2,
+            ansi: Boolean(process.stderr.isTTY),
+          })}\n`,
         );
         const png = await QR.toBuffer(url);
-        fs.mkdirSync(c.dataDir, { recursive: true });
-        fs.writeFileSync(path.join(c.dataDir, "login_qr.png"), png);
+        fs.mkdirSync(qrDir, { recursive: true });
+        fs.writeFileSync(qrFile, png);
+        process.stderr.write(`QR image saved to: ${qrFile}\n`);
       } catch (e) {
         process.stderr.write(`QR renderer unavailable: ${e.message}\n${url}\n`);
       }
@@ -364,11 +376,7 @@ async function run(
       const forwarded = [...studyArgs];
       if (!isHelp && !hasDataDir) {
         const c = app.readConfig();
-        const studyDir =
-          process.env.BUCT_APP_DATA_DIR ||
-          app.detectDesktopDataDir() ||
-          c.dataDir;
-        forwarded.push("--data-dir", studyDir);
+        forwarded.push("--data-dir", c.dataDir);
       }
       return await cli.runStudyCli(forwarded, {
         stdout,
@@ -395,9 +403,17 @@ async function run(
     const c = app.readConfig();
 
     if (cmd === "mcp" && sub === "config") {
+      const server =
+        process.platform === "darwin"
+          ? {
+              command: process.execPath,
+              args: [path.resolve(__dirname, "buct-sc.js"), "mcp"],
+              env: { BUCT_APP_DATA_DIR: c.dataDir },
+            }
+          : { command: "buct-sc", args: ["mcp"] };
       emit({
         mcpServers: {
-          "buct-smartclass": { command: "buct-sc", args: ["mcp"] },
+          "buct-smartclass": server,
         },
       });
       return 0;

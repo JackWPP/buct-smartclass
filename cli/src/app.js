@@ -169,6 +169,62 @@ async function probeHttps(url, resolver) {
   });
 }
 
+const REPO_ROOT = path.resolve(__dirname, "../..");
+
+function isExecutableFile(filePath) {
+  if (!filePath) return false;
+  try {
+    if (!fs.statSync(filePath).isFile()) return false;
+    if (process.platform !== "win32") fs.accessSync(filePath, fs.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function resolveMediaTool(name) {
+  const envKey = name === "ffmpeg" ? "BUCT_FFMPEG_PATH" : "BUCT_FFPROBE_PATH";
+  const envVal = process.env[envKey];
+  const exe = process.platform === "win32" ? `${name}.exe` : name;
+  const candidates = [];
+  if (envVal && envVal.trim()) candidates.push(envVal.trim());
+  candidates.push(name);
+  if (process.platform === "darwin") {
+    candidates.push(
+      path.join("/opt/homebrew/bin", name),
+      path.join("/usr/local/bin", name),
+      path.join(REPO_ROOT, "desktop", "build", "macos-arm64", name),
+      path.join(
+        "/Applications/BUCT SmartClass.app/Contents/Resources/media-tools",
+        name,
+      ),
+    );
+  }
+  for (const candidate of candidates) {
+    if (candidate !== name && !isExecutableFile(candidate)) continue;
+    const r = spawnSync(candidate, ["-version"], {
+      encoding: "utf8",
+      windowsHide: true,
+      timeout: 8000,
+    });
+    if (!r.error && r.status === 0) {
+      let resolvedPath = candidate;
+      if (candidate === name) {
+        const locator = process.platform === "win32" ? "where" : "which";
+        const which = spawnSync(locator, [exe], {
+          encoding: "utf8",
+          windowsHide: true,
+          timeout: 5000,
+        });
+        const firstLine = (which.stdout || "").split(/\r?\n/).find(Boolean);
+        if (which.status === 0 && firstLine) resolvedPath = firstLine.trim();
+      }
+      return { ok: true, path: resolvedPath };
+    }
+  }
+  return { ok: false, path: null };
+}
+
 async function doctor(c) {
   const checks = [];
   const mode = c.mode || "auto";
@@ -211,18 +267,23 @@ async function doctor(c) {
     add("session", false, e.code || e.message, true);
   }
 
+  const tools = {};
   for (const bin of ["ffmpeg", "ffprobe"]) {
-    const r = spawnSync(bin, ["-version"], {
-      encoding: "utf8",
-      windowsHide: true,
-    });
-    add(
-      bin,
-      !r.error && r.status === 0,
-      r.error ? "not found" : "available",
-      true,
-    );
+    const info = resolveMediaTool(bin);
+    tools[bin] = info.path;
+    add(bin, info.ok, info.ok ? info.path : "not found", true);
   }
+
+  let nodeSqlite = false;
+  let nodeSqliteDetail = "unavailable";
+  try {
+    require("node:sqlite");
+    nodeSqlite = true;
+    nodeSqliteDetail = "available";
+  } catch (e) {
+    nodeSqliteDetail = e.code || e.message;
+  }
+  add("nodeSqlite", nodeSqlite, nodeSqliteDetail, true);
 
   const db = path.join(c.dataDir, "content.db");
   const dbExists = fs.existsSync(db);
@@ -233,7 +294,14 @@ async function doctor(c) {
   else if (mode === "webvpn") ok = webvpnRes.ok;
   else ok = (campusDnsOk && directRes.ok) || webvpnRes.ok;
 
-  return { ok, checks };
+  return {
+    ok,
+    dataDir: c.dataDir,
+    vaultDir: c.vaultDir,
+    nodeSqlite,
+    tools,
+    checks,
+  };
 }
 
 async function listCourses(c, opts = {}) {
@@ -272,6 +340,7 @@ module.exports = {
   vpnManager,
   group,
   doctor,
+  resolveMediaTool,
   listCourses,
   timetable,
   openRepo,

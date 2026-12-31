@@ -22,6 +22,7 @@ export function connectVideo(video, raw, options) {
   let loading = true, playWhenReady = Boolean(options.auto), retried = false
   let failed = false, switching = false, request = 0
   let secondary = null, secondaryUrl = '', previousTrack
+  let activeDownloadTaskId = options.downloadTaskId ? String(options.downloadTaskId) : null
   const alternate = () => view.trackLayout(session?.tracks, track?.id, previousTrack, 'compare').secondary
   function detach() {
     if (!secondary) return
@@ -131,15 +132,31 @@ export function connectVideo(video, raw, options) {
     emitState('loading')
     try {
       let source
-      try {
-        const entry = warm?.id === raw.NewID ? warm : null
-        if (entry) warm = null
-        const ready = entry && entry.expires > Date.now() && entry.promise ? await entry.promise : null
-        const result = ready || await api.startProgressive(raw, 'auto')
-        source = result.local ? result.playback : result.stream
-      } catch (error) {
-        if (closed) return
-        try { source = await api.getPlaybackSource(raw.NewID) } catch { throw error }
+      if (activeDownloadTaskId) {
+        if (typeof api?.getDownloadPlayback !== 'function') {
+          throw new Error('当前版本暂不支持应用内播放下载任务，请点击「外部打开」')
+        }
+        try {
+          const dlResult = await api.getDownloadPlayback(activeDownloadTaskId)
+          source = dlResult?.local ? dlResult.playback : (dlResult?.stream || dlResult)
+          if (!source) throw new Error('下载文件不存在或已被移动')
+        } catch (error) {
+          if (needLogin(error)) throw error
+          const msg = apiErrorText(error, '')
+          if (msg) throw error
+          throw new Error('下载文件不存在或已被移动，请重新下载或点击「外部打开」')
+        }
+      } else {
+        try {
+          const entry = warm?.id === raw.NewID ? warm : null
+          if (entry) warm = null
+          const ready = entry && entry.expires > Date.now() && entry.promise ? await entry.promise : null
+          const result = ready || await api.startProgressive(raw, 'auto')
+          source = result.local ? result.playback : result.stream
+        } catch (error) {
+          if (closed) return
+          try { source = await api.getPlaybackSource(raw.NewID) } catch { throw error }
+        }
       }
       if (closed || token !== request) return
       install(source)
@@ -235,6 +252,7 @@ export function connectVideo(video, raw, options) {
         positionMs: Math.max(0, Math.round(Number(positionMs) || 0)),
         trackId: track?.id || null,
         viewSessionId: session?.viewSessionId || null,
+        downloadTaskId: activeDownloadTaskId || null,
       }
     },
     attachSecondary(element) {
@@ -275,6 +293,12 @@ export function connectVideo(video, raw, options) {
     pause() { playWhenReady = false; video.pause() },
     retry() {
       if (closed) return Promise.resolve()
+      retried = false
+      return open()
+    },
+    openDownload(taskId) {
+      if (closed) return Promise.resolve()
+      activeDownloadTaskId = taskId ? String(taskId) : null
       retried = false
       return open()
     },
