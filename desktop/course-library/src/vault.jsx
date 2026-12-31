@@ -141,20 +141,20 @@ function AgentConnect({ close }) {
     ? server.env
     : { BUCT_APP_DATA_DIR: config?.dataDir }
   const envEntries = Object.entries(env).filter(([, v]) => v !== undefined)
-  const quoteArg = (val) => {
+  const quoteShell = (val) => {
     const s = String(val)
-    return /[\s"'\\]/.test(s) ? JSON.stringify(s) : s
+    return /^[A-Za-z0-9_./:@%+=,-]+$/.test(s) ? s : "'" + s.replace(/'/g, "'\\''") + "'"
   }
   const hasScriptPrefix = args.length > 1 && args[args.length - 1] === 'mcp'
   const prefixArgs = hasScriptPrefix ? args.slice(0, -1) : []
-  const mcpConfigCmd = [cmd, ...args, 'config'].map(quoteArg).join(' ')
-  const studyCmd = [cmd, ...prefixArgs, 'study', 'list'].map(quoteArg).join(' ')
-  const codexEnvFlags = envEntries.map(([k, v]) => `--env ${k}=${JSON.stringify(v)}`).join(' ')
+  const mcpConfigCmd = [cmd, ...args, 'config'].map(quoteShell).join(' ')
+  const studyCmd = [cmd, ...prefixArgs, 'study', 'list'].map(quoteShell).join(' ')
+  const codexEnvFlags = envEntries.map(([k, v]) => `--env ${quoteShell(`${k}=${v}`)}`).join(' ')
   const codexAddCmd = [
     'codex mcp add buct-smartclass',
     codexEnvFlags,
     '--',
-    ...[cmd, ...args].map(quoteArg),
+    ...[cmd, ...args].map(quoteShell),
   ].filter(Boolean).join(' ')
   const codexToml = [
     '[mcp_servers.buct-smartclass]',

@@ -165,6 +165,56 @@ JS
   fi
 }
 
+expected_duration() {
+  vj="$1"
+  if command -v python3 >/dev/null 2>&1; then
+    python3 - "$vj" <<'PY' 2>/dev/null || true
+import json, math, sys
+try:
+    with open(sys.argv[1], "r", encoding="utf-8") as fh:
+        meta = json.load(fh)
+    segments = meta.get("segments") if isinstance(meta.get("segments"), list) else []
+    durations = [float(seg.get("duration")) for seg in segments]
+    expected = float(meta.get("duration") or 0)
+    if len(segments) > 1 and all(math.isfinite(value) and value > 0 for value in durations):
+        expected = sum(durations)
+    elif len(segments) == 1 and expected <= 0 and math.isfinite(durations[0]):
+        expected = durations[0]
+    if math.isfinite(expected) and expected > 0:
+        print(f"{expected:.6f}")
+except (OSError, ValueError, TypeError, json.JSONDecodeError):
+    pass
+PY
+  elif command -v node >/dev/null 2>&1; then
+    node - "$vj" <<'JS' 2>/dev/null || true
+const fs = require("node:fs");
+try {
+  const meta = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+  const segments = Array.isArray(meta.segments) ? meta.segments : [];
+  const durations = segments.map((seg) => Number(seg?.duration));
+  let expected = Number(meta.duration) || 0;
+  if (segments.length > 1 && durations.every((value) => Number.isFinite(value) && value > 0)) {
+    expected = durations.reduce((sum, value) => sum + value, 0);
+  } else if (segments.length === 1 && expected <= 0 && Number.isFinite(durations[0])) {
+    expected = durations[0];
+  }
+  if (Number.isFinite(expected) && expected > 0) console.log(expected.toFixed(6));
+} catch {}
+JS
+  fi
+}
+
+duration_matches() {
+  awk -v actual="$1" -v expected="$2" 'BEGIN {
+    if (actual <= 0 || expected <= 0) exit 1
+    delta = actual - expected
+    if (delta < 0) delta = -delta
+    tolerance = expected * 0.03
+    if (tolerance < 10) tolerance = 10
+    exit(delta <= tolerance ? 0 : 1)
+  }'
+}
+
 TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/buct-verify.XXXXXX")
 trap 'rm -rf -- "$TMP_DIR"' EXIT HUP INT TERM
 
@@ -232,8 +282,15 @@ while IFS= read -r wd; do
   find "$wd" -type f \( -name '*.part' -o -name '*.merging*' \) | LC_ALL=C sort > "$LEFTOVERS_FILE"
   find "$wd" -type f -name '.concat.txt' | LC_ALL=C sort > "$TEMPS_FILE"
 
+  EXPECTED_DURATION=""
+  if [ -f "$wd/video.json" ]; then
+    EXPECTED_DURATION=$(expected_duration "$wd/video.json")
+  fi
   MEDIA_COUNT=0
+  INVALID_COUNT=0
   LEFTOVER_COUNT=0
+  DURATION_CHECKED=0
+  DURATION_UNVERIFIED=0
 
   while IFS= read -r f; do
     [ -n "$f" ] || continue
@@ -241,26 +298,45 @@ while IFS= read -r wd; do
     base=$(basename -- "$f")
     bytes=$(file_size_bytes "$f")
     human=$(format_bytes "$bytes")
-    if [ -n "$FFPROBE" ]; then
-      if [ "$bytes" -gt 0 ]; then
-        dur_raw=$("$FFPROBE" -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 "$f" 2>/dev/null | head -n 1 | tr -d '\r') || dur_raw=""
+    if [ "$bytes" -le 0 ]; then
+      INVALID_COUNT=$((INVALID_COUNT + 1))
+      dur_str="empty-file"
+    elif [ -n "$FFPROBE" ]; then
+      PROBE_OUT="$TMP_DIR/ffprobe-duration"
+      if "$FFPROBE" -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 "$f" >"$PROBE_OUT" 2>/dev/null; then
+        dur_raw=$(head -n 1 "$PROBE_OUT" | tr -d '\r')
         case "$dur_raw" in
           ''|*[!0-9.]*)
-            if [ -n "$dur_raw" ]; then
-              dur_str="probe-parse-failed"
-            else
-              dur_str="probe-failed"
-            fi
+            INVALID_COUNT=$((INVALID_COUNT + 1))
+            dur_str="probe-parse-failed"
             ;;
           *)
-            dur_str=$(format_duration "$dur_raw")
+            if ! awk -v value="$dur_raw" 'BEGIN { exit(value > 0 ? 0 : 1) }'; then
+              INVALID_COUNT=$((INVALID_COUNT + 1))
+              dur_str="probe-parse-failed"
+            else
+              DURATION_CHECKED=$((DURATION_CHECKED + 1))
+              if [ -n "$EXPECTED_DURATION" ]; then
+                if duration_matches "$dur_raw" "$EXPECTED_DURATION"; then
+                  dur_str=$(format_duration "$dur_raw")
+                else
+                  INVALID_COUNT=$((INVALID_COUNT + 1))
+                  dur_str="$(format_duration "$dur_raw") (expected $(format_duration "$EXPECTED_DURATION"), mismatch)"
+                fi
+              else
+                DURATION_UNVERIFIED=1
+                dur_str="$(format_duration "$dur_raw") (expected-duration-unverified)"
+              fi
+            fi
             ;;
         esac
       else
-        dur_str="probe-skipped-empty-file"
+        INVALID_COUNT=$((INVALID_COUNT + 1))
+        dur_str="probe-failed"
       fi
     else
-      dur_str="ffprobe-unavailable"
+      DURATION_UNVERIFIED=1
+      dur_str="ffprobe-unavailable-duration-unverified"
     fi
     printf 'final: %s | %s bytes | %s | duration=%s\n' "$base" "$bytes" "$human" "$dur_str"
   done < "$FINALS_FILE"
@@ -271,7 +347,12 @@ while IFS= read -r wd; do
     base=$(basename -- "$f")
     bytes=$(file_size_bytes "$f")
     human=$(format_bytes "$bytes")
-    printf 'part-mp4: %s | %s bytes | %s\n' "$base" "$bytes" "$human"
+    if [ "$bytes" -le 0 ]; then
+      INVALID_COUNT=$((INVALID_COUNT + 1))
+      printf 'part-mp4: %s | %s bytes | %s | EMPTY\n' "$base" "$bytes" "$human"
+    else
+      printf 'part-mp4: %s | %s bytes | %s\n' "$base" "$bytes" "$human"
+    fi
   done < "$PARTS_FILE"
 
   while IFS= read -r f; do
@@ -289,10 +370,17 @@ while IFS= read -r wd; do
     printf 'temp: %s | %s bytes\n' "$base" "$bytes"
   done < "$TEMPS_FILE"
 
-  if [ "$MEDIA_COUNT" -gt 0 ] && [ "$LEFTOVER_COUNT" -eq 0 ]; then
-    printf 'result: COMPLETE (%s media file(s), no .part/.merging leftovers)\n' "$MEDIA_COUNT"
+  if [ "$MEDIA_COUNT" -gt 0 ] && [ "$DURATION_CHECKED" -eq 0 ]; then
+    DURATION_UNVERIFIED=1
+  fi
+  if [ "$MEDIA_COUNT" -gt 0 ] && [ "$INVALID_COUNT" -eq 0 ] && [ "$LEFTOVER_COUNT" -eq 0 ]; then
+    printf 'result: COMPLETE (%s media file(s), no invalid media or .part/.merging leftovers)\n' "$MEDIA_COUNT"
+    if [ "$DURATION_UNVERIFIED" -gt 0 ]; then
+      printf '%s\n' 'note: duration unverified (missing metadata, no final MP4, or ffprobe unavailable)'
+    fi
   else
     [ "$MEDIA_COUNT" -eq 0 ] && printf '%s\n' 'result: INCOMPLETE (no completed mp4)'
+    [ "$INVALID_COUNT" -gt 0 ] && printf 'result: INCOMPLETE (%s invalid media file(s))\n' "$INVALID_COUNT"
     [ "$LEFTOVER_COUNT" -gt 0 ] && printf '%s\n' 'result: INCOMPLETE (leftover .part/.merging files)'
     ALL_COMPLETE=0
   fi

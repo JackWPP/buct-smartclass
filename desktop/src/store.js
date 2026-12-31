@@ -2,6 +2,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { randomUUID } = require('node:crypto');
 
 class JsonStore {
   constructor(filePath, fallbackFactory) {
@@ -43,44 +44,155 @@ function safeStorageUnavailableMessage(subject = '登录凭据') {
   return `系统安全存储不可用，无法安全保存${subject}。${guidance}`;
 }
 
+async function isSafeStorageAvailableAsync(ss) {
+  if (typeof ss?.isAsyncEncryptionAvailable === 'function') {
+    return Boolean(await ss.isAsyncEncryptionAvailable());
+  }
+  return Boolean(ss?.isEncryptionAvailable?.());
+}
+
+async function encryptStringSafeAsync(ss, text) {
+  if (typeof ss?.encryptStringAsync === 'function') return await ss.encryptStringAsync(text);
+  return ss.encryptString(text);
+}
+
+async function decryptStringSafeAsync(ss, buffer) {
+  if (typeof ss?.decryptStringAsync === 'function') {
+    const value = await ss.decryptStringAsync(buffer);
+    if (typeof value === 'string') return { result: value, shouldReEncrypt: false };
+    return { result: value.result, shouldReEncrypt: Boolean(value.shouldReEncrypt) };
+  }
+  return { result: ss.decryptString(buffer), shouldReEncrypt: false };
+}
+
+function writeEncryptedFile(filePath, encrypted) {
+  const tmp = `${filePath}.${randomUUID()}.tmp`;
+  fs.writeFileSync(tmp, `enc:${encrypted.toString('base64')}`, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+  try {
+    fs.renameSync(tmp, filePath);
+  } finally {
+    fs.rmSync(tmp, { force: true });
+  }
+}
+
+function readEncryptedFile(filePath) {
+  try {
+    if (fs.existsSync(filePath)) {
+      const raw = fs.readFileSync(filePath, 'utf8');
+      if (raw.startsWith('enc:')) return raw;
+    }
+  } catch {
+    // Unreadable or missing credentials are treated as absent.
+  }
+  return null;
+}
+
 class SecureJsonStore {
   constructor(filePath, safeStorage) {
     this.filePath = filePath;
     this.safeStorage = safeStorage;
+    this._cache = null;
+    this._hydrated = false;
+    this._saveQueue = Promise.resolve();
+    this._generation = 0;
+    this._revision = 0;
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
   }
 
+  _parse(json) {
+    const parsed = JSON.parse(json);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  }
+
+  _warnDecrypt() {
+    console.warn(`[BUCT] 无法解密安全存储文件 ${path.basename(this.filePath)}（钥匙串可能未解锁或授权已变更）`);
+  }
+
+  _remember(data) {
+    this._cache = data;
+    this._hydrated = true;
+    return data;
+  }
+
+  async isAvailable() {
+    return isSafeStorageAvailableAsync(this.safeStorage);
+  }
+
   save(data) {
-    if (!this.safeStorage.isEncryptionAvailable()) {
-      throw new Error(safeStorageUnavailableMessage());
-    }
+    if (!this.safeStorage?.isEncryptionAvailable?.()) throw new Error(safeStorageUnavailableMessage());
     const payload = JSON.stringify(data);
-    const filePayload = `enc:${this.safeStorage.encryptString(payload).toString('base64')}`;
-    const tmp = `${this.filePath}.tmp`;
-    fs.writeFileSync(tmp, filePayload, { encoding: 'utf8', mode: 0o600 });
-    fs.renameSync(tmp, this.filePath);
+    writeEncryptedFile(this.filePath, this.safeStorage.encryptString(payload));
+    this._generation += 1;
+    this._revision += 1;
+    this._remember(this._parse(payload));
+  }
+
+  async saveAsync(data) {
+    const payload = JSON.stringify(data);
+    const generation = this._generation;
+    const save = async () => {
+      if (generation !== this._generation) throw new Error('安全存储写入已取消，请重试。');
+      if (!await this.isAvailable().catch(() => false)) throw new Error(safeStorageUnavailableMessage());
+      const encrypted = await encryptStringSafeAsync(this.safeStorage, payload);
+      if (generation !== this._generation) throw new Error('安全存储写入已取消，请重试。');
+      writeEncryptedFile(this.filePath, encrypted);
+      this._revision += 1;
+      this._remember(this._parse(payload));
+    };
+    const pending = this._saveQueue.then(save, save);
+    this._saveQueue = pending;
+    await pending;
   }
 
   load() {
-    if (!fs.existsSync(this.filePath)) return null;
+    if (this._hydrated) return this._cache;
+    const raw = readEncryptedFile(this.filePath);
+    if (!raw) return null;
     try {
-      const raw = fs.readFileSync(this.filePath, 'utf8');
-      if (!raw.startsWith('enc:') || !this.safeStorage.isEncryptionAvailable()) return null;
-      let json;
-      try {
-        json = this.safeStorage.decryptString(Buffer.from(raw.slice(4), 'base64'));
-      } catch {
-        console.warn(`[BUCT] 无法解密安全存储文件 ${path.basename(this.filePath)}（钥匙串可能未解锁或授权已变更）`);
-        return null;
-      }
-      const parsed = JSON.parse(json);
-      return parsed && typeof parsed === 'object' ? parsed : null;
+      if (!this.safeStorage?.isEncryptionAvailable?.()) return null;
+      return this._parse(this.safeStorage.decryptString(Buffer.from(raw.slice(4), 'base64')));
     } catch {
+      this._warnDecrypt();
       return null;
     }
   }
 
+  async loadAsync() {
+    // During hydration, synchronous consumers can only see the in-memory value.
+    this._hydrated = true;
+    const raw = readEncryptedFile(this.filePath);
+    if (!raw) return this._remember(null);
+    const revision = this._revision;
+    let data = null;
+    try {
+      if (await this.isAvailable()) {
+        const { result, shouldReEncrypt } = await decryptStringSafeAsync(this.safeStorage, Buffer.from(raw.slice(4), 'base64'));
+        data = this._parse(result);
+        if (data && shouldReEncrypt && revision === this._revision) {
+          try {
+            const encrypted = await encryptStringSafeAsync(this.safeStorage, result);
+            if (revision === this._revision && readEncryptedFile(this.filePath) === raw) {
+              writeEncryptedFile(this.filePath, encrypted);
+            }
+          } catch {
+            // The decrypted value remains usable if key rotation cannot be saved.
+          }
+        }
+      }
+    } catch {
+      this._warnDecrypt();
+    }
+    return revision === this._revision ? this._remember(data) : this._cache;
+  }
+
+  async hydrate() {
+    return this._hydrated ? this._cache : this.loadAsync();
+  }
+
   clear() {
+    this._generation += 1;
+    this._revision += 1;
+    this._remember(null);
     try {
       fs.rmSync(this.filePath, { force: true });
     } catch {
@@ -89,52 +201,33 @@ class SecureJsonStore {
   }
 }
 
-class CredentialStore {
+class CredentialStore extends SecureJsonStore {
   constructor(directory, safeStorage) {
-    this.filePath = path.join(directory, 'session.bin');
-    this.safeStorage = safeStorage;
-    fs.mkdirSync(directory, { recursive: true });
+    super(path.join(directory, 'session.bin'), safeStorage);
+  }
+
+  _parse(json) {
+    const data = super._parse(json);
+    return typeof data?.cookieHeader === 'string' ? data : null;
   }
 
   save(cookieHeader, user) {
-    if (!this.safeStorage.isEncryptionAvailable()) {
-      throw new Error(safeStorageUnavailableMessage());
-    }
-    const payload = JSON.stringify({ cookieHeader, user, savedAt: new Date().toISOString() });
-    const encrypted = this.safeStorage.encryptString(payload);
-    const filePayload = `enc:${encrypted.toString('base64')}`;
-    const tmp = `${this.filePath}.tmp`;
-    fs.writeFileSync(tmp, filePayload, { encoding: 'utf8', mode: 0o600 });
-    fs.renameSync(tmp, this.filePath);
+    super.save({ cookieHeader, user, savedAt: new Date().toISOString() });
   }
 
-  load() {
-    if (!fs.existsSync(this.filePath)) return null;
-    try {
-      const raw = fs.readFileSync(this.filePath, 'utf8');
-      if (!raw.startsWith('enc:') || !this.safeStorage.isEncryptionAvailable()) return null;
-      let json;
-      try {
-        json = this.safeStorage.decryptString(Buffer.from(raw.slice(4), 'base64'));
-      } catch {
-        console.warn(`[BUCT] 无法解密安全存储文件 ${path.basename(this.filePath)}（钥匙串可能未解锁或授权已变更）`);
-        return null;
-      }
-      const parsed = JSON.parse(json);
-      if (!parsed || typeof parsed.cookieHeader !== 'string') return null;
-      return parsed;
-    } catch {
-      return null;
-    }
-  }
-
-  clear() {
-    try {
-      fs.rmSync(this.filePath, { force: true });
-    } catch {
-      // 忽略清理失败
-    }
+  async saveAsync(cookieHeader, user) {
+    await super.saveAsync({ cookieHeader, user, savedAt: new Date().toISOString() });
   }
 }
 
-module.exports = { JsonStore, SecureJsonStore, CredentialStore };
+module.exports = {
+  JsonStore,
+  SecureJsonStore,
+  CredentialStore,
+  safeStorageUnavailableMessage,
+  isSafeStorageAvailableAsync,
+  encryptStringSafeAsync,
+  decryptStringSafeAsync,
+  readEncryptedFile,
+  writeEncryptedFile,
+};

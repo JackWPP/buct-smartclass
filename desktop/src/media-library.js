@@ -528,8 +528,17 @@ class MediaLibrary {
   }
 }
 
+function resolveLocalDownloadSource(mediaLibrary, taskId, newId, tasks) {
+  const id = String(taskId);
+  const source = mediaLibrary.getDownloadSource(id, tasks);
+  if (!source) throw new Error('找不到对应的下载任务媒体文件。');
+  if (String(source.newId) !== String(newId)) throw new Error('下载任务与录播不匹配。');
+  return { source, assetKey: `download:${id}` };
+}
+
 module.exports = {
   MediaLibrary,
+  resolveLocalDownloadSource,
   sanitizeCourseSnapshot,
   normalizeTag,
   isInside,

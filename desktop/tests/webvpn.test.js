@@ -517,3 +517,201 @@ test('SecureJsonStore encrypts WebVPN credentials at rest and clears them', () =
     fs.rmSync(temp, { recursive: true, force: true });
   }
 });
+
+function asyncStoreFixture(t) {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'buct-async-store-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const calls = [];
+  const encrypted = new Map();
+  const policy = { available: true, rotate: false };
+  const requireAsync = () => assert.fail('deprecated synchronous safeStorage call');
+  const safeStorage = {
+    isEncryptionAvailable: requireAsync,
+    encryptString: requireAsync,
+    decryptString: requireAsync,
+    async isAsyncEncryptionAvailable() {
+      calls.push('available');
+      return policy.available;
+    },
+    async encryptStringAsync(text) {
+      calls.push('encrypt');
+      const token = `synthetic-ciphertext-${encrypted.size + 1}`;
+      encrypted.set(token, text);
+      return Buffer.from(token);
+    },
+    async decryptStringAsync(buffer) {
+      calls.push('decrypt');
+      const result = encrypted.get(buffer.toString());
+      assert.equal(typeof result, 'string');
+      return { result, shouldReEncrypt: policy.rotate };
+    },
+  };
+  return { directory, calls, policy, safeStorage };
+}
+
+test('async credential stores reject writes when system secure storage is unavailable', async (t) => {
+  const { directory, calls, policy, safeStorage } = asyncStoreFixture(t);
+  const webStore = new SecureJsonStore(path.join(directory, 'webvpn.bin'), safeStorage);
+  const credentials = new CredentialStore(directory, safeStorage);
+  policy.available = false;
+  await assert.rejects(webStore.saveAsync({ ticketValue: 'synthetic-secret' }), /系统安全存储不可用/);
+  await assert.rejects(credentials.saveAsync('session=synthetic', null), /系统安全存储不可用/);
+  assert.deepEqual(fs.readdirSync(directory), []);
+  assert.deepEqual(calls, ['available', 'available']);
+});
+
+test('async loads skip secure storage for absent, plaintext-prefixed and raw JSON files', async (t) => {
+  const { directory, calls, safeStorage } = asyncStoreFixture(t);
+  const stores = [new SecureJsonStore(path.join(directory, 'webvpn.bin'), safeStorage), new CredentialStore(directory, safeStorage)];
+  for (const store of stores) {
+    assert.equal(await store.loadAsync(), null);
+    assert.equal(store.load(), null);
+    for (const raw of ['plain:c3ludGhldGlj', '{"cookieHeader":"synthetic"}']) {
+      fs.writeFileSync(store.filePath, raw);
+      assert.equal(await store.loadAsync(), null);
+      assert.equal(store.load(), null);
+    }
+  }
+  assert.deepEqual(calls, []);
+});
+
+test('async stores round-trip encrypted files, rotate ciphertext and clear their cache', async (t) => {
+  const { directory, calls, policy, safeStorage } = asyncStoreFixture(t);
+  const webFile = path.join(directory, 'webvpn.bin');
+  const webStore = new SecureJsonStore(webFile, safeStorage);
+  const credentials = new CredentialStore(directory, safeStorage);
+  const ticket = { ticketValue: 'synthetic-secret' };
+  await webStore.saveAsync(ticket);
+  await credentials.saveAsync('session=synthetic-secret', null);
+  const loadedWeb = new SecureJsonStore(webFile, safeStorage);
+  const loadedCredentials = new CredentialStore(directory, safeStorage);
+  policy.rotate = true;
+  assert.deepEqual(await loadedWeb.hydrate(), ticket);
+  assert.equal((await loadedCredentials.hydrate()).cookieHeader, 'session=synthetic-secret');
+  assert.deepEqual(calls, [
+    'available', 'encrypt', 'available', 'encrypt',
+    'available', 'decrypt', 'encrypt', 'available', 'decrypt', 'encrypt',
+  ]);
+  for (const [store, token] of [[loadedWeb, 'synthetic-ciphertext-3'], [loadedCredentials, 'synthetic-ciphertext-4']]) {
+    const raw = fs.readFileSync(store.filePath, 'utf8');
+    assert.match(raw, /^enc:/);
+    assert.equal(raw.includes('synthetic-secret'), false);
+    assert.equal(Buffer.from(raw.slice(4), 'base64').toString(), token);
+    if (process.platform !== 'win32') assert.equal(fs.statSync(store.filePath).mode & 0o777, 0o600);
+    assert.ok(store.load());
+    store.clear();
+    assert.equal(fs.existsSync(store.filePath), false);
+    assert.equal(store.load(), null);
+  }
+  assert.deepEqual(fs.readdirSync(directory), []);
+});
+
+test('a failed key rotation keeps the existing encrypted file and returns the decrypted value', async (t) => {
+  const { directory, policy, safeStorage } = asyncStoreFixture(t);
+  const file = path.join(directory, 'webvpn.bin');
+  const ticket = { ticketValue: 'synthetic-secret' };
+  await new SecureJsonStore(file, safeStorage).saveAsync(ticket);
+  const before = fs.readFileSync(file, 'utf8');
+  policy.rotate = true;
+  safeStorage.encryptStringAsync = async () => { throw new Error('rotation failed'); };
+  const store = new SecureJsonStore(file, safeStorage);
+  assert.deepEqual(await store.hydrate(), ticket);
+  assert.equal(fs.readFileSync(file, 'utf8'), before);
+});
+
+test('async hydration handles string results and logs decrypt failures without error details', async (t) => {
+  const { directory, safeStorage } = asyncStoreFixture(t);
+  const file = path.join(directory, 'webvpn.bin');
+  const ticket = { ticketValue: 'synthetic-secret' };
+  await new SecureJsonStore(file, safeStorage).saveAsync(ticket);
+  const decrypt = safeStorage.decryptStringAsync;
+  safeStorage.decryptStringAsync = async (buffer) => (await decrypt(buffer)).result;
+  assert.deepEqual(await new SecureJsonStore(file, safeStorage).loadAsync(), ticket);
+  const warn = t.mock.method(console, 'warn', () => {});
+  safeStorage.decryptStringAsync = async () => { throw new Error('synthetic-secret'); };
+  const store = new SecureJsonStore(file, safeStorage);
+  assert.equal(await store.hydrate(), null);
+  assert.equal(store.load(), null);
+  assert.equal(warn.mock.callCount(), 1);
+  assert.doesNotMatch(warn.mock.calls[0].arguments.join(' '), /synthetic-secret/);
+  assert.equal(fs.existsSync(file), true);
+});
+
+test('clearing a credential store invalidates an in-flight async save', async (t) => {
+  const { directory, safeStorage } = asyncStoreFixture(t);
+  const credentials = new CredentialStore(directory, safeStorage);
+  const started = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  const encrypt = safeStorage.encryptStringAsync;
+  safeStorage.encryptStringAsync = async (text) => {
+    started.resolve();
+    await finish.promise;
+    return encrypt(text);
+  };
+  const pending = credentials.saveAsync('session=synthetic', null);
+  await started.promise;
+  credentials.clear();
+  finish.resolve();
+  await assert.rejects(pending, /安全存储写入已取消/);
+  assert.equal(credentials.load(), null);
+  assert.equal(fs.existsSync(credentials.filePath), false);
+});
+
+test('WebVPN hydrates lazily and reports fail-closed persistence errors', async (t) => {
+  const { directory, calls, policy, safeStorage } = asyncStoreFixture(t);
+  const file = path.join(directory, 'webvpn.bin');
+  const ticketName = 'wengine_vpn_ticketw_buct_edu_cn';
+  await new SecureJsonStore(file, safeStorage).saveAsync({ ticketName, ticketValue: 'saved' });
+  const manager = new WebVpnManager({ store: new SecureJsonStore(file, safeStorage), deferLoad: true });
+  assert.equal(manager.hasTicket, false);
+  assert.deepEqual(calls, ['available', 'encrypt']);
+  await manager.hydrate();
+  assert.equal(manager.cookieHeader(), `${ticketName}=saved`);
+  manager.validateTicket = async () => ({ valid: true });
+  policy.available = false;
+  const locked = new WebVpnManager({ store: new SecureJsonStore(file, safeStorage), deferLoad: true });
+  await locked.hydrate();
+  assert.equal((await locked.validateSaved()).state, 'missing');
+  assert.equal(fs.existsSync(file), true);
+  await assert.rejects(manager.importTicket(`${ticketName}=denied`), /系统安全存储不可用/);
+  await assert.rejects(manager.validateSaved(), /系统安全存储不可用/);
+  policy.available = true;
+  assert.equal((await new SecureJsonStore(file, safeStorage).loadAsync()).ticketValue, 'saved');
+  await manager.importTicket(`${ticketName}=fresh`);
+  assert.equal((await new SecureJsonStore(file, safeStorage).loadAsync()).ticketValue, 'fresh');
+  await manager.clear();
+  assert.equal(fs.existsSync(file), false);
+});
+
+test('WebVPN response hooks queue rotations in order and handle rejection', async (t) => {
+  const { directory, policy, safeStorage } = asyncStoreFixture(t);
+  const store = new SecureJsonStore(path.join(directory, 'webvpn.bin'), safeStorage);
+  const manager = new WebVpnManager({ store, deferLoad: true });
+  await manager.hydrate();
+  const ticketName = 'wengine_vpn_ticketw_buct_edu_cn';
+  manager.absorbSetCookies([`${ticketName}=first`, `${ticketName}=second`]);
+  await manager.flushPersist();
+  assert.equal(store.load().ticketValue, 'second');
+  const warn = t.mock.method(console, 'warn', () => {});
+  policy.available = false;
+  assert.deepEqual(manager.absorbSetCookies([`${ticketName}=denied`, 'other=kept']), ['other=kept']);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(warn.mock.callCount(), 1);
+  await assert.rejects(manager.flushPersist(), /系统安全存储不可用/);
+  assert.equal(store.load().ticketValue, 'second');
+});
+
+test('WebVPN validation propagates secure storage denial after successful SSO renewal', async (t) => {
+  const { directory, policy, safeStorage } = asyncStoreFixture(t);
+  const store = new SecureJsonStore(path.join(directory, 'webvpn.bin'), safeStorage);
+  const ticketName = 'wengine_vpn_ticketw_buct_edu_cn';
+  await store.saveAsync({ ssoCookies: SSO_COOKIE });
+  const browser = new FakeBrowser(SSO_COOKIE);
+  browser.followResponses.push({ status: 302, text: '', tickets: [[ticketName, 'renewed']] });
+  const manager = new WebVpnManager({ store, deferLoad: true, browserFactory: () => browser });
+  await manager.hydrate();
+  manager.validateTicket = async () => ({ valid: true });
+  policy.available = false;
+  await assert.rejects(manager.validateSaved(), /系统安全存储不可用/);
+  assert.equal(store.load().ticketValue, undefined);
+});

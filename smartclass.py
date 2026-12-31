@@ -1150,12 +1150,14 @@ def _tool_info(name: str) -> dict[str, Any]:
     path = _find_media_tool(name)
     if not path:
         return {"available": False, "path": None, "version": None}
-    version = None
     try:
         proc = subprocess.run([path, "-version"], capture_output=True, text=True, timeout=8)
-        version = (proc.stdout or proc.stderr or "").splitlines()[0][:150]
+        if proc.returncode != 0:
+            return {"available": False, "path": path, "version": None}
+        lines = (proc.stdout or proc.stderr or "").splitlines()
+        version = lines[0][:150] if lines else None
     except Exception:
-        pass
+        return {"available": False, "path": path, "version": None}
     return {"available": True, "path": path, "version": version}
 
 

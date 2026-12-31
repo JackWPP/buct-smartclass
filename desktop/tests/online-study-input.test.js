@@ -10,6 +10,13 @@ const { createOnlineStudyInput, mediaInputArguments } = require('../src/online-s
 const { resolveBinary } = require('../src/download-manager');
 const { SummaryService } = require('../src/summarize');
 
+const concatQuote = (value) => String(value).replace(/'/g, "'\\''");
+const ffmpeg = resolveBinary('ffmpeg');
+const ffmpegProbe = spawnSync(ffmpeg, ['-version'], {
+  encoding: 'utf8', timeout: 10000, windowsHide: true,
+});
+const ffmpegAvailable = ffmpegProbe.status === 0;
+
 test('online input keeps multi-part timestamps without exporting media', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'buct-online-input-'));
   try {
@@ -57,11 +64,8 @@ test('online input refuses non-loopback sources and requires part durations', ()
   }
 });
 
-test('FFmpeg concat timeline seeks to the second segment and decodes its frame', { skip: process.platform !== 'win32' && !process.env.BUCT_TEST_MEDIA }, () => {
-  const artifacts = path.join(__dirname, '..', '..', 'artifacts');
-  fs.mkdirSync(artifacts, { recursive: true });
-  const root = fs.mkdtempSync(path.join(artifacts, 'test-online-ffmpeg-'));
-  const ffmpeg = resolveBinary('ffmpeg');
+test('FFmpeg concat timeline seeks to the second segment and decodes its frame', { skip: !ffmpegAvailable && !process.env.BUCT_TEST_MEDIA }, () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "buct online's ffmpeg-"));
   try {
     for (const [index, color] of ['red', 'blue'].entries()) {
       const result = spawnSync(ffmpeg, [
@@ -76,7 +80,7 @@ test('FFmpeg concat timeline seeks to the second segment and decodes its frame',
       asset: { assetKey: 'decode', mode: 'VGA' }, workRoot: root,
     });
     const timeline = fs.readFileSync(input.filePath, 'utf8')
-      .replace(/http:\/\/127\.0\.0\.1:8000\/(\d)/g, (_match, index) => path.join(root, `part-${index}.mp4`).replace(/\\/g, '/'));
+      .replace(/http:\/\/127\.0\.0\.1:8000\/(\d)/g, (_match, index) => concatQuote(path.join(root, `part-${index}.mp4`).replace(/\\/g, '/')));
     fs.writeFileSync(input.filePath, timeline);
     const output = path.join(root, 'second.jpg');
     const result = spawnSync(ffmpeg, [

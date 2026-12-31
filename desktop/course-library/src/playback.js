@@ -252,6 +252,7 @@ export function connectVideo(video, raw, options) {
         positionMs: Math.max(0, Math.round(Number(positionMs) || 0)),
         trackId: track?.id || null,
         viewSessionId: session?.viewSessionId || null,
+        downloadTaskId: activeDownloadTaskId || null,
       }
     },
     attachSecondary(element) {

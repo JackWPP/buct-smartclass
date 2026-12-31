@@ -2270,6 +2270,7 @@ function stopSecondaryVideo() {
 
 function playbackRequestForActive(positionMs, track = currentPrimaryTrack()) {
   const request = PlayerView.playbackRequest(state.player.source || {}, track, state.player.activeId, positionMs);
+  // Local previews resolve the selected download through request.downloadTaskId.
   if (state.player.local) request.assetKey = null;
   return request;
 }
@@ -4946,7 +4947,7 @@ window.smartclass.onWebVpnRequired((message) => {
     };
     state.ffmpegAvailable = info.ffmpegAvailable !== false;
     $('#appVersion').textContent = `v${info.version}`;
-    if (!info.secureStorageAvailable) {
+    if (info.secureStorageAvailable === false) {
       showToast('系统安全存储不可用：登录和 WebVPN 凭据将不会被保存。', 'error');
     }
     if (info.ffmpegAvailable === false) {

@@ -145,6 +145,7 @@ function App({ initial, snapshot, account, online, refresh, initialTheme, explic
       online,
     })),
     [hideSecureWarn, setHideSecureWarn] = useState(false),
+    [secureStorageUpdate, setSecureStorageUpdate] = useState(null),
     [jobs, setJobs] = useState({}),
     [knowledgeVersion, bumpKnowledge] = useState(0),
     [terms, setTerms] = useState([]),
@@ -186,6 +187,7 @@ function App({ initial, snapshot, account, online, refresh, initialTheme, explic
     setStorage(next.storage)
   }, [snapshot, playing])
   useEffect(() => { set(old => ({ ...old, online, account })) }, [online, account])
+  useEffect(() => api?.onSecureStorageUpdate?.(({ available }) => setSecureStorageUpdate(available)), [])
 
   useEffect(() => {
     if (!online || !api?.listSemesters) return
@@ -579,7 +581,7 @@ function App({ initial, snapshot, account, online, refresh, initialTheme, explic
         }}
       >
         <Shell>
-          {secureStorageAvailable === false && !hideSecureWarn && (
+          {(secureStorageUpdate ?? secureStorageAvailable) === false && !hideSecureWarn && (
             <div className="statusBanner warn secureStorageNotice" role="status">
               <AlertCircle className="bannerIcon" />
               <div className="bannerCopy">
@@ -1390,7 +1392,7 @@ function Screen({ c, i, toggle, onTimeUpdate, onNote, capture }) {
     const bucket = Math.min(Math.max(0, d - 0.2), Math.floor(hoverSec / 5) * 5)
     const leftPct = Math.max(10, Math.min(90, ratio * 100))
     const req = r.current.playbackRequest(bucket * 1000)
-    const cacheKey = `${req.newId}|${req.assetKey || ''}|${req.trackId || ''}|${req.positionMs}`
+    const cacheKey = `${req.newId}|${req.assetKey || ''}|${req.trackId || ''}|${req.downloadTaskId || ''}|${req.positionMs}`
     const cached = previewCache.current.get(cacheKey)
     if (cached) {
       clearTimeout(previewTimer.current)
@@ -2210,7 +2212,47 @@ function TasksPage() {
   }
 
   function playInApp(task) {
-    const loc = findLectureLocation(task?.newId)
+    let loc = findLectureLocation(task?.newId)
+    const savedCourse = task?.course && typeof task.course === 'object' ? task.course : null
+    if (!loc && task?.state === 'completed' && task?.id && task?.newId && savedCourse &&
+      (savedCourse.Title || savedCourse.CourseName || savedCourse.Teachers)) {
+      const raw = {
+        ...savedCourse,
+        NewID: String(task.newId),
+        Title: task.title || savedCourse.Title || '录播',
+        Duration: Number(task.duration) || Number(savedCourse.Duration) || 0,
+      }
+      const tile = courses.length
+      const lesson = {
+        raw,
+        id: raw.NewID,
+        title: raw.Title,
+        seconds: raw.Duration,
+        date: String(raw.StartTime || '').slice(0, 10) || 'undated',
+        place: [raw.TeachingBuildingName, raw.ClassRoomName].filter(Boolean).join(' ') || '地点未记录',
+        local: true,
+        cached: false,
+        summary: '',
+        points: [],
+        tags: [],
+      }
+      const c = {
+        id: `download-${task.id}`,
+        name: raw.CourseName || raw.Title,
+        tile,
+        teacher: raw.Teachers || task.teacher || '教师未记录',
+        lessons: [lesson],
+        sessions: [],
+        tags: [],
+        art: 0,
+        place: lesson.place,
+        downloadCount: 1,
+        cacheCount: 0,
+        search: `${raw.CourseName || ''} ${raw.Title} ${raw.Teachers || ''}`.toLowerCase(),
+      }
+      courses.push(c)
+      loc = { c, tile, i: 0, lesson }
+    }
     if (!loc) {
       notify('当前课程目录中未找到该课时，请先同步课程或点击「外部打开」')
       return

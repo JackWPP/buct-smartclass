@@ -279,6 +279,7 @@ async function checkGuiStartup(executablePath) {
   const tempDataDir = mkdtempSync(path.join(os.tmpdir(), 'buct-mac-startup-'));
   let stdoutTail = '';
   let stderrTail = '';
+  let stderr = '';
   const child = spawn(
     executablePath,
     [
@@ -294,7 +295,12 @@ async function checkGuiStartup(executablePath) {
     },
   );
   child.stdout?.on('data', (chunk) => { stdoutTail = appendTail(stdoutTail, chunk); });
-  child.stderr?.on('data', (chunk) => { stderrTail = appendTail(stderrTail, chunk); });
+  child.stderr.setEncoding('utf8');
+  child.stderr.on('data', (chunk) => {
+    stderr += chunk;
+    stderrTail = appendTail(stderrTail, chunk);
+  });
+  const stderrClosed = new Promise((resolve) => child.stderr.once('close', resolve));
 
   const exitPromise = new Promise((resolve) => {
     child.once('exit', (code, signal) => resolve({ code, signal }));
@@ -416,6 +422,11 @@ async function checkGuiStartup(executablePath) {
     socket.close();
     socket = null;
     exitInfo = await terminateChild(child, exitPromise);
+    await withTimeout(stderrClosed, 3000, '读取应用 stderr');
+    const deprecatedSafeStorage = /isEncryptionAvailable.*deprecated|encryptString.*deprecated|decryptString.*deprecated/i;
+    if (deprecatedSafeStorage.test(stderrTail) || deprecatedSafeStorage.test(stderr)) {
+      throw new Error('应用启动时调用了已弃用的 Electron safeStorage API。');
+    }
 
     return {
       ok: true,

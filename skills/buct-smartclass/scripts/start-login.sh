@@ -2,6 +2,7 @@
 # Start `./sc login` in the background for the BUCT SmartClass CLI.
 # Prints PID, log paths and QR image path without printing credentials or session contents.
 set -eu
+umask 077
 
 usage() {
   cat <<'EOF'
@@ -67,6 +68,7 @@ SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ROOT=$(resolve_smartclass_root "$SCRIPT_DIR" "$PROJECT_ROOT")
 STATE_DIR="$ROOT/.smartclass"
 mkdir -p -- "$STATE_DIR"
+chmod 700 "$STATE_DIR"
 
 LOG_PATH="$STATE_DIR/agent-login.log"
 ERR_PATH="$STATE_DIR/agent-login.err.log"
@@ -104,15 +106,4 @@ else
   printf 'status=exited code=%s\n' "$EXIT_CODE"
 fi
 
-if [ -f "$LOG_PATH" ]; then
-  tail -n 4 "$LOG_PATH" | while IFS= read -r line; do
-    [ -n "$line" ] && printf 'log> %s\n' "$line"
-  done
-fi
-if [ -f "$ERR_PATH" ]; then
-  tail -n 2 "$ERR_PATH" | while IFS= read -r line; do
-    [ -n "$line" ] && printf 'err> %s\n' "$line"
-  done
-fi
-
-printf '%s\n' 'next: ask the human to scan the QR PNG with the mobile app (auto-refreshes about every 80s). Poll the log for 登录成功 / 错误, then run `./sc whoami` and resume the workflow.'
+printf '%s\n' 'next: ask the human to scan the QR PNG with the mobile app (auto-refreshes about every 80s). Inspect the local logs privately for completion, then run `./sc whoami` and resume the workflow.'
