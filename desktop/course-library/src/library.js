@@ -1,5 +1,11 @@
 // 把桌面端的课程、单讲和毫秒时间戳转换成现有 React 组件使用的数据。
 export const api = window.smartclass
+export const isMac = api?.platform
+  ? api.platform === 'darwin'
+  : typeof navigator !== 'undefined' && /Mac/i.test(navigator.userAgent || '')
+export const modKeyLabel = isMac ? '⌘' : 'Ctrl'
+export const revealFolderLabel = isMac ? '在访达中显示' : '显示位置'
+export const openFolderLabel = isMac ? '在访达中打开' : '打开目录'
 export let courses = []
 export const durations = Object.create(null)
 export let period = ''

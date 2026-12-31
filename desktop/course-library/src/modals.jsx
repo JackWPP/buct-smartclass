@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from 'react'
-import { api, apiErrorText } from './library.js'
+import { api, apiErrorText, openFolderLabel } from './library.js'
 import { Modal, useApp, formatBytes } from './common.jsx'
 import {
   Shield,
@@ -487,7 +487,7 @@ function ModelCard({ title, hint, status, onDownload, onCancel, onRefresh }) {
 }
 
 export function SettingsModal({ close, initialTab = 'general' }) {
-  const { state: s, update, storage, refreshStorage, notify } = useApp()
+  const { state: s, update, setTheme, storage, refreshStorage, notify } = useApp()
   const [tab, setTab] = useState(initialTab)
 
   // General & Storage
@@ -619,9 +619,8 @@ export function SettingsModal({ close, initialTab = 'general' }) {
   }
 
   async function changeTheme(nextTheme) {
-    update({ theme: nextTheme })
     try {
-      const next = await api?.updateSettings?.({ uiTheme: nextTheme })
+      const next = await setTheme(nextTheme)
       if (next) setAppSettings(next)
     } catch {
       // ignore
@@ -882,7 +881,7 @@ export function SettingsModal({ close, initialTab = 'general' }) {
                   <span title={storage?.downloadDir || ''}>{storage?.downloadDir || '尚未配置下载目录'}</span>
                 </div>
                 <div className="dirBtns">
-                  <button type="button" className="pillBtn" onClick={() => api?.openDownloadDir?.()}>打开目录</button>
+                  <button type="button" className="pillBtn" onClick={() => api?.openDownloadDir?.()}>{openFolderLabel}</button>
                   <button type="button" className="pillBtn" onClick={handleChooseDir}>更改目录</button>
                 </div>
               </div>

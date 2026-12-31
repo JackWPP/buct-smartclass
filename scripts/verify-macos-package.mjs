@@ -28,12 +28,15 @@ function assertFile(file, label) {
   }
 }
 
-function run(command, commandArgs) {
+function run(command, commandArgs, { stdoutOnly = false } = {}) {
   const result = spawnSync(command, commandArgs, { encoding: 'utf8' });
+  if (result.error) {
+    throw new Error(`${command} ${commandArgs.join(' ')} 启动失败：${result.error.message}`);
+  }
   if (result.status !== 0) {
     throw new Error(`${command} ${commandArgs.join(' ')} 失败：${(result.stderr || result.stdout || '').trim()}`);
   }
-  return `${result.stdout || ''}${result.stderr || ''}`;
+  return stdoutOnly ? (result.stdout || '') : `${result.stdout || ''}${result.stderr || ''}`;
 }
 
 const required = [
@@ -99,6 +102,13 @@ if (forbidden.length) {
 
 const unpackedRoot = path.join(appRoot, 'Contents', 'Resources', 'app.asar.unpacked');
 const unpackedRequired = [
+  'src/core.js',
+  'src/download-manager.js',
+  'src/media-cache-service.js',
+  'src/media-server.js',
+  'src/transcription-service.js',
+  'src/summarize.js',
+  'src/study-cli.js',
   'src/wav.js',
   'src/tinyasr-sidecar.js',
   'src/sensevoice-sidecar.js',
@@ -120,6 +130,8 @@ const unpackedRequired = [
   'vendor/tinyasr/tinyasr-mt-relaxed.wasm',
   'node_modules/sherpa-onnx-node/package.json',
   'node_modules/sherpa-onnx-node/sherpa-onnx.js',
+  'node_modules/sherpa-onnx-darwin-arm64/package.json',
+  'node_modules/sherpa-onnx-darwin-arm64/index.js',
   'node_modules/sherpa-onnx-darwin-arm64/sherpa-onnx.node',
   'node_modules/sherpa-onnx-darwin-arm64/libsherpa-onnx-c-api.dylib',
   'node_modules/sherpa-onnx-darwin-arm64/libonnxruntime.dylib',
@@ -162,17 +174,57 @@ for (const tool of ['ffmpeg', 'ffprobe']) {
   if (!new RegExp(`\\b${tool}\\s+version\\b`, 'i').test(output)) {
     throw new Error(`打包后的 ${tool} -version 输出异常：${output.slice(0, 200)}`);
   }
+  if (!output.includes('--enable-gpl')) {
+    throw new Error(`打包后的 ${tool} 缺少 --enable-gpl 构建标志。`);
+  }
+  if (!output.includes('--enable-version3')) {
+    throw new Error(`打包后的 ${tool} 缺少 --enable-version3 构建标志。`);
+  }
+  if (output.includes('--enable-nonfree')) {
+    throw new Error(`打包后的 ${tool} 包含禁止分发的 --enable-nonfree 构建标志。`);
+  }
+  const otoolOut = run('otool', ['-L', toolPath], { stdoutOnly: true });
+  const nonSystemDeps = otoolOut
+    .split(/\r?\n/)
+    .slice(1)
+    .map((line) => line.trim().split(/\s+/)[0])
+    .filter(Boolean)
+    .filter((dep) => !/^\/(usr\/lib|System\/Library)\//.test(dep));
+  if (nonSystemDeps.length > 0) {
+    throw new Error(`打包后的 ${tool} 链接了非系统动态库：${nonSystemDeps.join(', ')}`);
+  }
+}
+
+const sherpaAddonPath = path.join(
+  unpackedRoot,
+  'node_modules',
+  'sherpa-onnx-darwin-arm64',
+  'sherpa-onnx.node',
+);
+const sherpaLoadOut = run('otool', ['-l', sherpaAddonPath], { stdoutOnly: true });
+if (!/(?:^|\n)\s*cmd\s+LC_RPATH[\s\S]{0,120}?\s*path\s+@loader_path(?:\s|$)/m.test(sherpaLoadOut)) {
+  throw new Error('sherpa-onnx.node 缺少 @loader_path LC_RPATH，脱离 DYLD_LIBRARY_PATH 后可能无法加载同目录 dylib。');
+}
+
+for (const relative of [
+  'Contents/Resources/media-tools/ffmpeg',
+  'Contents/Resources/media-tools/ffprobe',
+  'Contents/Resources/app.asar.unpacked/node_modules/sherpa-onnx-darwin-arm64/sherpa-onnx.node',
+  'Contents/Resources/app.asar.unpacked/node_modules/sherpa-onnx-darwin-arm64/libsherpa-onnx-c-api.dylib',
+  'Contents/Resources/app.asar.unpacked/node_modules/sherpa-onnx-darwin-arm64/libonnxruntime.dylib',
+]) {
+  run('codesign', ['--verify', '--strict', '--verbose=2', path.join(appRoot, ...relative.split('/'))]);
 }
 
 run('codesign', ['--verify', '--deep', '--strict', '--verbose=2', appRoot]);
 
 if (distDir) {
-  for (const name of [
-    `BUCT-SmartClass-${version}-macOS-arm64.dmg`,
-    `BUCT-SmartClass-${version}-macOS-arm64.zip`,
-  ]) {
-    assertFile(path.join(distDir, name), name);
-  }
+  const dmgPath = path.join(distDir, `BUCT-SmartClass-${version}-macOS-arm64.dmg`);
+  const zipPath = path.join(distDir, `BUCT-SmartClass-${version}-macOS-arm64.zip`);
+  assertFile(dmgPath, path.basename(dmgPath));
+  assertFile(zipPath, path.basename(zipPath));
+  run('hdiutil', ['verify', dmgPath]);
+  run('unzip', ['-tq', zipPath]);
 }
 
 console.log(JSON.stringify({

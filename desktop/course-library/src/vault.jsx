@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react'
-import { api, apiErrorText, courses, findLectureLocation } from './library.js'
+import { api, apiErrorText, courses, findLectureLocation, isMac } from './library.js'
 import { useApp, Modal, time } from './common.jsx'
 import { FolderOpen, Sparkles, Trash2, Search } from './icons.jsx'
 
@@ -134,6 +134,43 @@ function AgentConnect({ close }) {
   const [config, setConfig] = useState()
   useEffect(() => { api.getMcpConfig().then(setConfig).catch(e => notify(apiErrorText(e))) }, [])
   const json = JSON.stringify(config?.mcpJson, null, 2)
+  const server = config?.mcpJson?.mcpServers?.['buct-smartclass']
+  const cmd = server?.command || config?.cliCommand || 'buct-sc'
+  const args = Array.isArray(server?.args) && server.args.length ? server.args : ['mcp']
+  const env = server?.env && typeof server.env === 'object'
+    ? server.env
+    : { BUCT_APP_DATA_DIR: config?.dataDir }
+  const envEntries = Object.entries(env).filter(([, v]) => v !== undefined)
+  const quoteArg = (val) => {
+    const s = String(val)
+    return /[\s"'\\]/.test(s) ? JSON.stringify(s) : s
+  }
+  const hasScriptPrefix = args.length > 1 && args[args.length - 1] === 'mcp'
+  const prefixArgs = hasScriptPrefix ? args.slice(0, -1) : []
+  const mcpConfigCmd = [cmd, ...args, 'config'].map(quoteArg).join(' ')
+  const studyCmd = [cmd, ...prefixArgs, 'study', 'list'].map(quoteArg).join(' ')
+  const codexEnvFlags = envEntries.map(([k, v]) => `--env ${k}=${JSON.stringify(v)}`).join(' ')
+  const codexAddCmd = [
+    'codex mcp add buct-smartclass',
+    codexEnvFlags,
+    '--',
+    ...[cmd, ...args].map(quoteArg),
+  ].filter(Boolean).join(' ')
+  const codexToml = [
+    '[mcp_servers.buct-smartclass]',
+    `command = ${JSON.stringify(cmd)}`,
+    `args = ${JSON.stringify(args)}`,
+    ...(envEntries.length ? ['[mcp_servers.buct-smartclass.env]', ...envEntries.map(([k, v]) => `${k} = ${JSON.stringify(v)}`)] : []),
+  ].join('\n')
+  const openCodeJson = JSON.stringify({
+    mcp: {
+      'buct-smartclass': {
+        type: 'local',
+        command: [cmd, ...args],
+        environment: env,
+      },
+    },
+  }, null, 2)
   async function copy() {
     try {
       await navigator.clipboard.writeText(json)
@@ -144,15 +181,16 @@ function AgentConnect({ close }) {
     <Modal title="连接学习助手" close={close}>
       {config && <div className="agentConnect">
         <p>将配置加入 Claude、Cursor 或 Antigravity 的 MCP 设置。Codex 和 OpenCode 可使用下方命令。</p>
+        {isMac && config.cliInstalled === false && (
+          <p className="agentMacTip">macOS 请先在仓库目录运行 sh scripts/install-node-cli.sh 安装 buct-sc，再重新打开此弹窗以生成绝对路径配置。</p>
+        )}
         <pre>{json}</pre>
         <button className="inkPill" onClick={copy}>复制 Agent MCP 配置</button>
         <p>Codex · config.toml</p>
-        <pre>{'[mcp_servers.buct-smartclass]\ncommand = "' + config.cliCommand + '"\nargs = ["mcp"]\n' +
-          '[mcp_servers.buct-smartclass.env]\nBUCT_APP_DATA_DIR = ' + JSON.stringify(config.dataDir)}</pre>
-        <pre>{config.cliCommand} mcp config{'\n'}{config.cliCommand} study list{'\n'}codex mcp add buct-smartclass --env BUCT_APP_DATA_DIR="{config.dataDir}" -- {config.cliCommand} mcp</pre>
+        <pre>{codexToml}</pre>
+        <pre>{mcpConfigCmd + '\n' + studyCmd + '\n' + codexAddCmd}</pre>
         <p>OpenCode · opencode.json</p>
-        <pre>{JSON.stringify({ mcp: { 'buct-smartclass': { type: 'local', command: [config.cliCommand, 'mcp'],
-          environment: { BUCT_APP_DATA_DIR: config.dataDir } } } }, null, 2)}</pre>
+        <pre>{openCodeJson}</pre>
         <small>Markdown · {config.vaultDir}</small>
       </div>}
     </Modal>
