@@ -138,6 +138,33 @@ test('MediaLibrary persists tags, playback, catalog and merges download/cache so
   }
 });
 
+test('download playback uses the selected task even when another track has the same lecture ID', async (t) => {
+  const root = tempDir('buct-download-play-');
+  const library = new MediaLibrary({ dataDir: root, cacheDir: path.join(root, 'cache') });
+  const tasks = ['auto', 'VGA'].map((mode) => ({
+    id: mode, newId: 'lecture', state: 'completed', mode,
+    files: [writeFile(path.join(root, mode + '.mp4'), mode)],
+  }));
+  const server = new LocalMediaServer({
+    getSource: (newId) => library.getPlayableSource(newId, tasks),
+  });
+  t.after(async () => {
+    await server.stop();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  await server.start();
+  const selected = library.getDownloadSource('VGA', tasks);
+  const local = server.registerLocalSource(selected);
+  assert.equal(await (await fetch(local.url)).text(), 'VGA');
+  assert.equal(library.getPlayableSource('lecture', tasks).mode, 'auto');
+  assert.equal(library.getDownloadSource('unknown', tasks), null);
+  tasks[1].state = 'paused';
+  assert.equal(library.getDownloadSource('VGA', tasks), null);
+  tasks[1].state = 'completed';
+  fs.unlinkSync(tasks[1].files[0]);
+  assert.equal(library.getDownloadSource('VGA', tasks), null);
+});
+
 test('LocalMediaServer serves tokenized files with Range and HEAD support', async () => {
   const root = tempDir('buct-media-');
   const data = Buffer.from('0123456789abcdefghijklmnopqrstuvwxyz');

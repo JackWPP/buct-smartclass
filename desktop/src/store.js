@@ -36,6 +36,13 @@ class JsonStore {
   }
 }
 
+function safeStorageUnavailableMessage(subject = '登录凭据') {
+  const guidance = process.platform === 'darwin'
+    ? '请在「钥匙串访问」中解锁登录钥匙串并允许 BUCT SmartClass 访问后重试。'
+    : '请解锁系统安全存储后重试。';
+  return `系统安全存储不可用，无法安全保存${subject}。${guidance}`;
+}
+
 class SecureJsonStore {
   constructor(filePath, safeStorage) {
     this.filePath = filePath;
@@ -45,7 +52,7 @@ class SecureJsonStore {
 
   save(data) {
     if (!this.safeStorage.isEncryptionAvailable()) {
-      throw new Error('系统安全存储不可用，无法安全保存登录凭据。请解锁系统安全存储后重试。');
+      throw new Error(safeStorageUnavailableMessage());
     }
     const payload = JSON.stringify(data);
     const filePayload = `enc:${this.safeStorage.encryptString(payload).toString('base64')}`;
@@ -59,7 +66,13 @@ class SecureJsonStore {
     try {
       const raw = fs.readFileSync(this.filePath, 'utf8');
       if (!raw.startsWith('enc:') || !this.safeStorage.isEncryptionAvailable()) return null;
-      const json = this.safeStorage.decryptString(Buffer.from(raw.slice(4), 'base64'));
+      let json;
+      try {
+        json = this.safeStorage.decryptString(Buffer.from(raw.slice(4), 'base64'));
+      } catch {
+        console.warn(`[BUCT] 无法解密安全存储文件 ${path.basename(this.filePath)}（钥匙串可能未解锁或授权已变更）`);
+        return null;
+      }
       const parsed = JSON.parse(json);
       return parsed && typeof parsed === 'object' ? parsed : null;
     } catch {
@@ -85,7 +98,7 @@ class CredentialStore {
 
   save(cookieHeader, user) {
     if (!this.safeStorage.isEncryptionAvailable()) {
-      throw new Error('系统安全存储不可用，无法安全保存登录凭据。请解锁系统安全存储后重试。');
+      throw new Error(safeStorageUnavailableMessage());
     }
     const payload = JSON.stringify({ cookieHeader, user, savedAt: new Date().toISOString() });
     const encrypted = this.safeStorage.encryptString(payload);
@@ -100,7 +113,13 @@ class CredentialStore {
     try {
       const raw = fs.readFileSync(this.filePath, 'utf8');
       if (!raw.startsWith('enc:') || !this.safeStorage.isEncryptionAvailable()) return null;
-      const json = this.safeStorage.decryptString(Buffer.from(raw.slice(4), 'base64'));
+      let json;
+      try {
+        json = this.safeStorage.decryptString(Buffer.from(raw.slice(4), 'base64'));
+      } catch {
+        console.warn(`[BUCT] 无法解密安全存储文件 ${path.basename(this.filePath)}（钥匙串可能未解锁或授权已变更）`);
+        return null;
+      }
       const parsed = JSON.parse(json);
       if (!parsed || typeof parsed.cookieHeader !== 'string') return null;
       return parsed;

@@ -14,6 +14,7 @@ async function call(channel, ...args) {
 }
 
 contextBridge.exposeInMainWorld('smartclass', {
+  platform: process.platform,
   bootstrap: () => call('app:bootstrap'),
   whoami: () => call('auth:whoami'),
   startQr: () => call('auth:startQr'),
@@ -181,5 +182,10 @@ contextBridge.exposeInMainWorld('smartclass', {
     const listener = (_event, payload) => callback(payload || {});
     ipcRenderer.on('pipeline:update', listener);
     return () => ipcRenderer.removeListener('pipeline:update', listener);
+  },
+  onOpenSettings: (callback) => {
+    const listener = () => callback();
+    ipcRenderer.on('app:openSettings', listener);
+    return () => ipcRenderer.removeListener('app:openSettings', listener);
   },
 });
