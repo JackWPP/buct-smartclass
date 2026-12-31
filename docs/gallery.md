@@ -1,106 +1,140 @@
-# 产品图库 · Paper & Ink
+# 产品图库 · Paper & Ink（v0.7.0）
 
 [← 返回项目主页](../README.md) · [用户指南](user-guide.md) · [分享文案](promo.md)
 
-本版图库来自**真实 React 纸墨界面**，由 `scripts/capture-promo.mjs` 在隔离 BrowserWindow 中加载生产页面与合成 API 数据后捕获。课程、教师字段、教室、日期、进度、笔记、自测、任务和人物均为合成内容；没有校园账号、Cookie、学号、真实姓名或私有课堂画面。
+本版图库基于 **BUCT SmartClass v0.7.0** 真实 React 暖纸墨韵（Paper & Ink）桌面界面、`buct-sc` Node CLI 与内置 `buct-sc mcp` stdio JSON-RPC 2.0 Server 实录生成。课程名称、教师字段、教室、日期、进度、笔记、自测、任务与示意人物均为隔离合成内容；**不含**真实校园账号、Cookie、学号、真实姓名、二维码或私有课堂画面。
 
-## 1. 我的课程
+---
+
+## 一、14 张真实界面与终端源图（`docs/assets/promo/sources/`）
+
+### 1. 7 天智能课表 · 一次课聚合（`timetable.png`）
+
+![7 天智能课表与连堂一次课聚合](assets/promo/sources/timetable.png)
+
+- 对应 `#/timetable` 视图，按周次与节次自动将连堂 2–3 节合并为一张**一次课（Class Meeting）**卡片。
+- 卡片直接展示时间段、课时数、学习进度条，并提供**一键连播 / PI 总结 / 整次课下载**入口。
+
+### 2. 板书 + PPT 双画面同步对照（`dualview.png`）
+
+![板书与 PPT 双画面并排对照播放](assets/promo/sources/dualview.png)
+
+- 课件录屏（VGA）与教师黑板画面（Video1）毫秒级同步播放，支持**单画面 / 画中画 / 并排对照 / 互换主副视角**。
+- 下方无缝衔接五页签学习工作台与一键导出菜单，支持倍速与 A/B 难点循环。
+
+### 3. PI Agent 一次课知识库（`vault.png`）
+
+![PI Agent 一次课知识库与 MCP 配置入口](assets/promo/sources/vault.png)
+
+- 对应 `#/vault` 视图，集中浏览嵌入式 PI Agent 合成的一次完整课结构化讲义（课程章节、板书与推导、考前要点）。
+- 内联跨讲证据锚点（如 `L1:P01`、`L1:T004`、`L2:P02`）点击即可回跳至对应课时的精确秒数；顶部提供**打开 Markdown 知识库目录**与**查看并复制 Agent MCP 配置**按钮。
+
+### 4. 我的课程（`courses.png`）
 
 ![纸墨风课程库](assets/promo/sources/courses.png)
 
-- 课程按名称与教师聚合，列表呈现讲数、天数、当前课时、进度、标签和本地状态。
-- 支持搜索、进度筛选、标签筛选、排序、列表 / 网格视图、收藏与继续学习。
-- 浅色纸面、`#141513` 墨色文字、1px 分隔线和植物青柠标记与桌面旗舰 UI 一致。
+- 按课程聚合录播与一次课，展示讲数、天数、当前课时、学习进度、标签与本地/缓存状态。
+- 支持全局搜索（`Ctrl K`）、进度筛选、标签筛选、列表/网格视图、收藏与继续学习。
 
-## 2. 按天课程与极简播放器
+### 5. 按天课程目录与极简播放器（`player.png`）
 
 ![按天课程目录与播放器](assets/promo/sources/player.png)
 
-- 同一天的三节课自动归为一组，直接看到课时数与总时长。
-- 日期组提供 **连播 / 下载 / 总结**，无需逐节重复操作。
-- 播放控制包含倍速、A/B 循环、音量、课件 / 教师视角切换与全屏；下方连接五页签学习工作台。
-- 视频是本地生成的合成课件，截图前会等待真实解码完成和加载层消失。
+- 同一天的连堂录播自动归组，支持整天连播、下载与流式总结。
+- 视频画面由本地合成课件生成，截图前等待真实解码完成与加载层消失。
 
-## 3. AI 导读与证据关键帧
+### 6. AI 导读与内联证据关键帧（`study.png`）
 
 ![AI 导读、知识点和证据关键帧](assets/promo/sources/study.png)
 
-- 导读组织概览、知识点、课堂时间线、术语与限制说明。
-- `F001` / `F002` 是真实读取的合成课件帧，`T001` 等是带时间的原句编号。
-- 点击证据可回到对应播放位置；AI 内容仍需与课堂原文核对。
+- 导读整合核心知识点、课堂时间线、术语解释与限制说明；`F001`/`F002` 与 `T001` 原句锚点点击可回跳核验。
+- AI 内容仅供复习参考，关键公式与数字仍应核对课堂原文与画面。
 
-## 4. 笔记、截图与课时标签
+### 7. 笔记、截图与课时标签（`notes.png`）
 
 ![时间点笔记、课堂截图和课时标签](assets/promo/sources/notes.png)
 
-- 笔记与截图共享当前播放时间，可从记录回跳源画面。
-- 截图不是播放器控制条，而是视频源画面的合成课件内容。
-- 标签用于课程库筛选与搜索，收藏课程和收藏单节录播互不影响。
+- 时间点笔记、视频源画面原分辨率截图与课时标签统一管理，不与临时缓存混放。
 
-## 5. 可搜索逐字稿
+### 8. 可搜索逐字稿（`transcript.png`）
 
 ![逐字稿与句级时间](assets/promo/sources/transcript.png)
 
-- 显示证据 ID、起止时间与逐句文本，支持关键词过滤和跟随播放。
-- 本地 TinyASR / SenseVoice 可提供句级时间；云端块级时间与本地校订模式在数据中明确区分。
-- 可导出 SRT / WebVTT，或交给 CLI 继续检索。
+- 展示证据 ID、起止时间与逐句文本，支持关键词过滤、跟随播放、原句跳转及 SRT / WebVTT 导出。
+- 明确区分本地 SenseVoice / TinyASR 句级时间戳与云端块级时间戳。
 
-## 6. 交互思维导图
+### 9. 交互思维导图（`mindmap.png`）
 
 ![可折叠思维导图](assets/promo/sources/mindmap.png)
 
-- 分支可展开、折叠；带时间的节点可回跳。
-- 导图与导读、自测、逐字稿来自同一份合成学习结果，不是后期叠加的装饰图。
-- 支持 Markmap Markdown、SVG 和 PNG 导出。
+- 分支可展开或折叠，带时间戳的节点支持点击回跳原课；支持 Markmap Markdown、SVG 与 PNG 导出。
 
-## 7. 自测卡与课程问答
+### 10. 自测卡与课程问答（`review.png`）
 
 ![自测卡、答案与依据](assets/promo/sources/review.png)
 
-- 自测卡显示答案与 `T…` / `F…` 依据，并记录“已掌握 / 再复习”。
-- 课程追问优先检索已有转写与总结，模型引用不可信时应保留原文与限制说明。
-- 图为明确标注的合成复习示例，不冒充真实模型基准结果。
+- 每张自测卡附带 `T…` / `F…` 原句或画面依据，记录“已掌握 / 再复习”，并支持围绕本讲继续追问。
 
-## 8. 统一任务与夜间批处理
+### 11. 统一任务与纯音频免缓存 12 课时队列（`tasks.png`）
 
-![统一下载、缓存与批量流水线](assets/promo/sources/tasks.png)
+![统一下载、缓存与 12 课时纯音频免缓存夜间队列](assets/promo/sources/tasks.png)
 
-- 下载、分块缓存、转写、总结和导出统一展示，不再分散在多个队列。
-- `免下载流式` 标记对应 `stream-no-cache`：在线按需读取音频与关键帧，不要求先保存整课。
-- 日期组可一次创建多课时批处理，支持暂停、恢复、取消、失败重试和缓存清理。
+- 统一编排下载、分块缓存、纯音频转写、AI 总结与导出任务，支持导出后自动释放缓存分片。
+- 展示 **12 课时纯音频免缓存批量队列（仅拉取 2.4% 流量 / 省流 97.6%）**，单节纯音频约 10–17 MB 替代数百 MB 整课视频。
 
-## 9. 课件证据源帧
+### 12. 课件证据源帧（`evidence.png`）
 
 ![合成课件证据帧](assets/promo/sources/evidence.png)
 
-- 1280×720 合成课件由 `render-brand.mjs` 生成，同时用于视频与 `F001` 证据图。
-- 采用与品牌一致的纸面、墨色、青柠色和细线，不使用真实课件或真实人物。
+- 1280×720 合成纸墨课件由 `render-brand.mjs` 生成，用于合成视频与 `F001` 证据图，零真实课件或人物。
 
-## 10. CLI 与外部 Agent 知识库
+### 13. Node CLI 实录：`buct-sc` 查询、Obsidian 导出与 `mcp config`（`cli.png`）
 
-![纸墨风 CLI 学习成果查询与导出](assets/promo/sources/cli.png)
+![纸墨深色终端：buct-sc study list、Obsidian 导出与 mcp config](assets/promo/sources/cli.png)
 
-- `capture-cli-promo.mjs` 实际执行 `sc study list` 与 `sc study export`，再使用真实 JSON / Markdown 输出渲染纸墨终端。
-- 其他 Agent 可通过 `sc study list/show/export` 复用转写、总结、证据和笔记，输出 Markdown、Obsidian、JSON 或完整学习包。
-- 支持 shell 工具的 MCP 客户端可调用 CLI；**本仓库不内置 MCP Server**。学习接口不读取会话或 API Key。
+- 由 `scripts/capture-cli-promo.mjs` 在隔离合成数据目录中真实执行 `buct-sc study list`、`buct-sc study export --format obsidian` 与 `buct-sc mcp config --json` 后渲染。
 
-## 宣传成品与尺寸
+### 14. 内置 MCP Server 实录：`buct-sc mcp` 9 工具 + 3 资源（`mcp.png`）
 
-| 用途 | 文件 | 尺寸 |
+![内置 stdio JSON-RPC 2.0 MCP Server：9 个注册工具、3 个只读资源与实时逐字稿检索](assets/promo/sources/mcp.png)
+
+- 真实调用内置 `buct-sc mcp` stdio JSON-RPC 2.0 服务，展示 `initialize` 握手、`tools/list`（9 个工具）、`resources/list`（`smartclass://courses`、`smartclass://notes`、`smartclass://vault`）与 `smartclass_search_transcripts` 实时检索响应。
+- **只读脱敏边界**：内置 MCP 与学习接口仅读取已保存的学习成果与笔记，不访问会话 Cookie、WebVPN ticket 或 API Key。
+
+---
+
+## 二、2 张定制暖纸墨韵插画（`docs/assets/promo/illustrations/`）
+
+| 文件 | 比例 | 用途与画面说明 |
 |---|---|---|
-| README 横幅 | `readme-banner.jpg` | 1600×800（2:1） |
-| 小红书 01 · 按天课程封面 | `xiaohongshu-01-cover.png` | 1242×1656（3:4） |
-| 小红书 02 · 连播与极简播放器 | `xiaohongshu-02-player.png` | 1242×1656（3:4） |
-| 小红书 03 · 五页签 AI 工作台 | `xiaohongshu-03-asr.png` | 1242×1656（3:4） |
-| 小红书 04 · 统一任务与夜间批处理 | `xiaohongshu-04-review.png` | 1242×1656（3:4） |
-| 小红书 05 · 思维导图、自测与问答 | `xiaohongshu-05-evidence.png` | 1242×1656（3:4） |
-| 小红书 06 · CLI + Agent 知识库 | `xiaohongshu-06-agent.png` | 1242×1656（3:4） |
-| 朋友圈 01 · 按天连播 | `moments-01-player.png` | 1080×1080 |
-| 朋友圈 02 · 证据化复习 | `moments-02-review.png` | 1080×1080 |
+| [`hero-desk-v07.jpg`](assets/promo/illustrations/hero-desk-v07.jpg) | 16:9 | 等轴测暖纸墨韵学习书桌插画（笔记本电脑、展开的知识笔记与青柠叶脉，无任何文字），用于小红书封面主视觉 |
+| [`audio-stream-editorial.jpg`](assets/promo/illustrations/audio-stream-editorial.jpg) | 4:3 | 胶片录播经植物青柠声波棱镜转化为三张知识卡片（无任何文字），用于 README 架构图与小红书纯音频省流页 |
 
-成品统一使用纸白 / 米白表面、墨色排版、植物青柠和 1px 细线；仅 Agent 页使用规范中的深墨色主题。无蓝紫渐变、重投影、二维码或真实个人信息。
+---
 
-## 重新生成
+## 三、13 张宣传与文档成品清单（`docs/assets/promo/`）
+
+| 组别 | 用途 | 文件 | 尺寸 |
+|---|---|---|---|
+| **README** | 主页 Hero 横幅 | [`readme-banner.jpg`](assets/promo/readme-banner.jpg) | 1600×800（2:1 JPEG） |
+| **README** | 2×2 四大核心特性矩阵 | [`readme-feature-grid.png`](assets/promo/readme-feature-grid.png) | 1600×980（PNG） |
+| **README** | 纯音频零缓存流水线架构图 | [`readme-architecture-v07.png`](assets/promo/readme-architecture-v07.png) | 1600×680（PNG） |
+| **小红书** | 01 · 封面：17MB 免下载转写 + AI 写讲义 | [`xiaohongshu-01-cover.png`](assets/promo/xiaohongshu-01-cover.png) | 1242×1656（3:4 PNG） |
+| **小红书** | 02 · 7 天课表：连堂三节自动聚成一次课 | [`xiaohongshu-02-timetable.png`](assets/promo/xiaohongshu-02-timetable.png) | 1242×1656（3:4 PNG） |
+| **小红书** | 03 · 双画面同步：板书 + PPT 并排对照 | [`xiaohongshu-03-dualview.png`](assets/promo/xiaohongshu-03-dualview.png) | 1242×1656（3:4 PNG） |
+| **小红书** | 04 · 纯音频省流 97.6% + 12 课时夜间队列 | [`xiaohongshu-04-audiostream.png`](assets/promo/xiaohongshu-04-audiostream.png) | 1242×1656（3:4 PNG） |
+| **小红书** | 05 · PI Agent 一次课知识库与按需补帧 | [`xiaohongshu-05-vault.png`](assets/promo/xiaohongshu-05-vault.png) | 1242×1656（3:4 PNG） |
+| **小红书** | 06 · 五页签工作台与 4 格式导出 | [`xiaohongshu-06-review.png`](assets/promo/xiaohongshu-06-review.png) | 1242×1656（3:4 PNG） |
+| **小红书** | 07 · Node CLI + 内置 MCP（深墨色主题） | [`xiaohongshu-07-agent.png`](assets/promo/xiaohongshu-07-agent.png) | 1242×1656（3:4 PNG） |
+| **小红书** | 08 · Win & Mac 双端三步上手与下载矩阵 | [`xiaohongshu-08-download.png`](assets/promo/xiaohongshu-08-download.png) | 1242×1656（3:4 PNG） |
+| **朋友圈** | 01 · 连堂课表 + 双画面对照 | [`moments-01-player.png`](assets/promo/moments-01-player.png) | 1080×1080（1:1 PNG） |
+| **朋友圈** | 02 · 17MB 纯音频转写 + PI 知识库 + MCP | [`moments-02-review.png`](assets/promo/moments-02-review.png) | 1080×1080（1:1 PNG） |
+
+全套成品严格遵守暖纸墨韵设计规范（`#F8F9F5` 纸白、`#FFFFFF` 卡片、`#141513` 墨色、`#8BC41C`/`#466A0A` 植物青柠、1px `#E5E7E0` 细线）；仅小红书 07（Agent / MCP 页）使用 `#181A17` 深墨色主题。无蓝紫渐变、无二维码、无真实个人信息。
+
+---
+
+## 四、重新生成
 
 ```bash
 node scripts/render-brand.mjs
@@ -108,20 +142,17 @@ node scripts/capture-promo.mjs
 node scripts/capture-cli-promo.mjs
 node scripts/render-promo.mjs
 
-# 单张重建
+# 单独重建某一张
 node scripts/render-promo.mjs --only xiaohongshu-01-cover
 ```
 
-- `render-brand.mjs`：品牌 SVG、1024px 文档图标、512px 应用图标、16/24/32/48/64/128/256 多尺寸 ICO、favicon、合成课件帧与本地视频。
-- `capture-promo.mjs`：真实纸墨 UI + 隔离合成 API；`capture-docs.mjs` 是同一管线的兼容入口，不连接真实账号。
-- `capture-cli-promo.mjs`：真实 CLI 查询与导出，输入仍为合成学习成果。
-- `render-promo.mjs`：检查图片加载、文字横向溢出和元素画布越界，并输出固定尺寸成品。
+- `render-brand.mjs`：品牌图标（SVG / 1024px / 512px / 多尺寸 ICO / favicon）、合成课件帧与合成测试视频。
+- `capture-promo.mjs`：隔离 BrowserWindow 加载真实纸墨前端与合成 API，捕获 UI 源图。
+- `capture-cli-promo.mjs`：执行真实 `buct-sc` CLI 与 `buct-sc mcp` stdio JSON-RPC 握手/查询并渲染终端源图。
+- `render-promo.mjs`：加载 14 张源图 + 2 张定制插画，执行严格图片加载、`[data-fit]` 横向文字溢出、`[data-bound]` 边界与页脚净空断言，输出 13 张固定尺寸成品。
 
-依赖项目已有 Electron、FFmpeg 和系统 CJK 字体，不使用专有 HEYTEA 字体，不需要 Pillow。生成后仍须逐张检查文字、裁切、加载状态和隐私信息。
+## 五、隐私维护红线
 
-## 隐私维护
-
-- 不提交真实姓名、学号、账号 ID、Cookie、ticket、有效二维码、学生正脸或私有课程画面。
-- 不把本机绝对路径、真实下载目录或真实 Release 验收数据带入合成截图。
-- 图库中的 AI 内容明确标为合成示例；真实模型指标只能在对应验收文档中单独陈述。
-- `docs/assets/promo/promo.zip` 不属于提交内容；`artifacts/`、`desktop/build/` 与测试数据目录保持 Git 忽略。
+- 严禁提交真实姓名、学号、账号 ID、Cookie、WebVPN ticket、API Key、有效二维码、学生正脸或私有课堂画面。
+- 不将本机绝对路径或真实下载目录带入合成截图。
+- `docs/assets/promo/promo.zip` 不属于 Git 提交内容；`artifacts/`、`desktop/build/`、`.smartclass/` 保持 Git 忽略。

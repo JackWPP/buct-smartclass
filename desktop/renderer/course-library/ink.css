@@ -4720,7 +4720,10 @@ aside {
 .vaultFilters select:last-child { flex-basis: 140px; }
 .vaultDocuments button {
   display: grid;
+  justify-content: stretch;
   text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
   padding: 14px 12px;
   border-top: 1px solid var(--line);
   gap: 5px;
