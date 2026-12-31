@@ -26,7 +26,8 @@ description: "使用 BUCT 智慧课堂 CLI（buct-sc Node CLI/MCP、sc.cmd / ./s
 
 ## 前置与定位约定
 
-- **定位仓库根**：仓库内为本 skill 目录上两级；已安装副本读 `project-root.txt`；或用环境变量 `BUCT_SMARTCLASS_HOME`。`scripts/*.ps1` 助手会自动按此顺序查找。
+- **定位仓库根**：仓库内为本 skill 目录上两级；已安装副本读 `project-root.txt`；或用环境变量 `BUCT_SMARTCLASS_HOME`。Windows `scripts/*.ps1` 与 macOS/Linux `scripts/*.sh` 助手均会自动按此顺序查找。
+- **安装脚本**：Windows 用 `pwsh -File scripts/install-skill.ps1`；macOS/Linux 用 `sh scripts/install-skill.sh`（支持 `--target <dir>`、`--client codex|claude|cursor`、`--mode copy|symlink`、`--force`、`--dry-run`）。
 - **合并依赖**：仅多段合并与时长校验需要 PATH 中的 `ffmpeg`/`ffprobe`（单段下载与解析不需要）。
 - **直连 DNS**：内置原生查询 `202.4.130.101`（回退 `223.5.5.5`、`119.29.29.29`），自动过滤 Clash `198.18.0.0/15` 伪 IP 并绕过 `HTTP(S)_PROXY`。**不要先让用户关闭 Clash**，直接跑 `doctor`。
 - **全局参数位置**：Python CLI 的全局选项（`--webvpn`、`--dns-server`、`--no-direct-dns`、`--session`、`--catalog`、`--base-url`、`--timeout`、`--verbose`）必须放在子命令**之前**。
@@ -62,6 +63,13 @@ description: "使用 BUCT 智慧课堂 CLI（buct-sc Node CLI/MCP、sc.cmd / ./s
 pwsh -File "<skill 目录>\scripts\diagnose.ps1" -Json
 ```
 
+macOS / Linux：
+
+```sh
+./sc doctor --json
+sh "<skill 目录>/scripts/diagnose.sh" --json
+```
+
 ### 1. 确认登录态
 
 ```powershell
@@ -81,6 +89,13 @@ pwsh -File "<skill 目录>\scripts\diagnose.ps1" -Json
 
 # B. 后台启动（推荐用于有单次调用时限的环境；WebVPN 模式加 -WebVpn）
 pwsh -File "<skill 目录>\scripts\start-login.ps1" -TimeoutSec 600
+```
+
+macOS / Linux：
+
+```sh
+./sc login --timeout 600
+sh "<skill 目录>/scripts/start-login.sh" --timeout 600   # WebVPN 模式加 --webvpn
 ```
 
 - 将输出中 `qr=` 指向的 `.smartclass/login_qr.png` 交给用户扫码并在手机确认（约 80 秒自动刷新；交互终端还会绘制 ANSI 半高块码）。
@@ -133,6 +148,12 @@ buct-sc timetable --week 5 --json
 
 ```powershell
 pwsh -File "<skill 目录>\scripts\verify-download.ps1" -Path "<[产物] 路径或录播目录>"
+```
+
+macOS / Linux：
+
+```sh
+sh "<skill 目录>/scripts/verify-download.sh" "<[产物] 路径或录播目录>"
 ```
 
 完成判定：退出码 `0`、产物存在且 > 0、无 `.part`/`.merging` 残留、ffprobe 时长与分段总时长偏差在 `max(10 秒, 3%)` 内（无 ffprobe 时汇报注明“未校验时长”）。

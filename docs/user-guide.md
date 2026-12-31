@@ -28,7 +28,7 @@
   ```bash
   xattr -dr com.apple.quarantine "/Applications/BUCT SmartClass.app"
   ```
-  或在 macOS 13/14 右键“打开”、macOS 15+ 到“系统设置 → 隐私与安全性 → 仍要打开”。首次访问钥匙串时请点击“始终允许”。
+  或在 macOS 13/14 右键“打开”、macOS 15+ 到“系统设置 → 隐私与安全性 → 仍要打开”。首次访问钥匙串（Keychain）时请点击“始终允许”，应用内可按 `Cmd+,` 打开设置；从 macOS GUI 客户端接入 MCP 时请直接使用 `buct-sc mcp config` 输出的配置（已自动写入 Node 与脚本绝对路径及 `BUCT_APP_DATA_DIR`，不受 launchd 精简 `PATH` 影响）。
 - **源码启动**：Windows 在仓库根运行 `.\sc-gui.cmd`；macOS/Linux 在 `desktop/` 执行 `npm start`。
 
 ---

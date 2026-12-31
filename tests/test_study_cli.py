@@ -11,6 +11,17 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def _electron_binary() -> Path:
+    if sys.platform == "darwin":
+        return ROOT / "desktop/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron"
+    if sys.platform == "win32":
+        return ROOT / "desktop/node_modules/electron/dist/electron.exe"
+    return ROOT / "desktop/node_modules/electron/dist/electron"
+
+
+ELECTRON_BINARY = _electron_binary()
+
+
 class StudyCliWrapperTest(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "Node.js is required for the study CLI")
     def test_study_wrapper_returns_pure_json_with_explicit_data_dir(self):
@@ -32,11 +43,11 @@ class StudyCliWrapperTest(unittest.TestCase):
             self.assertEqual(json.loads(completed.stdout), {"schemaVersion": 1, "count": 0, "items": []})
             self.assertFalse((Path(tmp) / "content.db").exists())
 
-    @unittest.skipUnless((ROOT / "desktop/node_modules/electron/dist/electron.exe").is_file(), "desktop Electron runtime is not installed")
+    @unittest.skipUnless(ELECTRON_BINARY.is_file(), "desktop Electron runtime is not installed")
     def test_study_wrapper_forwards_electron_stdout(self):
         with tempfile.TemporaryDirectory() as tmp:
             env = dict(os.environ)
-            env["BUCT_SMARTCLASS_NODE"] = str(ROOT / "desktop/node_modules/electron/dist/electron.exe")
+            env["BUCT_SMARTCLASS_NODE"] = str(ELECTRON_BINARY)
             completed = subprocess.run(
                 [sys.executable, str(ROOT / "smartclass.py"), "study", "list", "--data-dir", tmp],
                 cwd=ROOT,
