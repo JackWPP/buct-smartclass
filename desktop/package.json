@@ -1,6 +1,6 @@
 {
   "name": "buct-smartclass-desktop",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "BUCT 智慧课堂播放与复习助手：课程下载、流媒体播放、本地 ASR、证据化总结与复习导出",
   "main": "main.js",
   "author": "Jack Wang",
