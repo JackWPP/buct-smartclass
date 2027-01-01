@@ -205,6 +205,19 @@ jobs:
         with:
           ref: ${{ needs.meta.outputs.tag }}
 
+      - name: Use the updated Windows portable verifier for a manual release
+        if: github.event_name == 'workflow_dispatch' && inputs.tag == 'v0.8.0'
+        shell: pwsh
+        env:
+          WORKFLOW_COMMIT: ${{ github.workflow_sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          git fetch --no-tags --depth=1 origin $env:WORKFLOW_COMMIT
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot fetch the release verifier commit.' }
+          $verifier = git show "$($env:WORKFLOW_COMMIT):scripts/verify-windows-portable.mjs"
+          if ($LASTEXITCODE -ne 0 -or -not $verifier) { throw 'Cannot load the portable verifier.' }
+          $verifier | Set-Content -LiteralPath scripts/verify-windows-portable.mjs -Encoding utf8NoBOM
+
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
@@ -414,8 +427,8 @@ jobs:
   macos:
     name: macOS arm64 (DMG + ZIP)
     needs: meta
-    # macos-latest targets Apple Silicon runners; assert arm64 below to guard against runner changes.
-    runs-on: macos-latest
+    # Use the alternate hosted Apple Silicon image while macos-latest runners are unavailable.
+    runs-on: macos-15
     timeout-minutes: 45
     steps:
       - name: Checkout

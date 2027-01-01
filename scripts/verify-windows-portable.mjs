@@ -97,7 +97,18 @@ try {
   const bootstrap = await evaluate('window.smartclass.bootstrap()');
   if (!bootstrap || bootstrap.startupError) throw new Error(`应用初始化失败：${bootstrap?.startupError || '空响应'}`);
   report.version = bootstrap.version;
-  report.secureStorageAvailable = bootstrap.secureStorageAvailable === true;
+  // Fresh profiles defer the secure-storage probe until a save is requested.
+  // Exercise the packaged app's encrypted write with a disposable test value.
+  const verifyStorage = async () => {
+    const api = window.smartclass;
+    try {
+      const settings = await api.saveSummarySettings({ asrApiKey: 'buct-synthetic-release-verification' });
+      return settings.hasAsrApiKey && (await api.bootstrap()).secureStorageAvailable === true;
+    } finally {
+      await api.saveSummarySettings({ asrApiKey: '' });
+    }
+  };
+  report.secureStorageAvailable = await evaluate('(' + verifyStorage.toString() + ')()');
   if (phase === 'first') {
     report.playback = await evaluate(`(async () => {
       const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
