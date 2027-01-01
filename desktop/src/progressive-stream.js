@@ -151,6 +151,7 @@ class ProgressivePlaybackService extends EventEmitter {
       headers,
       timeout: session.client.timeout || 30000,
       webvpn: session.client.webvpn || null,
+      getRoute: session.client.getRoute,
       onRequest: (upstreamRequest) => {
         part.activeRequest = upstreamRequest;
       },

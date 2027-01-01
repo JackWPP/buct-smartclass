@@ -133,6 +133,7 @@ class UnifiedMediaCacheService extends EventEmitter {
     maxConcurrency = 6,
     backgroundConcurrency = 3,
     lookaheadChunks = 6,
+    getLookaheadChunks = null,
     sessionTtlMs = DEFAULT_SESSION_TTL_MS,
     maxSessions = 16,
     onTransportFailure = null,
@@ -147,6 +148,7 @@ class UnifiedMediaCacheService extends EventEmitter {
     this.resolvePlan = resolvePlan;
     this.chunkSize = Math.max(64 * 1024, Number(chunkSize) || 2 * 1024 * 1024);
     this.lookaheadChunks = Math.max(1, Number(lookaheadChunks) || 6);
+    this.getLookaheadChunks = getLookaheadChunks;
     this.sessionTtlMs = Math.max(60 * 1000, Number(sessionTtlMs) || DEFAULT_SESSION_TTL_MS);
     this.maxSessions = Math.max(1, Number(maxSessions) || 16);
     this.onTransportFailure = typeof onTransportFailure === 'function' ? onTransportFailure : null;
@@ -685,6 +687,7 @@ class UnifiedMediaCacheService extends EventEmitter {
       keepAlive: true,
       timeout: source.client?.timeout || 30000,
       webvpn: source.client?.webvpn || null,
+      getRoute: source.client?.getRoute,
       onRequest: (upstreamRequest) => {
         request = upstreamRequest;
         const abort = () => {
@@ -963,7 +966,8 @@ class UnifiedMediaCacheService extends EventEmitter {
 
   async _prefetchWindow(assetKey, partIndex, chunkCount, currentChunk, partSize = null, asset = null) {
     if (this.rangeUnsupported.has(assetKey) || this.sequential.has(`${assetKey}:${partIndex}`)) return;
-    const to = Math.min(chunkCount - 1, currentChunk + this.lookaheadChunks);
+    const lookahead = this.getLookaheadChunks?.(this.lookaheadChunks) ?? this.lookaheadChunks;
+    const to = Math.min(chunkCount - 1, currentChunk + lookahead);
     const keep = [];
     for (let index = currentChunk; index <= to; index += 1) {
       keep.push(this._chunkKey(assetKey, partIndex, index));
@@ -1235,6 +1239,7 @@ class UnifiedMediaCacheService extends EventEmitter {
                 keepAlive: true,
                 timeout: source.client?.timeout || 30000,
                 webvpn: source.client?.webvpn || null,
+                getRoute: source.client?.getRoute,
                 onRequest: (upstreamRequest) => {
                   request = upstreamRequest;
                   const onAbort = () => {
@@ -1429,6 +1434,7 @@ class UnifiedMediaCacheService extends EventEmitter {
             maxBytes,
             timeout: source.client?.timeout || 30000,
             webvpn: source.client?.webvpn || null,
+            getRoute: source.client?.getRoute,
             headers: {
               'User-Agent': USER_AGENT,
               Referer: `${source.client?.baseUrl || ''}/`,

@@ -8,6 +8,7 @@ import { createRequire } from 'node:module';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const requireDesktop = createRequire(path.join(root, 'desktop', 'package.json'));
+const { resolveBinary } = requireDesktop('./src/download-manager');
 const outputDir = path.join(root, 'docs', 'assets', 'promo');
 const only = process.argv.includes('--only') ? process.argv[process.argv.indexOf('--only') + 1] : '';
 const names = [
@@ -54,7 +55,7 @@ if (!process.versions.electron) {
   process.on('uncaughtException', fail);
   process.on('unhandledRejection', fail);
 
-  const header = (index, section, subtitle = 'CLASSROOM RECAST · V0.7.0') => `<header class="mast" data-bound>
+  const header = (index, section, subtitle = 'CLASSROOM RECAST · V0.8.0') => `<header class="mast" data-bound>
     <div class="identity"><img src="__ICON__" alt=""><div><b>BUCT 智慧课堂</b><span>${subtitle}</span></div></div>
     <div class="issue"><span>${section}</span><b>${index}</b></div>
   </header>`;
@@ -64,7 +65,7 @@ if (!process.versions.electron) {
 
   const frame = (image, height, label = 'SYNTHETIC COURSE', position = 'left top', darkFrame = false, extraClass = '') =>
     `<figure class="appframe ${darkFrame ? 'darkframe' : ''} ${extraClass}" data-bound>
-      <div class="windowbar"><i></i><span>${label}</span><b>V0.7.0</b></div>
+      <div class="windowbar"><i></i><span>${label}</span><b>V0.8.0</b></div>
       <img src="${image}" style="height:${height}px;object-position:${position}" alt="纸墨课程学习界面">
     </figure>`;
 
@@ -166,7 +167,7 @@ if (!process.versions.electron) {
     .fcard-shot.darkshot{background:#181A17;border-color:#373A33}
     .fcard-shot img{display:block;width:100%;height:316px;object-fit:cover}
 
-    /* README Architecture v0.7.0 (1600x680) */
+    /* README Architecture v0.8.0 (1600x680) */
     .archpage .mast{height:44px;padding-bottom:11px}
     .archpage .identity img{width:34px;height:34px}
     .archpage .identity b{font-size:16px}
@@ -266,7 +267,7 @@ if (!process.versions.electron) {
   }
 
   function normalizePng(png, width, height) {
-    const result = spawnSync(requireDesktop('ffmpeg-static'), [
+    const result = spawnSync(resolveBinary('ffmpeg'), [
       '-hide_banner', '-loglevel', 'error', '-i', 'pipe:0', '-vf', `scale=${width}:${height}:flags=lanczos`,
       '-frames:v', '1', '-f', 'image2pipe', '-c:v', 'png', 'pipe:1',
     ], { input: png, windowsHide: true, timeout: 30000, maxBuffer: 48 * 1024 * 1024 });
@@ -303,15 +304,15 @@ if (!process.versions.electron) {
       // 1. README Hero Banner (1600x800, JPEG)
       {
         name: 'readme-banner', format: 'jpg', kind: 'banner', width: 1600, height: 800,
-        body: `${header('00', 'V0.7.0 · FLAGSHIP STUDY WORKBENCH')}
+        body: `${header('00', 'V0.8.0 · FLAGSHIP STUDY WORKBENCH')}
           <div class="banner-grid">
             <div class="banner-copy" data-bound>
-              <div class="eyebrow">V0.7.0 · PAPER &amp; INK · LOCAL FIRST</div>
+              <div class="eyebrow">V0.8.0 · PAPER &amp; INK · LOCAL FIRST</div>
               <h1 data-fit>把课堂录播，<br>读成<em>自己的知识。</em></h1>
               <div class="rule"></div>
-              <p data-fit>7 天课表 · 双画面对照 · 97.6% 省流纯音频转写<br>PI 一次课知识库 · Node CLI + 内置 MCP</p>
+              <p data-fit>Tailscale 双机绑定 · 校园主机 AI<br>7 天课表 · 双画面 · 纯音频转写 · PI 知识库</p>
               <div class="banner-pills" data-bound>
-                <span>17 MB 纯音频直取</span>
+                <span>共享登录与录播中转</span>
                 <span>PI 一次课讲义</span>
                 <span>9 工具内置 MCP</span>
               </div>
@@ -322,13 +323,13 @@ if (!process.versions.electron) {
               <div class="banner-inset">${frame(dualview, 252, 'DUAL-VIEW · 并排对照', 'center 62%')}</div>
             </div>
           </div>
-          ${footer('真实纸墨界面 + 合成课程数据 · 无真实个人信息', 'BUCT SMARTCLASS v0.7.0 / PAPER & INK')}`,
+          ${footer('真实纸墨界面 + 合成课程数据 · 无真实个人信息', 'BUCT SMARTCLASS v0.8.0 / PAPER & INK')}`,
       },
 
       // 2. README 2x2 Feature Grid (1600x980, PNG)
       {
         name: 'readme-feature-grid', format: 'png', kind: 'gridpage', width: 1600, height: 980,
-        body: `${header('01–04', 'V0.7.0 · FOUR FLAGSHIP VIEWS')}
+        body: `${header('01–04', 'V0.8.0 · FOUR FLAGSHIP VIEWS')}
           <div class="feature-grid">
             <article class="fcard" data-bound>
               <div class="fcard-head">
@@ -363,7 +364,7 @@ if (!process.versions.electron) {
               <div class="fcard-shot darkshot"><img src="${cli}" style="object-position:left top" alt="Node CLI 与 MCP"></div>
             </article>
           </div>
-          ${footer('真实纸墨桌面端与 Node CLI 实录（合成课程数据）', 'CLASSROOM RECAST v0.7.0 / FEATURE MATRIX')}`,
+          ${footer('真实纸墨桌面端与 Node CLI 实录（合成课程数据）', 'CLASSROOM RECAST v0.8.0 / FEATURE MATRIX')}`,
       },
 
       // 3. README Architecture Diagram (1600x680, PNG)
@@ -420,21 +421,21 @@ if (!process.versions.electron) {
               </div>
             </section>
           </div>
-          ${footer('带宽实测基于标准单节 1080p 课堂录播 · 全链路本地优先', 'AUDIO-FIRST PIPELINE / V0.7.0')}`,
+          ${footer('带宽实测基于标准单节 1080p 课堂录播 · 全链路本地优先', 'AUDIO-FIRST PIPELINE / V0.8.0')}`,
       },
 
       // 4. Xiaohongshu 01 Cover (1242x1656)
       {
         name: 'xiaohongshu-01-cover', format: 'png', kind: 'poster', width: 1242, height: 1656,
-        body: `${header('01', 'V0.7.0 · WIN & MAC FREE')}
+        body: `${header('01', 'V0.8.0 · WIN & MAC FREE')}
           ${title(
             '北化人期末救命！<br><em>17MB 免下载转写</em>＋AI 写讲义',
             '7 天课表连堂聚合 · 板书+PPT 双画面 · AI 读 PPT 补抓板书 · 本地知识库',
-            'BUCT 智慧课堂 v0.7.0 · Win & Mac 双端免费下载'
+            'BUCT 智慧课堂 v0.8.0 · Win & Mac 双端免费下载'
           )}
           <div class="cover-stage" data-bound>
             <div class="cover-art"><img src="${heroDesk}" alt="暖纸墨韵学习书桌"></div>
-            <div class="cover-preview">${frame(timetable, 412, 'CLASSROOM RECAST v0.7.0 / 7-DAY TIMETABLE', 'left top')}</div>
+            <div class="cover-preview">${frame(timetable, 412, 'CLASSROOM RECAST v0.8.0 / 7-DAY TIMETABLE', 'left top')}</div>
           </div>
           ${metrics([
             ['97.6% 省流', '734MB 录播只拉 17MB 纯音频'],
@@ -547,7 +548,7 @@ if (!process.versions.electron) {
         name: 'xiaohongshu-07-agent', format: 'png', kind: 'poster', width: 1242, height: 1656, dark: true,
         body: `${header('07', 'AGENT-NATIVE · CLI & MCP', 'BUCT-SC · STDIO JSON-RPC 2.0')}
           ${title(
-            '直接接入 <em>Claude /</em><br><em>Cursor / Codex。</em>',
+            '课堂知识库，<br><em>连上 MCP 客户端。</em>',
             '自带 Node CLI（buct-sc）与内置 stdio MCP Server，让 AI 编程助手直接检索你的课堂笔记。'
           )}
           <div class="shots stack">
@@ -559,7 +560,7 @@ if (!process.versions.electron) {
             <b>→</b>
             <div>BUCT-SC MCP<span>9 工具 · 3 只读资源</span></div>
             <b>→</b>
-            <div>AI CLIENTS<span>Claude · Cursor · Codex</span></div>
+            <div>AI CLIENTS<span>标准 MCP 客户端</span></div>
           </div>
           <div class="fine" data-bound>只读脱敏边界：MCP 与学习接口只读已保存的课堂讲义、逐字稿与笔记，绝不访问会话 Cookie、WebVPN ticket 或 LLM API Key。</div>
           ${footer('真实 Node CLI & MCP 协议响应（合成课程数据）', 'SLIDE 07 / 08 · AGENT-NATIVE')}`,
@@ -571,14 +572,14 @@ if (!process.versions.electron) {
         body: `${header('08', 'QUICKSTART · WIN & MAC')}
           ${title(
             '<em>Win &amp; Mac 双端</em>，<br>三步上手免费用。',
-            'GitHub Releases 直接获取 v0.7.0 正式安装包，附完整 SHA-256 校验，校外支持内置 WebVPN。'
+            '在 GitHub Releases 获取 v0.8.0 和 SHA-256 校验文件。校外可通过 Tailscale 双机绑定访问课程。'
           )}
           <div class="shots">${frame(courses, 558, 'COURSE LIBRARY / READY IN 60 SECONDS', 'left top')}</div>
           <section class="steps3" data-bound>
             <div class="step-card">
               <i>STEP 01</i>
               <b>下载对应系统包</b>
-              <p>前往 GitHub Releases v0.7.0 获取安装包并核对校验和。</p>
+              <p>前往 GitHub Releases v0.8.0 获取安装包并核对校验和。</p>
             </div>
             <div class="step-card">
               <i>STEP 02</i>
@@ -610,7 +611,7 @@ if (!process.versions.electron) {
             </div>
           </section>
           <div class="dl-bar" data-bound>
-            <span>GitHub 搜索：<b>JackWPP/buct-smartclass</b> → Releases <b>v0.7.0</b></span>
+            <span>GitHub 搜索：<b>JackWPP/buct-smartclass</b> → Releases <b>v0.8.0</b></span>
             <span>独立第三方 · MITNC-1.0</span>
           </div>
           ${footer('无二维码 · 请认准 GitHub Releases 官方构建与校验和', 'SLIDE 08 / 08 · DOWNLOAD')}`,
@@ -619,7 +620,7 @@ if (!process.versions.electron) {
       // 12. WeChat Moments 01 (1080x1080)
       {
         name: 'moments-01-player', format: 'png', kind: 'square', width: 1080, height: 1080,
-        body: `${header('01', 'V0.7.0 · TIMETABLE & DUAL-VIEW')}
+        body: `${header('01', 'V0.8.0 · TIMETABLE & DUAL-VIEW')}
           ${title(
             '连堂课表＋<em>双画面对照</em>。',
             '7 天智能课表自动合并三节连堂，板书与 PPT 同步播放。'
@@ -629,13 +630,13 @@ if (!process.versions.electron) {
             <div class="sq-inset">${frame(dualview, 274, 'DUAL-VIEW · 并排对照', 'center 62%')}</div>
           </div>
           ${chips(['7 天课表聚合', '板书+PPT 并排对照', '一键连播与 PI 总结'])}
-          ${footer('合成课程演示 · Win & Mac v0.7.0', 'MOMENTS 01 / 02')}`,
+          ${footer('合成课程演示 · Win & Mac v0.8.0', 'MOMENTS 01 / 02')}`,
       },
 
       // 13. WeChat Moments 02 (1080x1080)
       {
         name: 'moments-02-review', format: 'png', kind: 'square', width: 1080, height: 1080,
-        body: `${header('02', 'V0.7.0 · PI VAULT & MCP')}
+        body: `${header('02', 'V0.8.0 · PI VAULT & MCP')}
           ${title(
             '17MB 纯音频转写，<em>直进知识库。</em>',
             '省流 97.6% 免缓存生成一次课讲义，内置 MCP 直连外部 AI 助手。'
@@ -650,7 +651,7 @@ if (!process.versions.electron) {
               <div class="sq-strip-body">
                 <div class="sq-stat"><strong>−97.6% 省流</strong><span>17MB 纯音频替代 734MB 视频</span></div>
                 <div class="sq-stat"><strong>0 MP4 落盘</strong><span>12 课时夜间免缓存队列稳态</span></div>
-                <div class="sq-stat"><strong>9 工具 MCP</strong><span>一键接入 Claude / Cursor / Codex</span></div>
+                <div class="sq-stat"><strong>9 工具 MCP</strong><span>一键接入 MCP 客户端</span></div>
               </div>
             </div>
           </div>
@@ -681,7 +682,7 @@ if (!process.versions.electron) {
         await cdp.sendCommand('Emulation.setDeviceMetricsOverride', { width: spec.width, height: spec.height, deviceScaleFactor: 1, mobile: false });
         await window.webContents.executeJavaScript(`(async()=>{
           await document.fonts.ready;
-          await Promise.all([...document.images].map((image)=>image.complete&&image.naturalWidth ? Promise.resolve() : new Promise((resolve,reject)=>{image.addEventListener('load',resolve,{once:true});image.addEventListener('error',()=>reject(new Error('图片加载失败')),{once:true});})));
+          await Promise.all([...document.images].map(image => image.decode()));
           const page=document.querySelector('.page').getBoundingClientRect();
           if(page.width!==innerWidth||page.height!==innerHeight)throw new Error('画布尺寸异常');
           for(const element of document.querySelectorAll('[data-fit]')){
@@ -700,8 +701,13 @@ if (!process.versions.electron) {
           }
           return {width:innerWidth,height:innerHeight};
         })()`);
-        await new Promise((resolve) => setTimeout(resolve, 120));
-        const captured = await window.webContents.capturePage({ x: 0, y: 0, width: spec.width, height: spec.height });
+        await window.webContents.executeJavaScript('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+        const screenshot = await cdp.sendCommand('Page.captureScreenshot', {
+          format: 'png',
+          captureBeyondViewport: true,
+          clip: { x: 0, y: 0, width: spec.width, height: spec.height, scale: 1 },
+        });
+        const captured = nativeImage.createFromBuffer(Buffer.from(screenshot.data, 'base64'));
         const size = captured.getSize();
         const png = size.width === spec.width && size.height === spec.height ? captured.toPNG() : normalizePng(captured.toPNG(), spec.width, spec.height);
         const bytes = spec.format === 'jpg' ? nativeImage.createFromBuffer(png).toJPEG(94) : png;

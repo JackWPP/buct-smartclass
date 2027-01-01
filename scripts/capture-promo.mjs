@@ -584,6 +584,11 @@ contextBridge.exposeInMainWorld('smartclass', {
     },
   }),
   webvpnStatus: () => later({ enabled: false, hasTicket: false, state: 'offline' }),
+  campusRelayStatus: () => later({
+    mode: 'client', localIp: '100.100.0.10', peerIp: '100.100.0.20', port: 47653,
+    savedRole: 'client', shared: true, user: { Name: '演示模式' },
+  }),
+  probeCampusRelay: () => later({ route: 'direct' }),
   startProgressive: (raw) => later(source(raw)),
   getPlaybackSource: () => { throw new Error('synthetic source fallback'); },
   refreshProgressive: () => { throw new Error('synthetic source refresh unavailable'); },
@@ -735,7 +740,7 @@ contextBridge.exposeInMainWorld('smartclass', {
       await waitFor("document.querySelectorAll('.pipeItem').length >= 3", '展开纯音频批量队列');
       await capture('tasks');
 
-      // 2. New v0.7.0 1440x960 captures
+      // 2. Product views at 1440x960
       await setViewport(1440, 960);
 
       // 2a. Timetable (#/timetable, Week 3)
@@ -753,7 +758,9 @@ contextBridge.exposeInMainWorld('smartclass', {
 
       // 2b. Knowledge Vault (#/vault)
       await evaluate("location.hash='/vault'");
-      await waitFor("document.querySelectorAll('.vaultDocuments button').length >= 3 && document.querySelectorAll('.inkReader .citation').length >= 2", '本地知识库与 PI 讲义');
+      await waitFor("document.querySelectorAll('.vaultDocuments button').length >= 3", '本地知识库');
+      await evaluate("document.querySelector('.vaultDocuments button').click()");
+      await waitFor("document.querySelectorAll('.inkReader .citation').length >= 2", 'PI 讲义');
       await new Promise((resolve) => setTimeout(resolve, 350));
       await capture('vault');
 
@@ -781,6 +788,16 @@ contextBridge.exposeInMainWorld('smartclass', {
       await new Promise((resolve) => setTimeout(resolve, 450));
       await waitFor("(() => { const vs = [...document.querySelectorAll('.screenStage.views-compare video')]; return vs.length === 2 && vs.every((v) => v.readyState >= 2 && v.videoWidth > 0 && !v.seeking) && !document.querySelector('.screenOverlay'); })()", '双视频定格校验');
       await capture('dualview');
+
+      await evaluate("location.hash='/library'");
+      await waitFor("document.querySelector('.library')", '返回课程库');
+      await evaluate(`document.querySelector('.sidebar button[aria-label="偏好与设置"]').click()`);
+      await waitFor("document.querySelector('.settingsModal [role=tablist]')", '偏好与设置');
+      await evaluate("[...document.querySelectorAll('.settingsModal [role=tab]')].find(tab => tab.textContent.includes('双机绑定')).click()");
+      await waitFor("document.querySelector('.settingsModal')?.textContent.includes('共享会话已登录')", '合成共享会话');
+      await evaluate("[...document.querySelectorAll('.settingsModal button')].find(button => button.textContent === '探测连接路径').click()");
+      await waitFor("document.querySelector('.settingsModal')?.textContent.includes('P2P 直连')", '合成直连状态');
+      await capture('pairing');
 
       console.log(JSON.stringify({ ok: true, synthetic: true, captures }, null, 2));
     } finally {

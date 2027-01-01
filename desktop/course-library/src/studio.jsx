@@ -18,6 +18,7 @@ import {
   LayoutGrid,
   List,
   ArrowUpDown,
+  ArrowLeft,
   ArrowRight,
   Check,
   X,
@@ -225,9 +226,9 @@ function Rail({ close }) {
     </div>
   )
 }
-export function Shell({ children }) {
+export function Shell({ children, backInContent }) {
   const [open, toggle] = useState(false)
-  const { searchTo } = useApp()
+  const { searchTo, page, back } = useApp()
   useEffect(() => {
     const close = () => toggle(false)
     const wide = window.matchMedia('(min-width: 901px)')
@@ -261,7 +262,14 @@ export function Shell({ children }) {
           <Search />
         </button>
       </div>
-      <main>{children}</main>
+      <main>
+        {page !== 'library' && !backInContent && (
+          <div className="wrap routeBack"><button type="button" className="pillBtn mini" onClick={() => back()}>
+            <ArrowLeft /> 返回
+          </button></div>
+        )}
+        {children}
+      </main>
     </>
   )
 }

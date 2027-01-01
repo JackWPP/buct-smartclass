@@ -211,12 +211,17 @@ class CredentialStore extends SecureJsonStore {
     return typeof data?.cookieHeader === 'string' ? data : null;
   }
 
-  save(cookieHeader, user) {
-    super.save({ cookieHeader, user, savedAt: new Date().toISOString() });
+  _session(cookieHeader, user, accountEpoch) {
+    const epoch = accountEpoch === undefined ? this.load()?.accountEpoch : accountEpoch;
+    return { cookieHeader, user, accountEpoch: epoch || randomUUID(), savedAt: new Date().toISOString() };
   }
 
-  async saveAsync(cookieHeader, user) {
-    await super.saveAsync({ cookieHeader, user, savedAt: new Date().toISOString() });
+  save(cookieHeader, user, accountEpoch) {
+    super.save(this._session(cookieHeader, user, accountEpoch));
+  }
+
+  async saveAsync(cookieHeader, user, accountEpoch) {
+    await super.saveAsync(this._session(cookieHeader, user, accountEpoch));
   }
 }
 

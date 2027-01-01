@@ -1,4 +1,4 @@
-﻿[CmdletBinding()]
+[CmdletBinding()]
 param(
   [Parameter(Mandatory = $true)][string]$ExePath,
   [Parameter(Mandatory = $true)][string]$DataDir,
@@ -233,13 +233,15 @@ function Wait-TempCleanup([string]$root) {
 
 function Close-Portable([Diagnostics.Process]$window, $outer) {
   $null = $window.CloseMainWindow()
+  & node (Join-Path $PSScriptRoot 'verify-windows-renderer.mjs') --port $script:activeDebugPort --quit
+  if ($LASTEXITCODE -ne 0) { throw '无法请求便携版正常退出。' }
   $deadline = [DateTime]::UtcNow.AddSeconds(30)
   while (@(Get-CoreProcesses).Count -and [DateTime]::UtcNow -lt $deadline) {
     Start-Sleep -Milliseconds 250
   }
-  if (@(Get-CoreProcesses).Count) { throw '关闭主窗口后核心或 ASR 子进程未退出。' }
+  if (@(Get-CoreProcesses).Count) { throw '请求退出后核心或 ASR 子进程未退出。' }
   $outer.Refresh()
-  if (-not $outer.HasExited -and -not $outer.WaitForExit(10000)) { throw '关闭主窗口后 portable 外壳未退出。' }
+  if (-not $outer.HasExited -and -not $outer.WaitForExit(10000)) { throw '请求退出后 portable 外壳未退出。' }
   if ($outer.ExitCode -ne 0) { throw "正常关闭后 portable 退出码异常：0x$('{0:X8}' -f $outer.ExitCode)。" }
   return $true
 }

@@ -8,6 +8,7 @@ import { createRequire } from 'node:module';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const requireDesktop = createRequire(path.join(root, 'desktop', 'package.json'));
+const { resolveBinary } = requireDesktop('./src/download-manager');
 const buildDir = path.join(root, 'desktop', 'build', 'promo-brand');
 const sourceDir = path.join(root, 'docs', 'assets', 'promo', 'sources');
 
@@ -127,7 +128,7 @@ if (!process.versions.electron) {
   }
 
   function rasterize(png, width, height) {
-    const result = spawnSync(requireDesktop('ffmpeg-static'), [
+    const result = spawnSync(resolveBinary('ffmpeg'), [
       '-hide_banner', '-loglevel', 'error', '-i', 'pipe:0',
       '-vf', `scale=${width}:${height}:flags=lanczos`, '-frames:v', '1',
       '-f', 'image2pipe', '-c:v', 'png', 'pipe:1',
@@ -194,7 +195,7 @@ if (!process.versions.electron) {
         fs.writeFile(path.join(sourceDir, `${spec.name}.png`), png),
       ]);
       const output = path.join(mediaDir, `${spec.name}.mp4`);
-      const result = spawnSync(requireDesktop('ffmpeg-static'), [
+      const result = spawnSync(resolveBinary('ffmpeg'), [
         '-hide_banner', '-loglevel', 'error', '-y', '-loop', '1', '-i', frame,
         '-f', 'lavfi', '-i', 'anullsrc=r=16000:cl=mono', '-t', '12', '-r', '30',
         '-c:v', 'libx264', '-threads', '1', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p',

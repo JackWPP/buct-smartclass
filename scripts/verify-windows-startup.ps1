@@ -196,8 +196,13 @@ try {
   $receipt.singleMainWindow = $true
 
   $null = $windows[0].CloseMainWindow()
+  Start-Sleep -Milliseconds 800
+  $first.Process.Refresh()
+  if ($first.Process.HasExited) { throw '关闭窗口后应保留托盘进程。' }
+  & node (Join-Path $PSScriptRoot 'verify-windows-renderer.mjs') --port $debugPort --quit
+  if ($LASTEXITCODE -ne 0) { throw '无法请求应用正常退出。' }
   if (-not $first.Process.WaitForExit(20000)) {
-    throw '关闭主窗口后启动器未在 20 秒内退出。'
+    throw '请求退出后启动器未在 20 秒内退出。'
   }
   if ($first.Process.ExitCode -ne 0) {
     throw "正常关闭后的退出码异常：0x$('{0:X8}' -f $first.Process.ExitCode)。"

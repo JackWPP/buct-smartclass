@@ -4715,6 +4715,9 @@ aside {
   border-top: 1px solid var(--line);
 }
 .vaultColumns aside { position: sticky; top: 16px; max-height: calc(100vh - 48px); overflow-y: auto; }
+.wrap.routeBack { padding-top: 14px; padding-bottom: 0; }
+.routeBack svg, .vaultReading > button svg { width: 15px; height: 15px; }
+.vaultReading > .pillBtn { margin-bottom: 10px; }
 .vaultColumns input, .vaultColumns select, .scopeForm select { min-width: 0; width: 100%; }
 .vaultFilters { margin: 8px 0 18px; }
 .vaultFilters select:last-child { flex-basis: 140px; }
@@ -4774,6 +4777,7 @@ aside {
 @media (max-width: 900px) {
   .vaultColumns { grid-template-columns: minmax(0, 1fr); }
   .vaultColumns aside { position: static; max-height: 260px; }
+  .vaultColumns.reading aside { display: none; }
 }
 
 .scopeForm {

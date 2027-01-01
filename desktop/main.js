@@ -10,19 +10,23 @@ const {
   app,
   BrowserWindow,
   Menu,
+  Tray,
   dialog,
   ipcMain,
+  clipboard,
   safeStorage,
   shell,
   nativeTheme,
   screen,
   nativeImage,
   powerSaveBlocker,
+  powerMonitor,
 } = require('electron');
 const QRCode = require('qrcode');
 const {
   SmartClassClient,
   SessionExpired,
+  NetworkError,
   QR_PAYLOAD_TEMPLATE,
   inspectVideo,
   publicInfo,
@@ -38,6 +42,11 @@ const {
 } = require('./src/store');
 const { DownloadManager, resolveBinary } = require('./src/download-manager');
 const { WebVpnManager } = require('./src/webvpn');
+const { CampusRelay } = require('./src/campus-relay');
+const { CampusSession, SharedCampusClient, IDLE_INTERVAL } = require('./src/campus-session');
+const { CampusAiHost, CampusAiClient } = require('./src/campus-ai');
+const { KnowledgeVault } = require('./src/knowledge-vault');
+const { fingerprint } = require('./src/pi-agent-runtime');
 const { MediaLibrary, resolveLocalDownloadSource, sanitizeCourseSnapshot } = require('./src/media-library');
 const { catalogSemesters, campusMeetings, searchCampus, normalizeSemesters } = require('./src/core');
 const { WeeklySynthesisService } = require('./src/weekly-synthesis-service');
@@ -99,6 +108,31 @@ let credentials = null;
 let favoritesStore = null;
 let settingsStore = null;
 let webvpn = null;
+let campusSession = null;
+let campusAiHost = null;
+let campusAiClient = null;
+let tray = null;
+let backgroundTimer = null;
+let sessionCheckedAt = 0;
+let restoreAttemptAt = 0;
+let pathCheckedAt = 0;
+let sharedPoll = null;
+let sharedView = '';
+let workspaceScope = null;
+let workspaceSwitch = null;
+const workspaceCalls = new Set();
+const campusRelay = new CampusRelay(undefined, {
+  diagnostic: ({ phase, code, status, elapsedMs }) => {
+    console.warn('[智慧课堂中转]', { phase, status, elapsedMs, code: /^[A-Z0-9_]{1,48}$/.test(code || '') ? code : 'UPSTREAM_ERROR' });
+  },
+  control: {
+    call: (operation, params) => dispatchCampusOperation(operation, params),
+    media: (token, options) => campusSession.media(token, options),
+  },
+  onChange: () => {
+    if (setupComplete && !quitFinalizing) setImmediate(() => syncCampusState().catch(() => {}));
+  },
+});
 let manager = null;
 let cacheManager = null;
 let mediaLibrary = null;
@@ -115,6 +149,8 @@ const apiKeyCache = new Map();
 const summarySettingsQueue = new SerialQueue();
 let apiKeysHydration;
 let webvpnHydration;
+let credentialHydration;
+let pairingHydration;
 let secureStorageHydration;
 let encryptedStoragePaths = [];
 let secureStorageProbe = null;
@@ -222,39 +258,183 @@ async function bootstrapSecureStorage() {
 function serializeError(error) {
   let code = error && error.code ? String(error.code) : 'APP_ERROR';
   if (error instanceof SessionExpired) code = 'AUTH_REQUIRED';
-  return { code, message: error && error.message ? String(error.message) : String(error) };
+  const transportCode = /^[A-Z0-9_]{1,48}$/.test(error?.transportCode || '') ? error.transportCode : undefined;
+  return { code, message: error && error.message ? String(error.message) : String(error), ...(transportCode ? { transportCode } : {}) };
 }
 
 function handle(channel, fn) {
   ipcMain.handle(channel, async (_event, ...args) => {
+    if (workspaceSwitch) await workspaceSwitch.catch(() => {});
+    const call = Promise.resolve().then(() => fn(...args));
+    workspaceCalls.add(call);
     try {
-      return { ok: true, data: await fn(...args) };
+      return { ok: true, data: await call };
     } catch (error) {
       return { ok: false, error: serializeError(error) };
+    } finally {
+      workspaceCalls.delete(call);
     }
   });
 }
 
+function sharedClientMode() {
+  return campusRelay.client?.shared || (!campusRelay.host && campusRelay.saved?.role === 'client'
+    && campusRelay.saved.shared && !campusRelay.saved.paused);
+}
+
+function currentUser() {
+  return sharedClientMode() ? campusRelay.client?.state?.user || null : credentials.load()?.user || null;
+}
+
+function hasSession() {
+  return sharedClientMode() ? Boolean(campusRelay.client?.state?.user) : Boolean(storedCookie());
+}
+
+function workspaceRoot() {
+  const base = app.getPath('userData');
+  return workspaceScope ? path.join(base, 'paired-workspaces', workspaceScope) : base;
+}
+
 function storedCookie() {
-  return credentials.load()?.cookieHeader || '';
+  return sharedClientMode() ? '' : credentials.load()?.cookieHeader || '';
 }
 
 function webVpnEnabled() {
-  return Boolean(settingsStore && settingsStore.get().webvpnEnabled);
+  return !campusRelay.client && !campusRelay.host && !sharedClientMode()
+    && Boolean(settingsStore && settingsStore.get().webvpnEnabled);
+}
+
+function campusRoute() {
+  return { relay: campusRelay.client, webvpn: webVpnEnabled() ? webvpn : null };
 }
 
 function createClient(cookieHeader = storedCookie()) {
+  if (sharedClientMode()) {
+    if (!campusRelay.client?.shared) throw new NetworkError('校园中转正在重连，请稍后重试。', 'CAMPUS_RELAY_DISCONNECTED');
+    return new SharedCampusClient(campusRelay.client);
+  }
+  const route = campusRoute();
   return new SmartClassClient({
     cookieHeader,
-    webvpn: webVpnEnabled() ? webvpn : null,
+    getRoute: () => route,
   });
+}
+
+async function renderQr(guid, ttl) {
+  const payload = QR_PAYLOAD_TEMPLATE.replace('{guid}', guid);
+  const dataUrl = await QRCode.toDataURL(payload, {
+    errorCorrectionLevel: 'M', margin: 2, width: 300,
+    color: { dark: '#0B1220', light: '#FFFFFF' },
+  });
+  return { guid, ttl, dataUrl };
+}
+
+async function dispatchCampusOperation(operation, params = {}) {
+  if (!campusRelay.host || !campusSession) throw new NetworkError('校园中转未开启。');
+  if (!['state', 'qr-start', 'qr-poll'].includes(operation)
+      && (workspaceSwitch || (settingsStore.get().localAccountWorkspace || null) !== workspaceScope)) {
+    throw new NetworkError('校园电脑正在切换账号，请稍后重试。', 'CAMPUS_RELAY_TIMEOUT');
+  }
+  const data = params && typeof params === 'object' ? params : {};
+  switch (operation) {
+    case 'state':
+      return campusSession.state();
+    case 'qr-start': {
+      const challenge = await campusSession.startQr();
+      return { guid: challenge.guid, ttl: Math.max(1, Math.ceil((challenge.expiresAt - Date.now()) / 1000)) };
+    }
+    case 'qr-poll':
+      return campusSession.pollQr(data.guid);
+    case 'courses':
+      return campusSession.withSession(async client => {
+        await client.syncClock();
+        return client.getMyVideos({ sort: ['StartTime', 'Title', 'VideoViewTimes'].includes(data.sort) ? data.sort : 'StartTime' });
+      });
+    case 'semesters':
+      return campusSession.withSession(client => client.getSchoolYears());
+    case 'video':
+      return campusSession.video(data.id);
+    case 'ai-submit':
+      return campusAiHost.submit(campusSession.state().scope, data);
+    case 'ai-status':
+      return campusAiHost.status(campusSession.state().scope, data.id);
+    case 'ai-cancel':
+      return campusAiHost.cancel(campusSession.state().scope, data.id);
+    case 'ai-result':
+      return campusAiHost.result(campusSession.state().scope, data.id, data.file ?? null);
+    default:
+      throw new NetworkError('校园中转不支持此操作。');
+  }
+}
+
+async function syncCampusState() {
+  if (sharedPoll || quitFinalizing) return sharedPoll;
+  sharedPoll = (async () => {
+    await Promise.all([credentialHydration, pairingHydration]);
+    if (quitFinalizing) return;
+    if (!campusRelay.client && !campusRelay.host && Date.now() - restoreAttemptAt >= 15000) {
+      restoreAttemptAt = Date.now();
+      await campusRelay.restore();
+    }
+    if (campusRelay.host) await campusSession.prepare();
+    if ((campusRelay.client || campusRelay.host) && Date.now() - pathCheckedAt >= 15000) {
+      pathCheckedAt = Date.now();
+      campusRelay.refreshPath().catch(() => {});
+    }
+    const relay = campusRelay.client;
+    if (relay?.shared) {
+      try {
+        const state = await relay.call('state', {}, 6000);
+        if (campusRelay.client !== relay) return;
+        relay.state = state;
+        relay.reconnecting = false;
+        if (/^[a-f0-9]{32}$/.test(state.scope || '') && campusRelay.saved?.scope !== state.scope) {
+          await campusRelay.remember({ ...campusRelay.saved, scope: state.scope });
+        }
+      } catch {
+        relay.reconnecting = true; // Keep the shared account while reconnecting.
+      }
+    }
+    const pendingScope = sharedClientMode() ? relay?.state?.scope || campusRelay.saved?.scope || 'pending'
+      : settingsStore.get().localAccountWorkspace;
+    const nextScope = pendingScope ? (/^[a-f0-9]{32}$/.test(pendingScope) ? pendingScope : 'pending') : null;
+    if (nextScope !== workspaceScope && !workspaceSwitch) {
+      workspaceSwitch = changeWorkspace(nextScope).finally(() => { workspaceSwitch = null; });
+      await workspaceSwitch;
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.reload();
+    }
+    const hostScope = campusRelay.host ? campusSession.state().scope : null;
+    if (campusAiHost?.active && campusAiHost.active.scope !== hostScope) campusAiHost.active.controller.abort();
+    if (hostScope) campusAiHost?.tick(hostScope);
+    campusAiClient?.sync()?.catch(() => {});
+    const active = campusRelay.host || campusRelay.client;
+    const state = {
+      shared: Boolean(sharedClientMode() || campusRelay.host),
+      connected: Boolean(active),
+      reconnecting: Boolean(campusRelay.client?.reconnecting),
+      mode: campusRelay.host ? 'host' : campusRelay.client ? 'client' : 'idle',
+      savedRole: campusRelay.saved?.role || '',
+      paused: Boolean(campusRelay.saved?.paused),
+      ...(active ? { localIp: active.localIp, peerIp: active.peerIp, port: active.port } : {}),
+      user: currentUser(),
+      pendingAccount: Boolean(campusSession?.pendingAccount),
+    };
+    const view = JSON.stringify(state);
+    if (sharedView !== view) {
+      sharedView = view;
+      send('campusRelay:state', state);
+      updateBackgroundTray();
+    }
+  })().finally(() => { sharedPoll = null; });
+  return sharedPoll;
 }
 
 function webVpnInfo() {
   return { ...webvpn.describe(), enabled: webVpnEnabled() };
 }
 
-function ensureDownloadDir(dir = settingsStore.get().downloadDir) {
+function ensureDownloadDir(dir = workspaceScope
+  ? path.join(settingsStore.get().downloadDir, `双机绑定-${workspaceScope}`) : settingsStore.get().downloadDir) {
   try {
     fs.mkdirSync(dir, { recursive: true });
   } catch (error) {
@@ -302,11 +482,11 @@ async function directRouteReachable() {
 }
 
 async function recoverMediaRoute({ error } = {}) {
-  if (routeFallbackBusy || Date.now() - lastRouteFallbackAt < 15000) return false;
+  if (campusRelay.client || campusRelay.host || sharedClientMode() || routeFallbackBusy || Date.now() - lastRouteFallbackAt < 15000) return false;
   routeFallbackBusy = true;
   try {
     if (webVpnEnabled()) {
-      if (!(await directRouteReachable())) return false;
+      if (!(await directRouteReachable()) || campusRelay.client) return false;
       settingsStore.set({ ...settingsStore.get(), webvpnEnabled: false });
       lastRouteFallbackAt = Date.now();
       send('route:changed', {
@@ -317,7 +497,7 @@ async function recoverMediaRoute({ error } = {}) {
       return true;
     }
     const check = await webvpn.validateSaved();
-    if (check.state !== 'valid') return false;
+    if (check.state !== 'valid' || campusRelay.client) return false;
     settingsStore.set({ ...settingsStore.get(), webvpnEnabled: true });
     lastRouteFallbackAt = Date.now();
     send('route:changed', {
@@ -334,6 +514,13 @@ async function recoverMediaRoute({ error } = {}) {
 }
 
 async function validateStoredSession() {
+  if (sharedClientMode()) return currentUser();
+  if (campusRelay.host) {
+    try { await campusSession.keepAlive(true); } catch (error) {
+      if (error instanceof SessionExpired) send('session:validated', { user: null, expired: true });
+    }
+    return currentUser();
+  }
   if (sessionValidationPromise) return sessionValidationPromise;
   sessionValidationPromise = (async () => {
     const stored = credentials.load();
@@ -482,7 +669,8 @@ function resolveMacMcpServerConfig(dataDir) {
 function getSummaryService() {
   if (!summaryService) {
     summaryService = new SummaryService({
-      dataDir: path.join(app.getPath('userData'), 'data'),
+      dataDir: path.join(workspaceRoot(), 'data'),
+      settingsDir: path.join(app.getPath('userData'), 'data'),
       ffmpegPath: resolveBinary('ffmpeg'),
       ffprobePath: resolveBinary('ffprobe'),
       getApiKey: (role = 'text') => apiKeyCache.get(role) || apiKeyCache.get('legacy')
@@ -494,6 +682,14 @@ function getSummaryService() {
     });
   }
   return summaryService;
+}
+
+async function readStudy(newId) {
+  const id = String(newId || '');
+  const cached = getSummaryService().getCached(id);
+  const state = await contentRepository.getAiState(`summary:${id}`);
+  if (!state?.data?.transcript) return cached;
+  return { ...(cached || state.data), transcript: state.data.transcript };
 }
 
 function getSenseVoiceModelManager() {
@@ -538,13 +734,14 @@ async function ensureMediaInfrastructure() {
     mediaInfrastructurePromise = (async () => {
       const server = await ensureLocalMediaServer();
       const engine = new UnifiedMediaCacheService({
-        cacheRoot: path.join(app.getPath('userData'), 'media-cache-v2'),
+        cacheRoot: path.join(workspaceRoot(), 'media-cache-v2'),
         repository: contentRepository,
         createClient: () => createClient(),
         chunkSize: 2 * 1024 * 1024,
         concurrency: 4,
         maxConcurrency: 6,
         lookaheadChunks: 6,
+        getLookaheadChunks: (normal) => campusRelay.client && campusRelay.client.route !== 'direct' ? 2 : normal,
         onTransportFailure: recoverMediaRoute,
       });
       await engine.init();
@@ -754,7 +951,7 @@ function startEngineFill(assetKey, metadata = {}) {
 }
 
 function screenshotRoot() {
-  return path.join(app.getPath('userData'), 'data', 'screenshots');
+  return path.join(workspaceRoot(), 'data', 'screenshots');
 }
 
 function isInsideDirectory(root, target) {
@@ -994,6 +1191,12 @@ function createWindow() {
   if (process.env.BUCT_DEVTOOLS === '1' || cliArgs.includes('--devtools')) {
     mainWindow.webContents.openDevTools({ mode: 'detach' });
   }
+  mainWindow.on('close', (event) => {
+    if (!quitFinalizing && tray && settingsStore.get().backgroundEnabled !== false) {
+      event.preventDefault();
+      mainWindow?.hide();
+    }
+  });
   mainWindow.on('closed', () => {
     mainWindow = null;
   });
@@ -1015,6 +1218,58 @@ function revealMainWindow() {
   if (mainWindow.isMinimized()) mainWindow.restore();
   if (!mainWindow.isVisible()) mainWindow.show();
   mainWindow.focus();
+}
+
+function updateBackgroundTray() {
+  if (settingsStore.get().backgroundEnabled === false) {
+    tray?.destroy();
+    tray = null;
+    return;
+  }
+  if (!tray) {
+    const icon = nativeImage.createFromPath(path.join(__dirname, 'assets', 'icon.png')).resize({ width: 18, height: 18 });
+    tray = new Tray(icon);
+    tray.setToolTip('BUCT 智慧课堂');
+    tray.on('click', revealMainWindow);
+  }
+  const active = Boolean(campusRelay.host || campusRelay.client);
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: '打开窗口', click: revealMainWindow },
+    { label: active ? '暂停双机绑定' : '恢复双机绑定', enabled: active || Boolean(campusRelay.saved), click: () => {
+      if (active) campusRelay.pause().catch(() => {});
+      else campusRelay.restore(true).catch(() => {});
+    } },
+    { type: 'separator' },
+    { label: '退出', click: () => app.quit() },
+  ]));
+}
+
+function loginItemOptions() {
+  if (process.platform !== 'win32') return {};
+  const launcher = process.env.PORTABLE_EXECUTABLE_FILE || path.join(path.dirname(process.execPath), 'BUCT-SmartClass.exe');
+  return { path: launcher, args: ['--start-in-tray'] };
+}
+
+function loginItemState() {
+  if (!app.isPackaged || !['win32', 'darwin'].includes(process.platform)) return { supported: false };
+  const options = loginItemOptions();
+  if (options.path && !fs.existsSync(options.path)) return { supported: false };
+  const state = app.getLoginItemSettings(options);
+  return { supported: true, enabled: state.openAtLogin, approval: state.status || '' };
+}
+
+async function tickBackground(force = false) {
+  if (force) restoreAttemptAt = 0;
+  await syncCampusState().catch(() => {});
+  if (sharedClientMode()) return;
+  if (campusRelay.host) {
+    await campusSession.keepAlive(force).catch(() => {});
+    return;
+  }
+  const stored = credentials.load();
+  if (!stored || (!force && Date.now() - Math.max(Date.parse(stored.savedAt) || 0, sessionCheckedAt) < IDLE_INTERVAL)) return;
+  sessionCheckedAt = Date.now();
+  await validateStoredSession();
 }
 
 async function mediaListPayload() {
@@ -1075,7 +1330,7 @@ const studyIndex = new Map();
 async function listSemesters() {
   const file = path.join(contentRepository.dataDir, 'semesters.json');
   const fallback = () => semesters.length ? semesters : catalogSemesters(mediaLibrary.getCatalog());
-  if (Date.now() - semesterStamp < 3600000 || !credentials.load()) return fallback();
+  if (Date.now() - semesterStamp < 3600000 || !hasSession()) return fallback();
   if (!semesterFetch) {
     semesterFetch = (async () => {
       const client = createClient();
@@ -1143,7 +1398,7 @@ async function searchGlobal(value) {
   return searchCampus(query, { catalog, notes, studies, documents });
 }
 
-async function synthesizeKnowledge({ lectureIds, scopeType = 'meeting', semesterStartDate, scopeKey } = {}) {
+async function synthesizeKnowledge({ lectureIds, scopeType = 'meeting', semesterStartDate, scopeKey } = {}, { signal, update } = {}) {
   if (!Array.isArray(lectureIds) || !lectureIds.length) throw new Error('请选择课时。');
   const catalog = new Map(mediaLibrary.getCatalog().map(l => [String(l.NewID), l]));
   const lectures = lectureIds.map(id => catalog.get(String(id)));
@@ -1152,7 +1407,10 @@ async function synthesizeKnowledge({ lectureIds, scopeType = 'meeting', semester
   const job = scopeType + ':' + lectureIds.map(String).sort().join(',');
   if (synthesisJobs.has(job)) throw new Error('正在整理这组课时。');
   synthesisJobs.add(job);
-  const report = (phase, extra = {}) => send('knowledge:update', { job, phase, ...extra });
+  const report = (phase, extra = {}) => {
+    send('knowledge:update', { job, phase, ...extra });
+    if (update) update(phase === 'saved' ? 0.95 : Math.min(0.90, (extra.turn || 0) / 30 + 0.1), phase);
+  };
   const pinnedTokens = [];
   const pinToken = (tok) => {
     if (tok && mediaEngine?.pinSession) {
@@ -1173,7 +1431,7 @@ async function synthesizeKnowledge({ lectureIds, scopeType = 'meeting', semester
     try {
       await ensureMediaInfrastructure();
       if (mediaEngine) {
-        const visualWorkRoot = path.join(app.getPath('userData'), 'data', 'summary-media');
+        const visualWorkRoot = path.join(workspaceRoot(), 'data', 'summary-media');
         enrichedLectures = await Promise.all(lectures.map(async (lecture) => {
           const { tracks } = await resolveOnlineVisualTracks({
             mediaService: mediaEngine,
@@ -1200,6 +1458,7 @@ async function synthesizeKnowledge({ lectureIds, scopeType = 'meeting', semester
     const row = await service.synthesize({
       lectures: enrichedLectures, scopeType, semesterStartDate: semesterStartDate || term?.startDate,
       scopeKey: scopeType === 'unit' ? String(scopeKey || '').trim() : undefined,
+      abortSignal: signal,
       onEvent: ({ type, turn, name }) => report(type, { turn, name }),
     });
     report('saved', { docId: row.id, engine: row.engine });
@@ -1210,6 +1469,169 @@ async function synthesizeKnowledge({ lectureIds, scopeType = 'meeting', semester
   } finally {
     unpinAll();
     synthesisJobs.delete(job);
+  }
+}
+
+function prefersCampusAi() {
+  return Boolean(sharedClientMode() && settingsStore.get().aiExecution === 'campus');
+}
+
+async function submitCampusAi(input, enabled = prefersCampusAi()) {
+  if (!enabled) return null;
+  // Additional notes created on this computer are used by the local knowledge workflow.
+  if (input.kind === 'knowledge') {
+    for (const id of input.lectureIds || []) {
+      if ((await contentRepository.listNotes(id)).length) return null;
+    }
+  }
+  if (!campusAiClient || !campusRelay.client?.shared) {
+    throw new NetworkError('校园主机正在重连，请稍后提交 AI 任务。', 'CAMPUS_RELAY_DISCONNECTED');
+  }
+  try {
+    return await campusAiClient.submit(input);
+  } catch (error) {
+    if (error.code === 'CAMPUS_AI_INPUT') return null;
+    throw error;
+  }
+}
+
+async function runPipelineCampusAi(kind, { job, item, options, checkpoint, signal, updateProgress, updateCheckpoint }) {
+  if (!job) return null;
+  const key = kind + 'CampusJob';
+  let id = checkpoint[key];
+  const enabled = options?.aiExecution ? options.aiExecution === 'campus' : prefersCampusAi();
+  if (!id && !enabled) return null;
+  if (!id) {
+    const remote = await submitCampusAi({
+      kind, lectureIds: [item.lectureId], force: options?.force,
+      trackMode: options?.trackMode, streamNoCache: options?.streamNoCache,
+    }, enabled);
+    if (!remote) return null;
+    id = remote.id;
+    await updateCheckpoint({ [key]: id });
+  }
+  try {
+    for (;;) {
+      signal.throwIfAborted();
+      const row = await contentRepository.getAiJob(id);
+      if (row?.state === 'complete') return { campusJobId: id };
+      if (!row || (!['queued', 'running'].includes(row.state) && row.stage !== 'import-error')) {
+        await updateCheckpoint({ [key]: null });
+        const failure = new Error(row?.error || '校园主机的任务已结束。');
+        failure.retryable = false;
+        throw failure;
+      }
+      await updateProgress(Math.min(row.progress, 0.97));
+      await require('node:timers/promises').setTimeout(2000, undefined, { signal });
+    }
+  } finally {
+    if (signal.aborted && (await contentRepository.getPipelineJob(job.id))?.status === 'cancelled') {
+      campusAiClient?.cancel(id).catch(() => {});
+    }
+  }
+}
+
+async function authorizeCampusAi(ids) {
+  if (!campusRelay.host) throw new NetworkError('校园中转未开启。', 'CAMPUS_AI_UNAVAILABLE');
+  const courses = await campusSession.withSession(async client => {
+    await client.syncClock();
+    return client.getMyVideos();
+  });
+  const authorized = new Map(courses.map(course => [String(course.NewID).toLowerCase(), course]));
+  if (ids.some(id => !authorized.has(id.toLowerCase()))) throw new NetworkError('校园主机无法访问这些录播。', 'CAMPUS_AI_INPUT');
+  for (const id of ids) mediaLibrary.recordCourse({ ...authorized.get(id.toLowerCase()), NewID: id });
+}
+
+async function trustedEvidence(root, file) {
+  if (!file || !/\.(?:png|jpeg|jpg|webp)$/i.test(file)) return null;
+  const resolved = await fsp.realpath(file).catch(() => null);
+  const base = resolved && await fsp.realpath(root).catch(() => null);
+  return resolved && base && isInsideDirectory(base, resolved) ? resolved : null;
+}
+
+async function runCampusAi(input, signal, update) {
+  await apiKeysHydration;
+  signal.throwIfAborted();
+  const files = new Map();
+  if (input.kind === 'knowledge') {
+    const outcome = await synthesizeKnowledge(input, { signal, update });
+    const row = await contentRepository.getKnowledgeDoc(outcome.id);
+    const vault = path.join(contentRepository.dataDir, 'vault');
+    const attachments = {};
+    for (const evidence of row.doc.evidence || []) {
+      const file = evidence.asset && await trustedEvidence(vault, path.resolve(path.dirname(row.vaultPath), evidence.asset));
+      if (!file || !/^L\d+:[A-Z]\d+$/.test(evidence.id)) continue;
+      const name = 'k-' + evidence.id.replace(':', '-') + path.extname(file).toLowerCase();
+      files.set(name, file);
+      attachments[evidence.id] = name;
+    }
+    return { files, payload: { kind: 'knowledge', doc: row.doc, attachments } };
+  }
+  const items = [];
+  for (const id of input.lectureIds) {
+    signal.throwIfAborted();
+    const generated = await pipelineService.runners[input.kind]({
+      item: { lectureId: id }, options: { force: input.force, streamNoCache: input.streamNoCache, trackMode: input.trackMode }, signal,
+      updateProgress: value => update((items.length + value) / input.lectureIds.length, input.kind),
+    });
+    if (input.kind === 'transcribe') {
+      const entry = (await contentRepository.getAiState(`summary:${id}`))?.data;
+      if (!generated.completed || !entry?.transcript?.complete) {
+        throw new NetworkError('校园主机未生成完整转写。', 'CAMPUS_AI_TRANSCRIPT');
+      }
+      items.push({ id, transcript: entry.transcript, meta: entry.meta });
+      continue;
+    }
+    const service = getSummaryService();
+    const result = service.getCached(id);
+    if (!result) throw new Error('Campus summary is missing');
+    const attachments = {};
+    for (const evidence of result.evidence || []) {
+      if (!/^[\w-]{1,64}$/.test(evidence.id)) continue;
+      const file = await trustedEvidence(service.workRoot, service.getEvidencePath(id, evidence.id));
+      if (!file) continue;
+      const name = `s-${items.length}-${evidence.id}${path.extname(file).toLowerCase()}`;
+      files.set(name, file);
+      attachments[evidence.id] = name;
+    }
+    items.push({ id, result, attachments });
+  }
+  return { files, payload: { kind: input.kind, items } };
+}
+
+async function importCampusAi(bundle, files, importId) {
+  if (bundle.kind === 'knowledge') {
+    const doc = bundle.doc;
+    const evidence = new Map();
+    for (const item of doc.evidence || []) {
+      const file = files.get(bundle.attachments?.[item.id]);
+      delete item.asset;
+      if (file) evidence.set(item.id, { filePath: file, digest: fingerprint((await fsp.readFile(file)).toString('base64')) });
+    }
+    await new KnowledgeVault({
+      repository: contentRepository, vaultRoot: path.join(contentRepository.dataDir, 'vault'),
+    }).save(doc, evidence);
+    send('knowledge:update', { job: importId, phase: 'saved', docId: doc.id, engine: doc.engine });
+    return;
+  }
+  if (!['summarize', 'transcribe'].includes(bundle.kind) || !Array.isArray(bundle.items) || !bundle.items.length) {
+    throw new Error('Invalid campus AI result');
+  }
+  for (const { id, result, transcript, attachments, meta } of bundle.items) {
+    if (bundle.kind === 'transcribe') {
+      if (!transcript?.complete) throw new Error('Incomplete campus transcript');
+      const key = `summary:${id}`;
+      const previous = await contentRepository.getAiState(key);
+      const data = { ...previous?.data, transcript, meta: { ...meta, ...previous?.data?.meta } };
+      await contentRepository.putAiState({
+        key, subjectId: id, kind: previous?.kind || 'transcript', fingerprint: previous?.fingerprint, data,
+      });
+      continue;
+    }
+    const images = Object.fromEntries(Object.entries(attachments || {})
+      .filter(([, file]) => files.has(file)).map(([id, file]) => [id, files.get(file)]));
+    await getSummaryService().importCampusResult(id, result, images, importId);
+    send('summary:update', { newId: id, status: 'done', phase: 'complete', progress: 1, result });
   }
 }
 
@@ -1233,7 +1655,10 @@ function registerIpc() {
   handle('knowledge:get', id => contentRepository.getKnowledgeDoc(id));
   handle('knowledge:search', knowledgeList);
   handle('knowledge:delete', id => contentRepository.deleteKnowledgeDoc(id));
-  handle('knowledge:synthesize', synthesizeKnowledge);
+  handle('knowledge:synthesize', async (options = {}) => {
+    const remote = await submitCampusAi({ ...options, kind: 'knowledge' });
+    return remote ? { queued: true, id: remote.id } : synthesizeKnowledge(options);
+  });
   handle('knowledge:openVault', async () => {
     const dir = path.join(contentRepository.dataDir, 'vault');
     await fsp.mkdir(dir, { recursive: true });
@@ -1273,11 +1698,10 @@ function registerIpc() {
         else sessionValidationScheduled = false;
       }).catch(() => {});
     }
-    const stored = credentials.load();
     return {
       appName: APP_NAME,
       version: APP_VERSION,
-      user: stored?.user || null,
+      user: currentUser(),
       sessionVerified: false,
       favorites: favoriteCourses,
       courses: mediaLibrary.getCatalog(),
@@ -1298,6 +1722,7 @@ function registerIpc() {
   });
 
   handle('auth:whoami', async () => {
+    if (sharedClientMode()) return currentUser();
     if (!credentials.load()) return null;
     const client = createClient();
     await client.syncClock();
@@ -1316,21 +1741,27 @@ function registerIpc() {
   });
 
   handle('auth:startQr', async () => {
+    if (campusRelay.host || sharedClientMode()) {
+      const challenge = campusRelay.host
+        ? await campusSession.startQr()
+        : await createClient().relay.call('qr-start');
+      return renderQr(challenge.guid, challenge.ttl || Math.max(1, Math.ceil((challenge.expiresAt - Date.now()) / 1000)));
+    }
     // 手机扫码页只识别 test1 直连地址；扫码登录与后续校园 API 的 WebVPN 通道分离。
-    const client = new SmartClassClient({ cookieHeader: '', webvpn: null });
+    const relay = campusRelay.client;
+    const client = new SmartClassClient({ cookieHeader: '', getRoute: () => ({ relay }) });
     const value = await client.createGuid();
     loginState = { client, guid: value.guid, createdAt: Date.now(), ttl: Number(value.ttlSeconds) || 90 };
-    const payload = QR_PAYLOAD_TEMPLATE.replace('{guid}', value.guid);
-    const dataUrl = await QRCode.toDataURL(payload, {
-      errorCorrectionLevel: 'M',
-      margin: 2,
-      width: 300,
-      color: { dark: '#0B1220', light: '#FFFFFF' },
-    });
-    return { guid: value.guid, ttl: loginState.ttl, dataUrl };
+    return renderQr(value.guid, loginState.ttl);
   });
 
   handle('auth:pollQr', async ({ guid }) => {
+    if (campusRelay.host) return campusSession.pollQr(guid);
+    if (sharedClientMode()) {
+      const result = await createClient().relay.call('qr-poll', { guid });
+      if (result.status === 'Success') setImmediate(() => syncCampusState().catch(() => {}));
+      return result;
+    }
     if (!loginState || !guid || loginState.guid !== guid) {
       return { status: 'Expired' };
     }
@@ -1355,6 +1786,7 @@ function registerIpc() {
   });
 
   handle('auth:importSession', async () => {
+    if (sharedClientMode()) throw new NetworkError('请在校园端导入会话或使用共享扫码。');
     const picked = await dialog.showOpenDialog(mainWindow, {
       title: '导入 CLI 登录会话',
       filters: [{ name: '会话 JSON', extensions: ['json'] }],
@@ -1367,7 +1799,13 @@ function registerIpc() {
   });
 
   handle('auth:logout', async () => {
+    if (sharedClientMode()) {
+      await campusRelay.pause();
+      return true;
+    }
     credentials.clear();
+    campusSession?.reset();
+    if (campusRelay.host) setImmediate(() => syncCampusState().catch(() => {}));
     loginState = null;
     return true;
   });
@@ -1416,6 +1854,7 @@ function registerIpc() {
   handle('webvpn:setEnabled', async ({ enabled } = {}) => {
     const next = Boolean(enabled);
     if (next) {
+      if (campusRelay.client) throw new Error('请先断开双机绑定，再启用 WebVPN。');
       await webvpnHydration;
       const check = await webvpn.validateSaved();
       if (check.state !== 'valid') throw new WebVpnAuthRequired(check.detail || 'WebVPN 尚未认证或凭据已失效。');
@@ -1424,18 +1863,67 @@ function registerIpc() {
     return webVpnInfo();
   });
 
+  handle('campusRelay:status', async () => {
+    await pairingHydration;
+    return { ...await campusRelay.describe(), user: currentUser(), pendingAccount: Boolean(campusSession?.pendingAccount) };
+  });
+  handle('campusRelay:start', async ({ peerIp } = {}) => {
+    await Promise.all([credentialHydration, pairingHydration]);
+    await campusSession.prepare();
+    return campusRelay.start(peerIp);
+  });
+  handle('campusRelay:connect', async ({ code } = {}) => {
+    await pairingHydration;
+    const status = await campusRelay.connect(code);
+    pipelineService?.notifyAuthRestored();
+    return status;
+  });
+  handle('campusRelay:resume', async () => {
+    await Promise.all([credentialHydration, pairingHydration]);
+    await campusRelay.restore(true);
+    return campusRelay.describe();
+  });
+  handle('campusRelay:forget', async () => {
+    await pairingHydration;
+    campusSession?.reset();
+    campusRelay.forget();
+    return campusRelay.describe();
+  });
+  handle('campusRelay:accountDecision', async ({ allow } = {}) => {
+    if (!campusRelay.host) throw new NetworkError('请在校园电脑确认。');
+    const pending = campusSession.pendingAccount;
+    const state = await campusSession.decideAccount(allow === true);
+    if (allow === true && pending && state.scope) {
+      settingsStore.set({ ...settingsStore.get(), localAccountWorkspace: state.scope });
+    }
+    return state;
+  });
+  handle('campusRelay:probe', () => campusRelay.probe());
+  handle('campusRelay:copyCode', () => {
+    if (!campusRelay.host) throw new Error('请先启动校园中转。');
+    clipboard.writeText(campusRelay.host.code);
+  });
+  handle('campusRelay:stop', async () => {
+    campusSession?.reset();
+    await campusRelay.pause();
+    return campusRelay.describe();
+  });
+
   handle('courses:list', async ({ sort = 'StartTime', requireOnline = false } = {}) => {
-    if (!credentials.load()) throw new SessionExpired();
+    if (!hasSession()) {
+      if (sharedClientMode() && !campusRelay.client) throw new NetworkError('校园中转正在重连。', 'CAMPUS_RELAY_DISCONNECTED');
+      throw new SessionExpired();
+    }
     const client = createClient();
     await client.syncClock();
     try {
       const items = await client.getMyVideos({ sort, order: 1 });
-      await credentials.saveAsync(client.getCookieHeader(), credentials.load()?.user || null);
+      if (!sharedClientMode()) await credentials.saveAsync(client.getCookieHeader(), currentUser());
       mediaLibrary.setCatalog(items);
       await mediaLibrary.flush();
       return items;
     } catch (error) {
-      if (error instanceof SessionExpired) credentials.clear();
+      if (error instanceof SessionExpired && !sharedClientMode()) credentials.clear();
       const cached = mediaLibrary.getCatalog();
       if (!requireOnline && !(error instanceof SessionExpired) && cached.length) return cached;
       throw error;
@@ -1443,7 +1931,7 @@ function registerIpc() {
   });
 
   handle('course:inspect', async ({ newId }) => {
-    if (!credentials.load()) throw new SessionExpired();
+    if (!hasSession()) throw new SessionExpired();
     const client = createClient();
     await client.syncClock();
     try {
@@ -1465,7 +1953,7 @@ function registerIpc() {
         })),
       };
     } catch (error) {
-      if (error instanceof SessionExpired) credentials.clear();
+      if (error instanceof SessionExpired && !sharedClientMode()) credentials.clear();
       throw error;
     }
   });
@@ -1481,38 +1969,37 @@ function registerIpc() {
     return { favorites, added: result.favorite };
   });
 
-  handle('settings:get', async () => {
-    const saved = settingsStore.get().uiTheme;
-    return {
-      downloadDir: settingsStore.get().downloadDir,
-      progressivePlayback: Boolean(settingsStore.get().progressivePlayback),
-      autoplayNext: settingsStore.get().autoplayNext !== false,
-      releaseChunksAfterExport: Boolean(settingsStore.get().releaseChunksAfterExport),
-      uiMode: settingsStore.get().uiMode === 'classic' ? 'classic' : 'course-library',
-      uiTheme: (saved === 'dark' || saved === 'light') ? saved : null,
-      mediaCacheDir: path.join(app.getPath('userData'), 'media-cache-v2'),
-    };
+  const appSettings = () => ({
+    downloadDir: settingsStore.get().downloadDir,
+    progressivePlayback: Boolean(settingsStore.get().progressivePlayback),
+    autoplayNext: settingsStore.get().autoplayNext !== false,
+    releaseChunksAfterExport: Boolean(settingsStore.get().releaseChunksAfterExport),
+    uiMode: settingsStore.get().uiMode === 'classic' ? 'classic' : 'course-library',
+    uiTheme: ['dark', 'light'].includes(settingsStore.get().uiTheme) ? settingsStore.get().uiTheme : null,
+    mediaCacheDir: path.join(workspaceRoot(), 'media-cache-v2'),
+    backgroundEnabled: settingsStore.get().backgroundEnabled !== false,
+    loginItem: loginItemState(),
+    aiExecution: settingsStore.get().aiExecution === 'campus' ? 'campus' : 'local',
   });
+  handle('settings:get', appSettings);
 
   handle('settings:update', async (patch = {}) => {
     const next = { ...settingsStore.get() };
     if (patch.progressivePlayback !== undefined) next.progressivePlayback = Boolean(patch.progressivePlayback);
     if (patch.autoplayNext !== undefined) next.autoplayNext = Boolean(patch.autoplayNext);
     if (patch.releaseChunksAfterExport !== undefined) next.releaseChunksAfterExport = Boolean(patch.releaseChunksAfterExport);
+    if (typeof patch.backgroundEnabled === 'boolean') next.backgroundEnabled = patch.backgroundEnabled;
+    if (['campus', 'local'].includes(patch.aiExecution)) next.aiExecution = patch.aiExecution;
+    if (typeof patch.openAtLogin === 'boolean' && loginItemState().supported) {
+      app.setLoginItemSettings({ ...loginItemOptions(), openAtLogin: patch.openAtLogin });
+    }
     if (patch.uiTheme === 'dark' || patch.uiTheme === 'light') next.uiTheme = patch.uiTheme;
     else if (patch.uiTheme === 'system' || patch.uiTheme === null) delete next.uiTheme;
     if (patch.uiMode === 'course-library' || patch.uiMode === 'classic') next.uiMode = patch.uiMode;
     settingsStore.set(next);
+    if (typeof patch.backgroundEnabled === 'boolean') updateBackgroundTray();
     applyWindowTheme(resolveUiEntry(), next.uiTheme);
-    return {
-      downloadDir: next.downloadDir,
-      progressivePlayback: Boolean(next.progressivePlayback),
-      autoplayNext: next.autoplayNext !== false,
-      releaseChunksAfterExport: Boolean(next.releaseChunksAfterExport),
-      uiMode: next.uiMode === 'classic' ? 'classic' : 'course-library',
-      uiTheme: (next.uiTheme === 'dark' || next.uiTheme === 'light') ? next.uiTheme : null,
-      mediaCacheDir: path.join(app.getPath('userData'), 'media-cache-v2'),
-    };
+    return appSettings();
   });
 
   handle('settings:chooseDownloadDir', async () => {
@@ -1532,7 +2019,7 @@ function registerIpc() {
   handle('downloads:list', async () => manager.list());
 
   handle('downloads:enqueue', async ({ course, mode = 'auto' }) => {
-    if (!credentials.load()) throw new SessionExpired();
+    if (!hasSession()) throw new SessionExpired();
     if (!course || !course.NewID) throw new Error('缺少课程信息。');
     if (!['auto', 'VGA', 'all'].includes(mode)) throw new Error('无效的下载模式。');
     const snapshot = mediaLibrary.recordCourse(course);
@@ -1860,13 +2347,20 @@ function registerIpc() {
       targets = selectLectures({ groups, scope, ...scopeMeta });
     }
     if (!targets.length) throw new Error('所选范围内没有可处理的课程录播。');
+    if (steps.length && steps.every(step => ['transcribe', 'summarize'].includes(step))) {
+      const kind = steps.includes('summarize') ? 'summarize' : 'transcribe';
+      const lectureIds = targets.map(lecture => String(lecture.NewID || lecture.lectureId || lecture.id || ''));
+      const remote = await submitCampusAi({ kind, lectureIds, force: options.force,
+        trackMode: options.trackMode, streamNoCache: options.streamNoCache });
+      if (remote) return { id: remote.id, queued: true };
+    }
     return pipelineService.enqueueJob({
       name: name || `批量任务（${targets.length} 讲）`,
       scope,
       scopeMeta,
       lectures: targets,
       steps,
-      options,
+      options: { ...options, aiExecution: prefersCampusAi() ? 'campus' : 'local' },
     });
   });
   handle('pipeline:pause', async (id) => pipelineService?.pauseJob(String(id || '')));
@@ -1874,6 +2368,13 @@ function registerIpc() {
   handle('pipeline:cancel', async (id) => pipelineService?.cancelJob(String(id || '')));
   handle('pipeline:retryFailed', async (id) => pipelineService?.retryFailed(String(id || '')));
   handle('pipeline:remove', async (id) => pipelineService?.removeJob(String(id || '')));
+  handle('campusAi:list', async () => campusRelay.host
+    ? campusAiHost?.list(campusSession.state().scope) || []
+    : campusAiClient?.list() || []);
+  handle('campusAi:cancel', async (id) => campusRelay.host
+    ? campusAiHost?.cancel(campusSession.state().scope, String(id || ''))
+    : campusAiClient?.cancel(String(id || '')));
+  handle('campusAi:retryImport', async (id) => campusAiClient?.retryImport(String(id || '')));
 
   handle('media:cacheEnqueue', async ({ course, mode = 'auto' } = {}) => {
     if (!course || !course.NewID) throw new Error('缺少课程信息。');
@@ -1951,7 +2452,7 @@ function registerIpc() {
     const shouldCache = Boolean(settingsStore.get().progressivePlayback);
     mediaLibrary.recordCourse(course);
     const local = localPlaybackPayload(course.NewID);
-    if (local && !storedCookie()) return { local: true, playback: local };
+    if (local && !hasSession()) return { local: true, playback: local };
     try {
       const stream = normalizedMode === 'all'
         ? await mediaEngine.open({ lectureId: String(course.NewID), mode: normalizedMode })
@@ -1977,7 +2478,7 @@ function registerIpc() {
       };
     } catch (error) {
       if (local) return { local: true, playback: local, fallbackReason: error.message || String(error) };
-      if (error instanceof SessionExpired) credentials.clear();
+      if (error instanceof SessionExpired && !sharedClientMode()) credentials.clear();
       throw error;
     }
   });
@@ -2004,7 +2505,7 @@ function registerIpc() {
     handle(`models:${engine}Cancel`, async () => getManager().cancel());
   }
 
-  handle('summary:get', async ({ newId } = {}) => getSummaryService().getCached(newId));
+  handle('summary:get', async ({ newId } = {}) => readStudy(newId));
   handle('summary:evidence', async ({ newId, evidenceId } = {}) => {
     const id = String(evidenceId || '');
     if (!/^F\d{3,}$/.test(id)) throw new Error('不支持该证据类型。');
@@ -2038,12 +2539,13 @@ function registerIpc() {
 
   handle('study:export', async ({ newId, format = 'markdown' } = {}) => {
     const id = String(newId || '');
-    const entry = getSummaryService().getExportEntry(id);
-    if (!entry?.result) throw new Error('请先生成课程复习文档。');
+    const entry = getSummaryService().getExportEntry(id) || {};
+    const document = await readStudy(id);
+    if (!document) throw new Error('请先生成课程复习文档。');
     const meta = FORMATS[format];
     if (!meta || ['png', 'svg'].includes(format)) throw new Error('不支持的导出格式。');
     const course = mediaLibrary.getCourse(id) || {};
-    const title = course.Title || entry.result.title || '课程复习笔记';
+    const title = course.Title || document.title || '课程复习笔记';
     const picked = await dialog.showSaveDialog(mainWindow, {
       title: `导出${meta.label}`,
       defaultPath: path.join(app.getPath('downloads'), `${safeName(title)}.${meta.extension}`),
@@ -2054,7 +2556,7 @@ function registerIpc() {
     const screenshots = await contentRepository.listScreenshots(id);
     const attachments = screenshots.filter((item) => item.filePath && isInsideDirectory(screenshotRoot(), item.filePath));
     return writeStudyExport({
-      result: entry.result,
+      result: document,
       evidenceFiles: entry.evidenceFiles,
       notes,
       attachments,
@@ -2101,6 +2603,8 @@ function registerIpc() {
   handle('summary:generate', async ({ newId, force = false, assetKey = null, trackId = null, viewSessionId = null, streamNoCache = false } = {}) => {
     const id = String(newId || '');
     if (!id) throw new Error('缺少录播 NewID。');
+    const remote = await submitCampusAi({ kind: 'summarize', lectureIds: [id], force, trackMode: trackId, streamNoCache });
+    if (remote) return { newId: id, status: 'queued', remoteJob: remote.id };
     if (summaryJobs.has(id)) throw new Error('这条录播正在生成摘要，请稍候。');
     if (summaryJobs.size >= 1) throw new Error('已有课程正在生成复习文档，为避免占用过多系统资源，请等待当前任务完成。');
     await ensureMediaInfrastructure();
@@ -2140,7 +2644,7 @@ function registerIpc() {
     let audioFilePath = null;
     let audioInputFingerprint = '';
     let audioAssetForRefresh = null;
-    const summaryMediaRoot = path.join(app.getPath('userData'), 'data', 'summary-media');
+    const summaryMediaRoot = path.join(workspaceRoot(), 'data', 'summary-media');
     if (asset) {
       const manifest = await mediaEngine.openAsset(asset.assetKey);
       pinToken(manifest?.streamId);
@@ -2255,7 +2759,12 @@ function registerIpc() {
     return { started: true };
   });
 
-  handle('summary:cancel', async ({ newId } = {}) => getSummaryService().cancel(newId));
+  handle('summary:cancel', async ({ newId } = {}) => {
+    const jobs = await campusAiClient?.list() || [];
+    const remote = jobs.find(job => job.kind === 'summarize' && job.lectureIds.length === 1 && job.lectureIds[0] === newId
+      && ['queued', 'running'].includes(job.state));
+    return remote ? campusAiClient.cancel(remote.id) : getSummaryService().cancel(newId);
+  });
 
   handle('app:openExternal', async (url) => {
     if (!/^https?:\/\//i.test(String(url || ''))) throw new Error('不支持的链接。');
@@ -2267,12 +2776,7 @@ function registerIpc() {
 async function setup() {
   const dataPath = path.join(app.getPath('userData'), 'data');
   fs.mkdirSync(dataPath, { recursive: true });
-  contentRepository = await createContentRepository({ dataDir: dataPath });
-  try {
-    semesters = normalizeSemesters(JSON.parse(await fsp.readFile(path.join(dataPath, 'semesters.json'), 'utf8')));
-  } catch { /* The first online sync will populate semester dates. */ }
   credentials = new CredentialStore(dataPath, safeStorage);
-  favoritesStore = new JsonStore(path.join(dataPath, 'favorites.json'), () => []);
   settingsStore = new JsonStore(path.join(dataPath, 'settings.json'), () => ({
     downloadDir: path.join(app.getPath('downloads'), 'BUCT智慧课堂录播'),
     webvpnEnabled: false,
@@ -2303,19 +2807,45 @@ async function setup() {
     timeout: 30000,
     deferLoad: true,
   });
+  campusSession = new CampusSession({
+    credentials,
+    getBindingKey: () => campusRelay.host ? campusRelay.saved?.key : null,
+    onChange: () => { if (setupComplete) setImmediate(() => syncCampusState().catch(() => {})); },
+  });
+  const pairingStore = new SecureJsonStore(path.join(dataPath, 'campus-pairing.bin'), safeStorage);
   const keyPaths = [...apiKeyRoles, 'legacy'].map((role) => [
     role, path.join(dataPath, role === 'legacy' ? 'summary-key.bin' : `summary-key-${role}.bin`),
   ]);
-  encryptedStoragePaths = [credentials.filePath, webvpn.store.filePath, ...keyPaths.map(([, filePath]) => filePath)];
-  // A Keychain prompt may outlive first paint, so bootstrap bounds its wait on hydration.
+  encryptedStoragePaths = [credentials.filePath, webvpn.store.filePath, pairingStore.filePath, ...keyPaths.map(([, filePath]) => filePath)];
+  // Keychain prompts may outlive first paint. Keep the account workspace isolated
+  // until the saved pairing is available to the background restore.
+  const localScope = settingsStore.get().localAccountWorkspace;
+  if (readEncryptedFile(pairingStore.filePath)) workspaceScope = 'pending';
+  else if (/^[a-f0-9]{32}$/.test(localScope || '')) workspaceScope = localScope;
+  pairingHydration = pairingStore.hydrate().then(() => campusRelay.useStore(pairingStore));
+  credentialHydration = credentials.hydrate();
+  webvpnHydration = webvpn.hydrate();
   apiKeysHydration = Promise.all(keyPaths.map(async ([role, filePath]) => {
     apiKeyCache.set(role, await readEncryptedSettingAsync(filePath));
   }));
-  webvpnHydration = webvpn.hydrate();
-  secureStorageHydration = Promise.all([credentials.hydrate(), webvpnHydration, apiKeysHydration]);
+  secureStorageHydration = Promise.all([credentialHydration, pairingHydration, webvpnHydration, apiKeysHydration]);
+  await setupWorkspace();
+  await importStartupSession(dataPath);
+}
+
+async function setupWorkspace() {
+  const dataPath = path.join(workspaceRoot(), 'data');
+  fs.mkdirSync(dataPath, { recursive: true });
+  contentRepository = await createContentRepository({ dataDir: dataPath });
+  semesters = [];
+  semesterStamp = 0;
+  try {
+    semesters = normalizeSemesters(JSON.parse(await fsp.readFile(path.join(dataPath, 'semesters.json'), 'utf8')));
+  } catch { /* The first online sync will populate semester dates. */ }
+  favoritesStore = new JsonStore(path.join(dataPath, 'favorites.json'), () => []);
   mediaLibrary = new MediaLibrary({
     dataDir: dataPath,
-    cacheDir: path.join(app.getPath('userData'), 'media-cache'),
+    cacheDir: path.join(workspaceRoot(), 'media-cache'),
     getFavorites: () => favoriteCourses,
     repository: contentRepository,
   });
@@ -2323,13 +2853,13 @@ async function setup() {
   await reloadFavoriteCourses();
   frameQueue = new SerialQueue();
   screenshotService = new ScreenshotService({
-    dataDir: path.join(app.getPath('userData'), 'data'),
+    dataDir: dataPath,
     ffmpegPath: resolveBinary('ffmpeg'),
     queue: frameQueue,
   });
   await screenshotService.init();
   timelineFrameService = new TimelineFrameService({
-    dataDir: path.join(app.getPath('userData'), 'data'),
+    dataDir: dataPath,
     ffmpegPath: resolveBinary('ffmpeg'),
     queue: frameQueue,
   });
@@ -2337,7 +2867,8 @@ async function setup() {
   manager = new DownloadManager({
     storePath: path.join(dataPath, 'downloads.json'),
     getCookieHeader: storedCookie,
-    getWebVpn: () => (webVpnEnabled() ? webvpn : null),
+    getRoute: campusRoute,
+    createClient: () => createClient(),
     getEngine: async () => {
       await ensureMediaInfrastructure();
       return mediaEngine;
@@ -2346,7 +2877,8 @@ async function setup() {
   cacheManager = new DownloadManager({
     storePath: path.join(dataPath, 'cache-tasks.json'),
     getCookieHeader: storedCookie,
-    getWebVpn: () => (webVpnEnabled() ? webvpn : null),
+    getRoute: campusRoute,
+    createClient: () => createClient(),
   });
   manager.on('update', (tasks) => {
     for (const task of tasks || []) {
@@ -2373,6 +2905,11 @@ async function setup() {
     contentRepository,
     concurrency: { network: 1, local: 1, llm: 2 },
     onKeepAlive: async () => {
+      if (sharedClientMode()) {
+        if (!hasSession()) throw new SessionExpired();
+        return;
+      }
+      if (campusRelay.host) return campusSession.keepAlive();
       const stored = credentials?.load?.();
       if (!stored || !stored.cookieHeader) return;
       const client = createClient(stored.cookieHeader);
@@ -2464,10 +3001,13 @@ async function setup() {
         });
         return { downloadId: id };
       },
-      transcribe: async ({ item, options, signal, updateProgress }) => {
+      transcribe: async (context) => {
+        const remote = await runPipelineCampusAi('transcribe', context);
+        if (remote) return remote;
+        const { item, options, signal, updateProgress } = context;
         await ensureMediaInfrastructure();
         const streamNoCache = options?.streamNoCache !== false;
-        const workRoot = path.join(app.getPath('userData'), 'data', 'summary-media');
+        const workRoot = path.join(workspaceRoot(), 'data', 'summary-media');
         const course = mediaLibrary.getCourse(item.lectureId) || {};
         const pinnedTokens = [];
         const pin = (tok) => {
@@ -2543,7 +3083,10 @@ async function setup() {
           }
         }
       },
-      summarize: async ({ item, options, signal, updateProgress }) => {
+      summarize: async (context) => {
+        const remote = await runPipelineCampusAi('summarize', context);
+        if (remote) return remote;
+        const { item, options, signal, updateProgress } = context;
         await ensureMediaInfrastructure();
         const summarySvc = getSummaryService();
         const existing = summarySvc.getCached(item.lectureId);
@@ -2551,7 +3094,7 @@ async function setup() {
         const streamNoCache = options?.streamNoCache !== false;
         const requestedTrack = options?.trackMode || options?.mode || options?.trackId || null;
         const visualTrack = requestedTrack === 'auto' ? 'auto' : (requestedTrack || 'VGA');
-        const workRoot = path.join(app.getPath('userData'), 'data', 'summary-media');
+        const workRoot = path.join(workspaceRoot(), 'data', 'summary-media');
         const course = mediaLibrary.getCourse(item.lectureId) || {};
         const pinnedTokens = [];
         const pin = (tok) => {
@@ -2679,7 +3222,64 @@ async function setup() {
   });
   pipelineService.on('update', (payload) => send('pipeline:update', payload));
   await pipelineService.start().catch(() => {});
+  campusAiHost = new CampusAiHost({
+    repository: contentRepository, root: dataPath, authorize: authorizeCampusAi, execute: runCampusAi,
+    onUpdate: row => send('campusAi:update', { id: row.id }),
+  });
+  campusAiClient = new CampusAiClient({
+    repository: contentRepository, root: dataPath, importResult: importCampusAi,
+    getRelay: () => campusRelay.client?.state?.scope === workspaceScope ? campusRelay.client : null,
+    onUpdate(row) {
+      send('campusAi:update', { id: row.id });
+      if (row.payload.kind === 'transcribe' && row.state === 'complete') {
+        for (const id of row.payload.lectureIds) {
+          send('summary:update', { newId: id, status: 'done', phase: 'complete', kind: 'transcribe' });
+        }
+      } else if (row.payload.kind === 'summarize') {
+        for (const id of row.payload.lectureIds) {
+          const status = ['queued', 'running'].includes(row.state) ? 'running' : row.state === 'complete' ? 'done'
+            : row.state === 'cancelled' ? 'cancelled' : 'error';
+          send('summary:update', {
+            newId: id, status, progress: row.progress, phase: row.stage || 'queued',
+            message: row.error || (status === 'done' ? '校园主机成果已保存到本机。' : '校园主机任务'),
+            ...(status === 'done' ? { result: getSummaryService().getCached(id) } : {}),
+          });
+        }
+      }
+    },
+  });
+}
 
+async function changeWorkspace(scope) {
+  for (const queue of [manager, cacheManager]) {
+    const task = queue?.activeTask();
+    if (task) queue.pause(task.id);
+  }
+  for (const id of summaryJobs.keys()) summaryService?.cancel(id);
+  await pipelineService?.stop();
+  await campusAiHost?.stop();
+  await campusAiClient?.syncing?.catch(() => {});
+  await Promise.allSettled([...workspaceCalls, ...summaryJobs.values()]);
+  await Promise.allSettled([mediaEngine?.dispose(), timelineFrameService?.dispose(), mediaLibrary?.flush()]);
+  await mediaServer?.stop();
+  await contentRepository?.close();
+  if (mediaUpdateTimer) clearTimeout(mediaUpdateTimer);
+  if (engineFillUpdateTimer) clearTimeout(engineFillUpdateTimer);
+  mediaUpdateTimer = null;
+  engineFillUpdateTimer = null;
+  engineFillJobs.clear();
+  studyIndex.clear();
+  mediaServer = null;
+  mediaEngine = null;
+  mediaServerPromise = null;
+  summaryService = null;
+  loginState = null;
+  sessionValidationScheduled = false;
+  workspaceScope = scope;
+  await setupWorkspace();
+}
+
+async function importStartupSession(dataPath) {
   const importFile = argValue('--import-session') || process.env.BUCT_IMPORT_SESSION;
   if (importFile && fs.existsSync(importFile)) {
     try {
@@ -2771,6 +3371,9 @@ if (gotLock === null) {
     if (quitFinalizing) return;
     quitFinalizing = true;
     event.preventDefault();
+    clearInterval(backgroundTimer);
+    tray?.destroy();
+    campusRelay.close();
     const active = manager && manager.activeTask();
     if (active) manager.pause(active.id);
     const activeCache = cacheManager && cacheManager.activeTask();
@@ -2785,6 +3388,8 @@ if (gotLock === null) {
     tinyAsrModelManager?.cancel();
     const cleanup = Promise.resolve()
       .then(() => pipelineService?.stop())
+      .then(() => campusAiHost?.stop())
+      .then(() => campusAiClient?.syncing)
       .catch(() => {})
       .then(() => Promise.allSettled(pendingSummaries))
       .then(() => Promise.resolve(mediaEngine?.dispose()))
@@ -2842,8 +3447,13 @@ if (gotLock === null) {
       await setup();
       registerIpc();
       setupComplete = true;
-      if (revealRequested) revealMainWindow();
-      else createWindow();
+      updateBackgroundTray();
+      const startHidden = tray && (cliArgs.includes('--start-in-tray') || (process.platform === 'darwin' && app.getLoginItemSettings().wasOpenedAtLogin));
+      if (revealRequested || !startHidden) revealMainWindow();
+      backgroundTimer = setInterval(() => tickBackground().catch(() => {}), 5000);
+      backgroundTimer.unref();
+      tickBackground().catch(() => {});
+      powerMonitor.on('resume', () => tickBackground(true).catch(() => {}));
       app.on('activate', revealMainWindow);
     } catch (error) {
       console.error('[BUCT] 启动初始化失败：', error);
@@ -2855,6 +3465,6 @@ if (gotLock === null) {
   });
 
   app.on('window-all-closed', () => {
-    if (process.platform !== 'darwin') app.quit();
+    if (process.platform !== 'darwin' && !tray) app.quit();
   });
 }

@@ -3,6 +3,7 @@
 import process from 'node:process';
 
 const args = process.argv.slice(2);
+const quit = args.includes('--quit');
 const portIndex = args.indexOf('--port');
 const port = portIndex >= 0 ? Number(args[portIndex + 1]) : 0;
 if (!Number.isInteger(port) || port <= 0 || port > 65535) {
@@ -13,6 +14,19 @@ const timeout = (promise, milliseconds, label) => Promise.race([
   promise,
   new Promise((_, reject) => setTimeout(() => reject(new Error(`${label}超时`)), milliseconds)),
 ]);
+
+if (quit) {
+  const version = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(5000) }).then(r => r.json());
+  const browser = new WebSocket(version.webSocketDebuggerUrl);
+  await timeout(new Promise((resolve, reject) => {
+    browser.addEventListener('open', resolve, { once: true });
+    browser.addEventListener('error', reject, { once: true });
+  }), 5000, '连接浏览器以退出应用');
+  const closed = new Promise(resolve => browser.addEventListener('close', resolve, { once: true }));
+  browser.send(JSON.stringify({ id: 1, method: 'Browser.close' }));
+  await timeout(closed, 5000, '等待应用关闭浏览器连接');
+  process.exit(0);
+}
 
 const targets = await timeout(fetch(`http://127.0.0.1:${port}/json/list`).then((response) => {
   if (!response.ok) throw new Error(`CDP /json/list HTTP ${response.status}`);

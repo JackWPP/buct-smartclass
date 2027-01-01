@@ -11,6 +11,7 @@ async function call(channel, ...args) {
     const info = response && response.error ? response.error : { code: 'APP_ERROR', message: '操作失败' };
     const error = new Error(`${info.code}::${info.message}`);
     error.code = info.code;
+    if (info.transportCode) error.transportCode = info.transportCode;
     throw error;
   }
   return response.data;
@@ -32,6 +33,28 @@ contextBridge.exposeInMainWorld('smartclass', {
   webvpnImportTicket: (cookieText) => call('webvpn:importTicket', { cookieText }),
   webvpnLogout: () => call('webvpn:logout'),
   setWebVpnEnabled: (enabled) => call('webvpn:setEnabled', { enabled }),
+  campusRelayStatus: () => call('campusRelay:status'),
+  startCampusRelay: (peerIp) => call('campusRelay:start', { peerIp }),
+  connectCampusRelay: (code) => call('campusRelay:connect', { code }),
+  probeCampusRelay: () => call('campusRelay:probe'),
+  copyCampusRelayCode: () => call('campusRelay:copyCode'),
+  stopCampusRelay: () => call('campusRelay:stop'),
+  resumeCampusRelay: () => call('campusRelay:resume'),
+  forgetCampusRelay: () => call('campusRelay:forget'),
+  listCampusAiJobs: () => call('campusAi:list'),
+  cancelCampusAiJob: (id) => call('campusAi:cancel', id),
+  retryCampusAiImport: (id) => call('campusAi:retryImport', id),
+  onCampusAiUpdate: (callback) => {
+    const listener = (_event, update) => callback(update || {});
+    ipcRenderer.on('campusAi:update', listener);
+    return () => ipcRenderer.removeListener('campusAi:update', listener);
+  },
+  decideCampusAccount: (allow) => call('campusRelay:accountDecision', { allow }),
+  onCampusRelayState: (callback) => {
+    const listener = (_event, state) => callback(state || {});
+    ipcRenderer.on('campusRelay:state', listener);
+    return () => ipcRenderer.removeListener('campusRelay:state', listener);
+  },
   listCourses: (options) => call('courses:list', options),
   inspectCourse: (newId) => call('course:inspect', { newId }),
   listFavorites: () => call('favorites:list'),
