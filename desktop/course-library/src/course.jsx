@@ -563,6 +563,7 @@ function App({ initial, snapshot, account, online, refresh, initialTheme }) {
         {panel === 'login' ? (
           <Modal title="登录智慧课堂" close={() => panelTo('')}>
             <Login success={authenticated} />
+            <button type="button" className="pillBtn" onClick={() => openSettings('relay')}>双机绑定</button>
           </Modal>
         ) : panel === 'webvpn' ? (
           <WebVpnModal

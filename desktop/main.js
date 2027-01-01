@@ -11,6 +11,7 @@ const {
   Menu,
   dialog,
   ipcMain,
+  clipboard,
   safeStorage,
   shell,
   nativeTheme,
@@ -33,6 +34,7 @@ const {
 const { JsonStore, SecureJsonStore, CredentialStore } = require('./src/store');
 const { DownloadManager, resolveBinary } = require('./src/download-manager');
 const { WebVpnManager } = require('./src/webvpn');
+const { CampusRelay } = require('./src/campus-relay');
 const { MediaLibrary, sanitizeCourseSnapshot } = require('./src/media-library');
 const { catalogSemesters, campusMeetings, searchCampus, normalizeSemesters } = require('./src/core');
 const { WeeklySynthesisService } = require('./src/weekly-synthesis-service');
@@ -94,6 +96,7 @@ let credentials = null;
 let favoritesStore = null;
 let settingsStore = null;
 let webvpn = null;
+const campusRelay = new CampusRelay();
 let manager = null;
 let cacheManager = null;
 let mediaLibrary = null;
@@ -184,13 +187,17 @@ function storedCookie() {
 }
 
 function webVpnEnabled() {
-  return Boolean(settingsStore && settingsStore.get().webvpnEnabled);
+  return !campusRelay.client && Boolean(settingsStore && settingsStore.get().webvpnEnabled);
+}
+
+function campusRoute() {
+  return { relay: campusRelay.client, webvpn: webVpnEnabled() ? webvpn : null };
 }
 
 function createClient(cookieHeader = storedCookie()) {
   return new SmartClassClient({
     cookieHeader,
-    webvpn: webVpnEnabled() ? webvpn : null,
+    getRoute: campusRoute,
   });
 }
 
@@ -246,11 +253,11 @@ async function directRouteReachable() {
 }
 
 async function recoverMediaRoute({ error } = {}) {
-  if (routeFallbackBusy || Date.now() - lastRouteFallbackAt < 15000) return false;
+  if (campusRelay.client || routeFallbackBusy || Date.now() - lastRouteFallbackAt < 15000) return false;
   routeFallbackBusy = true;
   try {
     if (webVpnEnabled()) {
-      if (!(await directRouteReachable())) return false;
+      if (!(await directRouteReachable()) || campusRelay.client) return false;
       settingsStore.set({ ...settingsStore.get(), webvpnEnabled: false });
       lastRouteFallbackAt = Date.now();
       send('route:changed', {
@@ -261,7 +268,7 @@ async function recoverMediaRoute({ error } = {}) {
       return true;
     }
     const check = await webvpn.validateSaved();
-    if (check.state !== 'valid') return false;
+    if (check.state !== 'valid' || campusRelay.client) return false;
     settingsStore.set({ ...settingsStore.get(), webvpnEnabled: true });
     lastRouteFallbackAt = Date.now();
     send('route:changed', {
@@ -1074,7 +1081,7 @@ function registerIpc() {
 
   handle('auth:startQr', async () => {
     // 手机扫码页只识别 test1 直连地址；扫码登录与后续校园 API 的 WebVPN 通道分离。
-    const client = new SmartClassClient({ cookieHeader: '', webvpn: null });
+    const client = new SmartClassClient({ cookieHeader: '', getRoute: () => ({ relay: campusRelay.client }) });
     const value = await client.createGuid();
     loginState = { client, guid: value.guid, createdAt: Date.now(), ttl: Number(value.ttlSeconds) || 90 };
     const payload = QR_PAYLOAD_TEMPLATE.replace('{guid}', value.guid);
@@ -1172,11 +1179,29 @@ function registerIpc() {
   handle('webvpn:setEnabled', async ({ enabled } = {}) => {
     const next = Boolean(enabled);
     if (next) {
+      if (campusRelay.client) throw new Error('请先断开双机绑定，再启用 WebVPN。');
       const check = await webvpn.validateSaved();
       if (check.state !== 'valid') throw new WebVpnAuthRequired(check.detail || 'WebVPN 尚未认证或凭据已失效。');
     }
     settingsStore.set({ ...settingsStore.get(), webvpnEnabled: next });
     return webVpnInfo();
+  });
+
+  handle('campusRelay:status', () => campusRelay.describe());
+  handle('campusRelay:start', ({ peerIp } = {}) => campusRelay.start(peerIp));
+  handle('campusRelay:connect', async ({ code } = {}) => {
+    const status = await campusRelay.connect(code);
+    pipelineService?.notifyAuthRestored();
+    return status;
+  });
+  handle('campusRelay:probe', () => campusRelay.probe());
+  handle('campusRelay:copyCode', () => {
+    if (!campusRelay.host) throw new Error('请先启动校园中转。');
+    clipboard.writeText(campusRelay.host.code);
+  });
+  handle('campusRelay:stop', () => {
+    campusRelay.stop();
+    return campusRelay.describe();
   });
 
   handle('courses:list', async ({ sort = 'StartTime', requireOnline = false } = {}) => {
@@ -2057,7 +2082,7 @@ async function setup() {
   manager = new DownloadManager({
     storePath: path.join(dataPath, 'downloads.json'),
     getCookieHeader: storedCookie,
-    getWebVpn: () => (webVpnEnabled() ? webvpn : null),
+    getRoute: campusRoute,
     getEngine: async () => {
       await ensureMediaInfrastructure();
       return mediaEngine;
@@ -2066,7 +2091,7 @@ async function setup() {
   cacheManager = new DownloadManager({
     storePath: path.join(dataPath, 'cache-tasks.json'),
     getCookieHeader: storedCookie,
-    getWebVpn: () => (webVpnEnabled() ? webvpn : null),
+    getRoute: campusRoute,
   });
   manager.on('update', (tasks) => {
     for (const task of tasks || []) {
@@ -2488,6 +2513,7 @@ if (gotLock === null) {
     if (quitFinalizing) return;
     quitFinalizing = true;
     event.preventDefault();
+    campusRelay.close();
     const active = manager && manager.activeTask();
     if (active) manager.pause(active.id);
     const activeCache = cacheManager && cacheManager.activeTask();

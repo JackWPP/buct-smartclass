@@ -175,6 +175,7 @@ CLI 多段合并需要 PATH 中的 `ffmpeg` / `ffprobe`；单段下载与解析�
 | **[产品图库](docs/gallery.md)** | 14 张纸墨界面与 CLI/MCP 源图、2 张定制插画与 13 张宣传成品清单 |
 | **[分享文案](docs/promo.md)** | v0.7.0 八页小红书完整发布包、朋友圈文案与 README 视觉预览 |
 | **[用户指南](docs/user-guide.md)** | 安装、扫码、WebVPN、周课表、双画面、转写与 macOS 放行指南 |
+| **[双机绑定](docs/tailscale-pairing.md)** | 校园电脑中转、Tailscale 配对与 P2P 直连诊断 |
 | **[AI 视频总结](docs/video-summary.md)** | 纯音频直取、SenseVoice/TinyASR、VideoAgent 抽帧与 PI Agent 讲义 |
 | **[CLI 手册](docs/cli.md)** | Node CLI (`buct-sc`)、内置 MCP Server 与 Python CLI 完整参数与 JSON 契约 |
 | **[Agent Skill](docs/agent-skill.md)** | 安装、只读学习成果接口与提示词示例 |

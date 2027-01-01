@@ -104,11 +104,12 @@ async function ffprobeDuration(filePath, ffprobePath = null) {
 }
 
 class DownloadManager extends EventEmitter {
-  constructor({ storePath, getCookieHeader, getWebVpn = () => null, getEngine = null }) {
+  constructor({ storePath, getCookieHeader, getWebVpn = () => null, getRoute = null, getEngine = null }) {
     super();
     this.storePath = storePath;
     this.getCookieHeader = getCookieHeader;
     this.getWebVpn = getWebVpn;
+    this.getRoute = getRoute;
     this.getEngine = getEngine;
     this.tasks = this._load();
     this.activeId = null;
@@ -361,6 +362,7 @@ class DownloadManager extends EventEmitter {
       headers,
       timeout: client.timeout,
       webvpn: client.webvpn || null,
+      getRoute: client.getRoute,
       onRequest: (request) => {
         if (this.control) this.control.request = request;
       },
@@ -737,7 +739,7 @@ class DownloadManager extends EventEmitter {
       task.warning = null;
       task.updatedAt = new Date().toISOString();
       const webvpn = typeof this.getWebVpn === 'function' ? this.getWebVpn() : null;
-      const client = new SmartClassClient({ cookieHeader: this.getCookieHeader(), webvpn });
+      const client = new SmartClassClient({ cookieHeader: this.getCookieHeader(), webvpn, getRoute: this.getRoute });
       await client.syncClock();
       const resolved = await resolveMediaPlan(client, task.newId, task.mode);
       const { segments, ordered, totalExpected } = resolved;

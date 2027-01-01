@@ -685,6 +685,7 @@ class UnifiedMediaCacheService extends EventEmitter {
       keepAlive: true,
       timeout: source.client?.timeout || 30000,
       webvpn: source.client?.webvpn || null,
+      getRoute: source.client?.getRoute,
       onRequest: (upstreamRequest) => {
         request = upstreamRequest;
         const abort = () => {
@@ -1235,6 +1236,7 @@ class UnifiedMediaCacheService extends EventEmitter {
                 keepAlive: true,
                 timeout: source.client?.timeout || 30000,
                 webvpn: source.client?.webvpn || null,
+                getRoute: source.client?.getRoute,
                 onRequest: (upstreamRequest) => {
                   request = upstreamRequest;
                   const onAbort = () => {
@@ -1429,6 +1431,7 @@ class UnifiedMediaCacheService extends EventEmitter {
             maxBytes,
             timeout: source.client?.timeout || 30000,
             webvpn: source.client?.webvpn || null,
+            getRoute: source.client?.getRoute,
             headers: {
               'User-Agent': USER_AGENT,
               Referer: `${source.client?.baseUrl || ''}/`,

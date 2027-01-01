@@ -486,6 +486,118 @@ function ModelCard({ title, hint, status, onDownload, onCancel, onRefresh }) {
   )
 }
 
+function CampusRelaySettings() {
+  const [status, setStatus] = useState(null)
+  const [peerIp, setPeerIp] = useState('')
+  const [code, setCode] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [route, setRoute] = useState('')
+  const [error, setError] = useState('')
+  const [copied, setCopied] = useState(false)
+
+  async function run(action) {
+    setBusy(true)
+    setError('')
+    try {
+      await action()
+    } catch (err) {
+      setError(apiErrorText(err, '操作失败，请重试。'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  useEffect(() => {
+    run(async () => setStatus(await api.campusRelayStatus()))
+  }, [])
+
+  async function probe() {
+    const { route } = await api.probeCampusRelay()
+    setRoute({
+      direct: 'P2P 直连',
+      'peer-relay': 'Tailnet 节点中继',
+      derp: 'DERP 中继',
+      unknown: '暂未识别连接路径',
+    }[route] || '')
+  }
+
+  const active = status?.mode === 'host' || status?.mode === 'client'
+  const host = status?.mode === 'host'
+
+  return (
+    <div className="settingsSection" aria-busy={busy}>
+      <p className="fieldTip">两台电脑都需启动 Tailscale。先在校园电脑上开启中转，再在校外电脑上粘贴绑定码。</p>
+      {status?.localIp && (
+        <label className="fieldCol">
+          本机 Tailscale IPv4
+          <input className="fieldInput" readOnly value={status.localIp} onFocus={(e) => e.target.select()} />
+        </label>
+      )}
+      {active && (
+        <div className="settingGroup">
+          <h4>{host ? '校园中转已开启' : '已绑定校园电脑'}</h4>
+          <p className="fieldTip">对端 {status.peerIp} · TCP {status.port}{route && ` · 最近探测：${route}`}</p>
+          <div className="segRow">
+            {host && (
+              <button type="button" className="pillBtn on" disabled={busy} onClick={() => run(async () => {
+                await api.copyCampusRelayCode()
+                setCopied(true)
+              })}>{copied ? '已复制绑定码' : '复制绑定码'}</button>
+            )}
+            <button type="button" className="pillBtn" disabled={busy} onClick={() => run(probe)}>探测连接路径</button>
+            <button type="button" className="pillBtn" disabled={busy} onClick={() => run(async () => {
+              setStatus(await api.stopCampusRelay())
+              setRoute('')
+              setCopied(false)
+            })}>{host ? '停止中转' : '断开绑定'}</button>
+          </div>
+          <p className="fieldTip">{host ? '请把绑定码私下发给指定的校外电脑，并保持校园电脑上的应用运行。' : '智慧课堂登录、课程和录播使用校园中转。断开绑定后恢复原网络设置。'}</p>
+        </div>
+      )}
+      {!active && status?.localIp && (
+        <>
+          <form className="settingGroup" onSubmit={(e) => {
+            e.preventDefault()
+            run(async () => {
+              setStatus(await api.startCampusRelay(peerIp))
+              setPeerIp('')
+            })
+          }}>
+            <h4>校园电脑</h4>
+            <label className="fieldCol">
+              校外电脑的 Tailscale IPv4
+              <input className="fieldInput" value={peerIp} onChange={(e) => setPeerIp(e.target.value)} autoComplete="off" />
+            </label>
+            <button type="submit" className="pillBtn" disabled={busy || !peerIp.trim()}>开启中转</button>
+          </form>
+          <form className="settingGroup" onSubmit={(e) => {
+            e.preventDefault()
+            run(async () => {
+              setStatus(await api.connectCampusRelay(code))
+              setCode('')
+              await probe()
+            })
+          }}>
+            <h4>校外电脑</h4>
+            <label className="fieldCol">
+              校园电脑的绑定码
+              <input className="fieldInput" type="password" value={code} onChange={(e) => setCode(e.target.value)} autoComplete="off" />
+            </label>
+            <button type="submit" className="pillBtn" disabled={busy || !code.trim()}>连接校园电脑</button>
+          </form>
+        </>
+      )}
+      {busy && <p className="fieldTip" role="status">正在处理…</p>}
+      {(error || status?.error) && <p className="aiStatusLine error" role="alert">{error || status.error}</p>}
+      {!active && (
+        <button type="button" className="pillBtn" disabled={busy} onClick={() => run(async () => {
+          setStatus(await api.campusRelayStatus())
+        })}>刷新 Tailscale 状态</button>
+      )}
+    </div>
+  )
+}
+
 export function SettingsModal({ close, initialTab = 'general' }) {
   const { state: s, update, storage, refreshStorage, notify } = useApp()
   const [tab, setTab] = useState(initialTab)
@@ -780,6 +892,7 @@ export function SettingsModal({ close, initialTab = 'general' }) {
       <div className="modalTabs" role="tablist" aria-label="设置分类">
         {[
           ['general', '通用与存储', HardDrive],
+          ['relay', '双机绑定', Shield],
           ['ai', 'AI 与转写', Sparkles],
           ['models', '本地离线模型', Cpu],
         ].map(([k, label, Icon]) => (
@@ -798,6 +911,7 @@ export function SettingsModal({ close, initialTab = 'general' }) {
       </div>
 
       <div className="modalScroll">
+        {tab === 'relay' && <CampusRelaySettings />}
         {tab === 'general' && (
           <div className="settingsSection">
             <div className="settingGroup">

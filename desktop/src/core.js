@@ -458,7 +458,8 @@ async function requestWithRedirects(target, options = {}) {
       const ticket = webvpn.cookieHeader();
       if (ticket) headers.Cookie = mergeCookieHeaders(headers.Cookie, ticket);
     }
-    const { request, response, url } = await openRequest(requestTarget, { ...options, method, body, headers });
+    const send = options.relay ? options.relay.open.bind(options.relay) : openRequest;
+    const { request, response, url } = await send(requestTarget, { ...options, method, body, headers });
     absorbWebVpnCookies(response, webvpn);
     const status = response.statusCode || 0;
     const location = response.headers.location;
@@ -496,7 +497,12 @@ async function withWebVpnRetry(webvpn, operation) {
   }
 }
 
+function resolveRoute(options) {
+  return options.getRoute ? { ...options, ...options.getRoute() } : options;
+}
+
 async function rawRequest(target, options = {}) {
+  options = resolveRoute(options);
   const webvpn = options.webvpn || null;
   const {
     maxBytes = 64 * 1024 * 1024,
@@ -546,18 +552,20 @@ async function rawRequest(target, options = {}) {
 }
 
 async function openStream(target, options = {}) {
+  options = resolveRoute(options);
   const webvpn = options.webvpn || null;
   return withWebVpnRetry(webvpn, () => requestWithRedirects(target, options));
 }
 
 class SmartClassClient {
-  constructor({ baseUrl = DEFAULT_BASE_URL, cookieHeader = '', csrfKey = DEFAULT_CSRF_KEY, timeout = 30000, webvpn = null } = {}) {
+  constructor({ baseUrl = DEFAULT_BASE_URL, cookieHeader = '', csrfKey = DEFAULT_CSRF_KEY, timeout = 30000, webvpn = null, getRoute = null } = {}) {
     this.baseUrl = baseUrl.replace(/\/+$/, '');
     this.csrfKey = csrfKey;
     this.timeout = timeout;
     this.clockOffset = 0;
     this.cookies = parseCookieHeader(cookieHeader);
     this.webvpn = webvpn || null;
+    this.getRoute = getRoute;
   }
 
   setCookieHeader(raw) {
@@ -594,7 +602,7 @@ class SmartClassClient {
 
   async syncClock() {
     // WebVPN 回源站点的 Date 可能严重偏差，CSRF 在透传模式下统一使用本机时间。
-    if (this.webvpn) {
+    if (resolveRoute(this).webvpn) {
       this.clockOffset = 0;
       return;
     }
@@ -607,6 +615,7 @@ class SmartClassClient {
         },
         timeout: this.timeout,
         webvpn: this.webvpn,
+        getRoute: this.getRoute,
       });
       const serverMs = Date.parse(response.headers.date || '');
       if (Number.isFinite(serverMs)) {
@@ -644,6 +653,7 @@ class SmartClassClient {
         body: payload,
         timeout: this.timeout,
         webvpn: this.webvpn,
+        getRoute: this.getRoute,
       });
       this.setCookieHeader(response.headers['set-cookie']);
       const contentType = String(response.headers['content-type'] || '').toLowerCase();
@@ -765,6 +775,7 @@ class SmartClassClient {
         headers: { Referer: `${this.baseUrl}/` },
         timeout: this.timeout,
         webvpn: this.webvpn,
+        getRoute: this.getRoute,
       });
       if (response.statusCode === 404) {
         notFoundCount += 1;
@@ -816,6 +827,7 @@ class SmartClassClient {
         headers: { Referer: `${this.baseUrl}/` },
         timeout: 20000,
         webvpn: this.webvpn,
+        getRoute: this.getRoute,
       });
       const length = Number(response.headers['content-length']);
       if (response.statusCode >= 200 && response.statusCode < 400 && Number.isFinite(length) && length > 0) {
