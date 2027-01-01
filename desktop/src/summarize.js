@@ -4,6 +4,7 @@ const { AsyncLocalStorage } = require('node:async_hooks');
 const { spawn } = require('node:child_process');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
+const fsp = require('node:fs/promises');
 const path = require('node:path');
 const { ffprobeDuration } = require('./download-manager');
 const { mediaInputArguments, readOnlineTimeline } = require('./online-study-input');
@@ -363,6 +364,7 @@ function compactStudyMerge(maps) {
 class SummaryService {
   constructor({
     dataDir,
+    settingsDir = dataDir,
     ffmpegPath,
     ffprobePath = null,
     getApiKey = () => '',
@@ -385,7 +387,7 @@ class SummaryService {
     this.localAsrModel = String(localAsrModel || '');
     this.frameExtractor = frameExtractor;
     this.probeDuration = probeDuration;
-    this.settingsPath = path.join(this.dataDir, 'summary-settings.json');
+    this.settingsPath = path.join(settingsDir, 'summary-settings.json');
     this.cachePath = path.join(this.dataDir, 'summaries.json');
     this.workRoot = path.join(this.dataDir, 'summary-work');
     fs.mkdirSync(this.dataDir, { recursive: true });
@@ -1665,6 +1667,27 @@ class SummaryService {
   getExportEntry(newId) {
     const entry = this.cache[String(newId || '')];
     return entry ? { ...entry, result: this.getCached(newId) } : null;
+  }
+
+  async importCampusResult(newId, result, evidenceFiles, importId) {
+    const id = String(newId);
+    const workDir = path.join(this.workRoot, 'campus-' + crypto.createHash('sha256').update(String(importId)).update(id).digest('hex'));
+    await fsp.mkdir(workDir, { recursive: true, mode: 0o700 });
+    const files = {};
+    for (const [evidenceId, file] of Object.entries(evidenceFiles)) {
+      if (!/^[\w-]{1,64}$/.test(evidenceId)) continue;
+      const target = path.join(workDir, evidenceId + path.extname(file));
+      await fsp.copyFile(file, target);
+      files[evidenceId] = target;
+    }
+    this.cache[id] = {
+      signature: 'remote:' + importId, configFingerprint: '', workDir, evidenceFiles: files,
+      createdAt: result.meta?.createdAt || new Date().toISOString(), result,
+    };
+    this._saveCache();
+    await this.repository?.putAiState?.({
+      key: `summary:${id}`, kind: 'study-summary', subjectId: id, data: result,
+    });
   }
 
   getCached(newId) {

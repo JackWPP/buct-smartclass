@@ -509,6 +509,9 @@ function CampusRelaySettings() {
 
   useEffect(() => {
     run(async () => setStatus(await api.campusRelayStatus()))
+    return api.onCampusRelayState?.((next) => {
+      setStatus((old) => old && ({ ...old, ...next }))
+    })
   }, [])
 
   async function probe() {
@@ -535,8 +538,15 @@ function CampusRelaySettings() {
       )}
       {active && (
         <div className="settingGroup">
-          <h4>{host ? '校园中转已开启' : '已绑定校园电脑'}</h4>
+          <h4>{host ? '校园中转已开启' : status.reconnecting ? '正在重连校园电脑' : '已绑定校园电脑'}</h4>
           <p className="fieldTip">对端 {status.peerIp} · TCP {status.port}{route && ` · 最近探测：${route}`}</p>
+          {status.shared && <p className="fieldTip">{status.user ? '共享会话已登录' : '共享会话等待扫码，两端均可发起登录。'}</p>}
+          {host && status.pendingAccount && (
+            <div className="segRow">
+              <button type="button" className="pillBtn" disabled={busy} onClick={() => run(async () => api.decideCampusAccount(true))}>确认更换共享账号</button>
+              <button type="button" className="pillBtn" disabled={busy} onClick={() => run(async () => api.decideCampusAccount(false))}>保留当前账号</button>
+            </div>
+          )}
           <div className="segRow">
             {host && (
               <button type="button" className="pillBtn on" disabled={busy} onClick={() => run(async () => {
@@ -549,12 +559,20 @@ function CampusRelaySettings() {
               setStatus(await api.stopCampusRelay())
               setRoute('')
               setCopied(false)
-            })}>{host ? '停止中转' : '断开绑定'}</button>
+            })}>{host ? '暂停中转' : '断开绑定'}</button>
           </div>
           <p className="fieldTip">{host ? '请把绑定码私下发给指定的校外电脑，并保持校园电脑上的应用运行。' : '智慧课堂登录、课程和录播使用校园中转。断开绑定后恢复原网络设置。'}</p>
         </div>
       )}
-      {!active && status?.localIp && (
+      {status?.savedRole && (
+        <div className="segRow">
+          {!active && <button type="button" className="pillBtn" disabled={busy} onClick={() => run(async () => setStatus(await api.resumeCampusRelay()))}>恢复配对</button>}
+          <button type="button" className="pillBtn" disabled={busy} onClick={() => {
+            if (window.confirm('忘记后需要重新进行双机配对，继续吗？')) run(async () => setStatus(await api.forgetCampusRelay()))
+          }}>忘记配对</button>
+        </div>
+      )}
+      {!active && !status?.savedRole && status?.localIp && (
         <>
           <form className="settingGroup" onSubmit={(e) => {
             e.preventDefault()
@@ -564,6 +582,7 @@ function CampusRelaySettings() {
             })
           }}>
             <h4>校园电脑</h4>
+            <p className="fieldTip">开启中转后，只有下方指定的设备可以使用本机智慧课堂会话。</p>
             <label className="fieldCol">
               校外电脑的 Tailscale IPv4
               <input className="fieldInput" value={peerIp} onChange={(e) => setPeerIp(e.target.value)} autoComplete="off" />
@@ -588,7 +607,8 @@ function CampusRelaySettings() {
         </>
       )}
       {busy && <p className="fieldTip" role="status">正在处理…</p>}
-      {(error || status?.error) && <p className="aiStatusLine error" role="alert">{error || status.error}</p>}
+      {(error || status?.error || status?.restoreError || status?.persistenceError) &&
+        <p className="aiStatusLine error" role="alert">{error || status.error || status.restoreError || status.persistenceError}</p>}
       {!active && (
         <button type="button" className="pillBtn" disabled={busy} onClick={() => run(async () => {
           setStatus(await api.campusRelayStatus())
@@ -718,7 +738,7 @@ export function SettingsModal({ close, initialTab = 'general' }) {
   }, [loadGeneral, loadAi, loadModelsStatus])
 
   async function toggleAppSetting(key, label) {
-    const cur = Boolean(appSettings?.[key])
+    const cur = key === 'backgroundEnabled' ? appSettings?.backgroundEnabled !== false : Boolean(appSettings?.[key])
     try {
       const next = await api.updateSettings({ [key]: !cur })
       setAppSettings(next)
@@ -915,6 +935,24 @@ export function SettingsModal({ close, initialTab = 'general' }) {
         {tab === 'general' && (
           <div className="settingsSection">
             <div className="settingGroup">
+              <h4>后台运行</h4>
+              <label className="switchRow">
+                <span>关闭窗口后驻留托盘，每 15 分钟保活</span>
+                <input type="checkbox" checked={appSettings?.backgroundEnabled !== false}
+                  onChange={() => toggleAppSetting('backgroundEnabled', '后台运行')} />
+              </label>
+              {appSettings?.loginItem?.supported && (
+                <label className="switchRow">
+                  <span>随系统登录启动</span>
+                  <input type="checkbox" checked={appSettings.loginItem.enabled} onChange={async (e) => {
+                    try { setAppSettings(await api.updateSettings({ openAtLogin: e.target.checked })) }
+                    catch (error) { notify(apiErrorText(error, '更改启动设置失败')) }
+                  }} />
+                </label>
+              )}
+              {appSettings?.loginItem?.approval === 'requires-approval' && <p className="fieldTip">请在系统设置的「登录项」中批准。</p>}
+            </div>
+            <div className="settingGroup">
               <h4>外观主题</h4>
               <div className="segRow">
                 <button
@@ -1021,6 +1059,19 @@ export function SettingsModal({ close, initialTab = 'general' }) {
               saveAi(false).catch(() => {})
             }}
           >
+            <div className="settingGroup">
+              <label className="fieldCol">
+                AI 执行位置
+                <select className="fieldInput" value={appSettings?.aiExecution || 'local'} onChange={async (e) => {
+                  try { setAppSettings(await api.updateSettings({ aiExecution: e.target.value })) }
+                  catch (error) { notify(apiErrorText(error, '更改 AI 执行位置失败')) }
+                }}>
+                  <option value="local">本机</option>
+                  <option value="campus">校园主机</option>
+                </select>
+              </label>
+              <p className="fieldTip">影响新建的转写、摘要和知识库任务。本机独有的资料在本机处理。</p>
+            </div>
             <div className="settingGroup">
               <div className="groupHead">
                 <h4>文本生成模型</h4>

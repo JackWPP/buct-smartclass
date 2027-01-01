@@ -4,9 +4,16 @@ const assert = require('node:assert/strict');
 const { randomBytes } = require('node:crypto');
 const http = require('node:http');
 const { once } = require('node:events');
+const { Readable } = require('node:stream');
 const test = require('node:test');
-const { CampusRelay, RelayClient, startRelay, parsePingRoute } = require('../src/campus-relay');
-const { openRequest, rawRequest } = require('../src/core');
+const { CampusRelay, RelayClient, startRelay, parsePingRoute, MEDIA_ORIGIN } = require('../src/campus-relay');
+const { CampusSession, IDLE_INTERVAL } = require('../src/campus-session');
+const { CampusAiHost, CampusAiClient } = require('../src/campus-ai');
+const { openRequest, rawRequest, SessionExpired } = require('../src/core');
+const { createContentRepository } = require('../src/content-repository');
+const { mkdtemp, rm } = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
 
 test('paired TLS transport preserves SmartClass redirects, POST, session headers and byte ranges', async (t) => {
   const key = randomBytes(32);
@@ -54,13 +61,24 @@ test('paired TLS transport preserves SmartClass redirects, POST, session headers
   assert.equal(requests[2].headers.cookie, 'test=synthetic');
   assert.equal(requests[2].headers['x-buct-target'], undefined);
 
+  const pooled = client.agent.addRequest.bind(client.agent);
+  let failedSockets = 0;
+  client.agent.addRequest = (request, opts) => {
+    failedSockets += 1;
+    if (failedSockets > 1) return pooled(request, opts);
+    request.onSocket(null, Object.assign(new Error('stale socket'), { code: 'ECONNRESET' }));
+  };
+  const retried = await rawRequest(`${base}/video`, { getRoute });
+  assert.equal(retried.body.toString(), 'cde');
+  assert.equal(failedSockets, 1);
+
   await assert.rejects(rawRequest(`${base}/external`, { getRoute }), { code: 'CAMPUS_RELAY_ERROR' });
-  assert.equal(requests.length, 4);
+  assert.equal(requests.length, 5);
 
   const outsider = new RelayClient({ ...options, key: randomBytes(32) });
   t.after(() => outsider.close());
   await assert.rejects(rawRequest(`${base}/video`, { relay: outsider }), { code: 'CAMPUS_RELAY_ERROR' });
-  assert.equal(requests.length, 4);
+  assert.equal(requests.length, 5);
   client.close();
   await assert.rejects(rawRequest(`${base}/video`, { getRoute }), { code: 'CAMPUS_RELAY_ERROR' });
 });
@@ -78,10 +96,178 @@ test('binding requires a running Tailscale client and a registered peer', async 
   assert.match((await stopped.describe()).error, /请启动 Tailscale/);
 });
 
+test('saved pairing follows the approved Tailscale device and respects pause', async () => {
+  const key = randomBytes(32).toString('base64url');
+  let currentPeerId = 'paired-mac';
+  let saved = { role: 'client', selfId: 'self', peerId: currentPeerId, key, shared: true, paused: true };
+  const relay = new CampusRelay(async () => JSON.stringify({
+    BackendState: 'Running', Self: { ID: 'self' }, TailscaleIPs: ['100.64.5.1'],
+    Peer: { current: { ID: currentPeerId, TailscaleIPs: ['100.64.5.7'] } },
+  }));
+  relay.useStore({ load: () => saved, save: value => { saved = value; }, clear: () => { saved = null; } });
+  const starts = [];
+  relay.startClient = async (ip, secret) => {
+    assert.equal(secret, key);
+    starts.push(ip);
+  };
+  await relay.restore();
+  assert.deepEqual(starts, []);
+  await relay.restore(true);
+  assert.deepEqual(starts, ['100.64.5.7']);
+  currentPeerId = 'different-device';
+  await relay.restore(true);
+  assert.equal(starts.length, 1);
+  relay.forget();
+  assert.equal(saved, null);
+});
+
 test('Tailscale diagnostics distinguish direct UDP, peer relay and DERP', () => {
   assert.equal(parsePingRoute('pong from host (100.64.1.1) via DERP(sfo) in 20ms'), 'derp');
   assert.equal(parsePingRoute('pong from host (100.64.1.1) via peer-relay(192.0.2.1:7777:vni:2) in 15ms'), 'peer-relay');
   assert.equal(parsePingRoute('pong from host (100.64.1.1) via [2001:db8::1]:41641 in 5ms'), 'direct');
   assert.equal(parsePingRoute('pong from host (100.64.1.1) via 192.0.2.1:41641 in 5ms'), 'direct');
   assert.equal(parsePingRoute('ping timed out'), 'unknown');
+});
+
+test('shared login coalesces both scan requests and requires host approval for a new account', async () => {
+  let stored = { cookieHeader: 'synthetic-initial', user: { ID: 'first', Name: 'Synthetic account' } };
+  let issuances = 0;
+  let checks = 0;
+  let simulateOffline = false;
+  const session = new CampusSession({
+    credentials: {
+      load: () => stored,
+      save: (cookieHeader, user, accountEpoch) => { stored = { cookieHeader, user, accountEpoch }; },
+      clear: () => { stored = null; },
+    },
+    getBindingKey: () => 'synthetic-key',
+    createDirectClient: () => ({
+      createGuid: async () => { issuances += 1; return { guid: 'synthetic-qr' }; },
+      pollLogin: async () => ({ status: 'Success' }),
+      whoami: async () => {
+        checks += 1;
+        if (simulateOffline) throw new Error('Synthetic network failure');
+        return { ID: 'second', Name: 'Alternate synthetic account' };
+      },
+      hasAuthCookie: () => true,
+      getCookieHeader: () => 'synthetic-after-scan',
+    }),
+  });
+  const originalScope = session.state().scope;
+  const [local, remote] = await Promise.all([session.startQr(), session.startQr()]);
+  assert.equal(issuances, 1);
+  assert.deepEqual(local, remote);
+  const states = await Promise.all([session.pollQr(local.guid), session.pollQr(remote.guid)]);
+  assert(states.every(value => value.status === 'WaitingHostApproval'));
+  assert.equal(checks, 1);
+  assert.equal(session.state().scope, originalScope);
+  session.decideAccount(true);
+  assert.notEqual(session.state().scope, originalScope);
+  assert.deepEqual(session.state().user, { Name: 'Alternate synthetic account' });
+  session.lastActivity = Date.now() - IDLE_INTERVAL + 10_000;
+  await session.keepAlive();
+  assert.equal(checks, 1);
+  session.lastActivity = Date.now() - IDLE_INTERVAL - 10_000;
+  simulateOffline = true;
+  await assert.rejects(session.keepAlive());
+  assert.ok(stored);
+  await session.keepAlive();
+  assert.equal(checks, 2);
+  await assert.rejects(session.withSession(() => { throw new SessionExpired(); }), SessionExpired);
+  assert.equal(session.state().user, null);
+});
+
+test('versioned control and opaque media share the authenticated TLS listener', async (t) => {
+  const key = randomBytes(32);
+  const localIp = '127.0.0.1';
+  const peerIp = localIp;
+  const token = 'a'.repeat(32);
+  const host = await startRelay({
+    localIp, peerIp, key, port: 0,
+    control: {
+      call: async (op) => {
+        assert.equal(op, 'state');
+        return { version: 2, user: { Name: 'Synthetic account' } };
+      },
+      media: async (id, options) => {
+        assert.equal(id, token);
+        assert.equal(options.headers.range, 'bytes=0-2');
+        const response = Readable.from(['abc']);
+        response.statusCode = 206;
+        response.headers = { 'content-range': 'bytes 0-2/3', 'set-cookie': 'synthetic', location: 'https://example.invalid/' };
+        return { response };
+      },
+    },
+  });
+  const client = new RelayClient({ localIp, peerIp, key, port: host.port });
+  t.after(() => { client.close(); host.stop(); });
+  assert.deepEqual(await client.call('state'), { version: 2, user: { Name: 'Synthetic account' } });
+  const response = await rawRequest(`${MEDIA_ORIGIN}/${token}`, { relay: client, headers: { Range: 'bytes=0-2' } });
+  assert.equal(response.statusCode, 206);
+  assert.equal(response.headers['set-cookie'], undefined);
+  assert.equal(response.headers.location, undefined);
+  assert.equal(response.body.toString(), 'abc');
+});
+
+test('campus AI deduplicates submissions, scopes jobs and imports the result once', { timeout: 8000 }, async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'buct-campus-ai-'));
+  const hostDb = await createContentRepository({ dataDir: path.join(root, 'host') });
+  const clientDb = await createContentRepository({ dataDir: path.join(root, 'client') });
+  const scopes = ['a'.repeat(32), 'b'.repeat(32)];
+  let executions = 0;
+  let imported = 0;
+  const host = new CampusAiHost({
+    repository: hostDb, root, authorize: async () => {},
+    execute: async (input, signal) => {
+      executions += 1;
+      if (input.kind === 'transcribe') {
+        await new Promise(resolve => {
+          if (signal.aborted) resolve();
+          else signal.addEventListener('abort', resolve, { once: true });
+        });
+        signal.throwIfAborted();
+      }
+      return { files: new Map(), payload: { kind: 'summarize', items: [{ result: { overview: 'synthetic', filePath: 'private-local-path' } }] } };
+    },
+  });
+  const relay = {
+    shared: true, state: { scope: scopes[0] },
+    async call(op, payload) {
+      if (op === 'ai-submit') return host.submit(scopes[0], payload);
+      if (op === 'ai-status') return host.status(scopes[0], payload.id);
+      if (op === 'ai-result') return host.result(scopes[0], payload.id);
+    if (op === 'ai-cancel') return host.cancel(scopes[0], payload.id);
+    },
+  };
+  const client = new CampusAiClient({
+    repository: clientDb, root, getRelay: () => relay, onUpdate: () => {},
+    importResult: async bundle => {
+      assert.deepEqual(bundle.items[0].result, { overview: 'synthetic' });
+      imported += 1;
+    },
+  });
+  try {
+    const input = { kind: 'summarize', lectureIds: ['1'.repeat(32)] };
+    const row = await client.submit(input);
+    const duplicate = await host.submit(scopes[0], { ...input, submitId: row.id });
+    assert.equal(duplicate.id, row.payload.remoteId);
+    await assert.rejects(host.status(scopes[1], duplicate.id), { code: 'CAMPUS_AI_NOT_FOUND' });
+    await host.active?.promise;
+    await client.sync();
+    await client.sync();
+    assert.equal(executions, 1);
+    assert.equal(imported, 1);
+    assert.equal((await client.list())[0].state, 'complete');
+    const cancellation = await client.submit({ kind: 'transcribe', lectureIds: ['2'.repeat(32)] });
+    while (!host.active?.id) await new Promise(resolve => setTimeout(resolve, 2));
+    await client.cancel(cancellation.id);
+    await host.active?.promise;
+    assert.equal((await host.status(scopes[0], cancellation.payload.remoteId)).state, 'cancelled');
+  } finally {
+    await host.stop();
+    await Promise.all([hostDb.close(), clientDb.close()]);
+    if (path.dirname(path.resolve(root)) === path.resolve(os.tmpdir())) {
+      await rm(root, { recursive: true, force: true, maxRetries: 3 });
+    }
+  }
 });

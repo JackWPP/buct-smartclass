@@ -362,6 +362,10 @@ function App({ initial, snapshot, account, online, refresh, initialTheme }) {
     if (expired) update({ account: null, online: false })
     else if (user) update({ account: userName(user) })
   }), [])
+  useEffect(() => api?.onCampusRelayState?.(({ shared, connected, user }) => {
+    if (!shared || !connected) return
+    update({ account: userName(user) || null, ...(!user ? { online: false } : {}) })
+  }), [])
 
   async function sync() {
     panelTo('')
@@ -2087,12 +2091,22 @@ function TasksPage() {
   const [creating, setCreating] = useState(false)
   const [cleaning, setCleaning] = useState(false)
   const [expandedJob, setExpandedJob] = useState(null)
+  const [campusJobs, setCampusJobs] = useState([])
 
   useEffect(() => {
     refreshStorage()
     refreshPipeline()
     refreshDownloads()
   }, [refreshStorage, refreshPipeline, refreshDownloads])
+
+  useEffect(() => {
+    if (!api?.listCampusAiJobs) return
+    let mounted = true
+    const refresh = () => api.listCampusAiJobs().then((jobs) => { if (mounted) setCampusJobs(jobs) }).catch(() => {})
+    refresh()
+    const off = api.onCampusAiUpdate?.(refresh)
+    return () => { mounted = false; off?.() }
+  }, [])
 
   const cache = storage?.cache || {}
   const releaseAfter = Boolean(storage?.releaseChunksAfterExport)
@@ -2181,6 +2195,31 @@ function TasksPage() {
         </div>
       </div>
 
+      {campusJobs.length > 0 && (
+        <section className="queueSection">
+          <div className="sectionHead"><h3>校园主机 AI 任务</h3></div>
+          <div className="taskList">
+            {campusJobs.map((job) => (
+              <article className="taskCard" key={job.id}>
+                <div className="taskMeta">
+                  <div>
+                    <b>{job.name}</b>
+                    <small>{job.error || (job.stage === 'syncing' ? '正在保存本机副本' :
+                      job.state === 'complete' ? '已保存，可离线使用' :
+                        JOB_STATUS_LABELS[job.state] || job.state)}</small>
+                  </div>
+                  <span className="num">{Math.round((job.progress || 0) * 100)}%</span>
+                </div>
+                {['queued', 'running'].includes(job.state) && (
+                  <div className="taskActions">
+                    <button className="pillBtn mini" onClick={() => runAction(() => api.cancelCampusAiJob(job.id))}>取消</button>
+                  </div>
+                )}
+              </article>
+            ))}
+          </div>
+        </section>
+      )}
       <section className="storageStrip" aria-label="磁盘占用与缓存设置">
         <div className="storageCard">
           <span className="storageLabel">

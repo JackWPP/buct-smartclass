@@ -14,6 +14,10 @@ export function Synthesize({ meeting, semesterStartDate, compact = false, label,
   async function submit() {
     try {
       const result = await api.synthesizeKnowledge({ scopeType, lectureIds, semesterStartDate })
+      if (result.queued) {
+        notify('已提交校园主机，进度可在「任务与缓存」查看')
+        return
+      }
       if (location.hash === '#/vault' || location.hash.startsWith('#/vault/')) go('vault/' + result.id)
     } catch (error) { notify(apiErrorText(error, '整理失败，请先生成转写或添加课堂笔记')) }
   }

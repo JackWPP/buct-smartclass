@@ -375,7 +375,9 @@ function chooseTracks(segments, mode = 'auto') {
 
 function normalizeNetworkError(error) {
   if (error instanceof SmartClassError || (error && error.name === 'PauseRequested')) return error;
-  return new NetworkError(`网络请求失败：${error.message}`);
+  const failure = new NetworkError(`网络请求失败：${error.message}`);
+  failure.transportCode = error.code;
+  return failure;
 }
 
 function openRequest(target, options = {}) {

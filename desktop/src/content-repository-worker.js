@@ -957,7 +957,7 @@ const methods = {
       SET state = 'interrupted',
           error = COALESCE(error, '进程异常退出，任务已中断'),
           updated_at = ?
-      WHERE state = 'running'
+      WHERE state = 'running' AND kind <> 'campus-ai-client'
     `).run(now);
     return { recovered: Number(result.changes) || 0 };
   },

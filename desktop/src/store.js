@@ -2,6 +2,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { randomUUID } = require('node:crypto');
 
 class JsonStore {
   constructor(filePath, fallbackFactory) {
@@ -83,11 +84,12 @@ class CredentialStore {
     fs.mkdirSync(directory, { recursive: true });
   }
 
-  save(cookieHeader, user) {
+  save(cookieHeader, user, accountEpoch) {
     if (!this.safeStorage.isEncryptionAvailable()) {
       throw new Error('系统安全存储不可用，无法安全保存登录凭据。请解锁系统安全存储后重试。');
     }
-    const payload = JSON.stringify({ cookieHeader, user, savedAt: new Date().toISOString() });
+    const epoch = accountEpoch === undefined ? this.load()?.accountEpoch : accountEpoch;
+    const payload = JSON.stringify({ cookieHeader, user, accountEpoch: epoch || randomUUID(), savedAt: new Date().toISOString() });
     const encrypted = this.safeStorage.encryptString(payload);
     const filePayload = `enc:${encrypted.toString('base64')}`;
     const tmp = `${this.filePath}.tmp`;
