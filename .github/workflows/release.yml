@@ -467,6 +467,9 @@ jobs:
           npm --prefix desktop/course-library ci
           npm --prefix desktop/course-library run build
 
+      - name: Fetch macOS arm64 FFmpeg/FFprobe media tools
+        run: sh scripts/fetch-mac-media-tools.sh
+
       - name: Install desktop dependencies and run tests
         run: |
           npm --prefix desktop ci
@@ -486,7 +489,6 @@ jobs:
         run: |
           set -euo pipefail
           echo "Building macOS arm64 with Developer ID signing (notarize=$MACOS_NOTARIZE)"
-          sh scripts/fetch-mac-media-tools.sh
           EXTRA_ARGS=(
             "--mac" "--arm64" "--publish" "never"
             "-c.forceCodeSigning=true"
@@ -504,7 +506,6 @@ jobs:
         run: |
           set -euo pipefail
           echo "No macOS Developer ID secrets configured; building with ad-hoc signature (-)."
-          sh scripts/fetch-mac-media-tools.sh
           (cd desktop && npx electron-builder --mac --arm64 --publish never -c.mac.identity=-)
 
       - name: Verify macOS arm64 package, runtime smoke check & checksums
