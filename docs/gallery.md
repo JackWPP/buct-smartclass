@@ -1,8 +1,14 @@
-# 产品图库 · Paper & Ink（v0.7.0）
+# 产品图库 · Paper & Ink（v0.8.0）
 
 [← 返回项目主页](../README.md) · [用户指南](user-guide.md) · [分享文案](promo.md)
 
-本版图库基于 **BUCT SmartClass v0.7.0** 真实 React 暖纸墨韵（Paper & Ink）桌面界面、`buct-sc` Node CLI 与内置 `buct-sc mcp` stdio JSON-RPC 2.0 Server 实录生成。课程名称、教师字段、教室、日期、进度、笔记、自测、任务与示意人物均为隔离合成内容；**不含**真实校园账号、Cookie、学号、真实姓名、二维码或私有课堂画面。
+本版图库基于 **BUCT SmartClass v0.8.0** 真实 React 暖纸墨韵（Paper & Ink）桌面界面、`buct-sc` Node CLI 与内置 `buct-sc mcp` stdio JSON-RPC 2.0 Server 实录生成。课程名称、教师字段、教室、日期、进度、笔记、自测、任务与示意人物均为隔离合成内容；**不含**真实校园账号、Cookie、学号、真实姓名、二维码或私有课堂画面。
+
+## 双机绑定
+
+![双机绑定面板，显示合成共享会话与 P2P 直连状态](assets/promo/sources/pairing.png)
+
+在「偏好与设置 → 双机绑定」查看配对与共享会话状态，或探测到校园主机的连接路径。图中的地址与状态均为合成演示。
 
 ---
 

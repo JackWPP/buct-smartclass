@@ -2,15 +2,15 @@
   <img src="docs/assets/icon.png" width="84" alt="Classroom Recast 纸墨标识">
   <h1>BUCT 智慧课堂 · Classroom Recast</h1>
   <p><strong>把课堂录播，读成自己的知识。</strong></p>
-  <p>7 天智能课表 · 板书+PPT 双画面 · 97.6% 省流纯音频转写 · PI 一次课知识库 · Node CLI + 内置 MCP</p>
+  <p>Tailscale 双机绑定 · 校园主机 AI · 7 天智能课表 · 双画面播放 · PI 知识库 · Node CLI + 内置 MCP</p>
   <p>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.0-466A0A.svg" alt="License: MITNC-1.0"></a>
-    <a href="https://github.com/JackWPP/buct-smartclass/releases/latest"><img src="https://img.shields.io/badge/Release-v0.7.0-141513.svg" alt="Latest release v0.7.0"></a>
+    <a href="https://github.com/JackWPP/buct-smartclass/releases/tag/v0.8.0"><img src="https://img.shields.io/badge/Release-v0.8.0-141513.svg" alt="Release v0.8.0"></a>
     <a href="#下载与安装"><img src="https://img.shields.io/badge/Desktop-Windows%20x64%20%7C%20macOS%20arm64-8BC41C.svg" alt="Windows x64 and macOS arm64 desktop"></a>
     <a href="cli/"><img src="https://img.shields.io/badge/CLI%20%2B%20MCP-Node%2022.5%2B%20%7C%20Python%203.10%2B-71736E.svg" alt="Node CLI, MCP Server, and Python CLI"></a>
   </p>
   <p>
-    <a href="https://github.com/JackWPP/buct-smartclass/releases/latest"><strong>下载 v0.7.0 最新版本</strong></a> ·
+    <a href="https://github.com/JackWPP/buct-smartclass/releases/tag/v0.8.0"><strong>下载 v0.8.0</strong></a> ·
     <a href="docs/user-guide.md">用户指南</a> ·
     <a href="docs/cli.md">CLI 手册</a> ·
     <a href="docs/gallery.md">产品图库</a> ·
@@ -19,20 +19,22 @@
   </p>
 </div>
 
-![Classroom Recast v0.7.0 纸墨学习工作台：7 天课表、双画面对照、97.6% 省流纯音频转写、PI 一次课知识库与内置 MCP](docs/assets/promo/readme-banner.jpg)
+![Classroom Recast v0.8.0 纸墨学习工作台：7 天课表、双画面对照、97.6% 省流纯音频转写、PI 一次课知识库与内置 MCP](docs/assets/promo/readme-banner.jpg)
 
 <div align="center"><sub>真实纸墨桌面界面 + 合成课程与复习内容；不含账号、Cookie、学号、真实姓名或真实人物。</sub></div>
 
 > 独立第三方项目，与北京化工大学、BUCT 智慧课堂平台及其运营方无隶属或官方背书关系。仅用于你有权访问的课程与个人学习。
 
-## v0.7.0 核心特性一览
+## v0.8.0 核心特性一览
 
 Classroom Recast 不只是录播下载器。它把**周课表找课、板书+PPT 双视角播放、纯音频省流转写、PI Agent 一次课讲义合成、五页签复习与 Agent 知识库导出**统一在同一套暖纸墨韵（Paper & Ink）本地工作台中：
 
-![Classroom Recast v0.7.0 四大核心视图：7 天智能课表、板书+PPT 双画面同步、PI Agent 一次课知识库、Node CLI + 内置 MCP](docs/assets/promo/readme-feature-grid.png)
+![Classroom Recast v0.8.0 四大核心视图：7 天智能课表、板书+PPT 双画面同步、PI Agent 一次课知识库、Node CLI + 内置 MCP](docs/assets/promo/readme-feature-grid.png)
 
-| 学习动作 | 在 v0.7.0 里怎么完成 |
+| 学习动作 | 在 v0.8.0 里怎么完成 |
 |---|---|
+| **校外继续看课** | 通过 Tailscale 双机绑定使用校园电脑的共享登录和网络，任一端可扫码，重启后恢复配对 |
+| **把 AI 交给校园主机** | 可在设置中选择校园主机执行转写、摘要、知识库生成，客户端自动保存可离线导出的成果副本 |
 | **按周课表一眼找课** | `#/timetable` 7 天智能课表按周次与节次将连堂 2–3 节自动合并为**一次课（Class Meeting）**，卡片直达连播、整次课下载与一键 PI 总结 |
 | **板书 + PPT 同步对照** | 毫秒级同步课件录屏（VGA）与教师黑板（Video1），支持**并排对照**、**画中画 PiP**、**主副视角一键互换**、倍速与 A/B 难点循环快捷键 |
 | **省流 97.6% 免下载转写** | 独创 `/stream-audio/` 虚拟纯音频流，仅拉取 MP4 `moov` 与 AAC 音轨（**~17 MB 替代 734 MB 录播**），零 MP4 缓存落盘，12 课时通宵队列稳态跑完 |
@@ -40,11 +42,17 @@ Classroom Recast 不只是录播下载器。它把**周课表找课、板书+PPT
 | **五页签核验与四格式导出** | AI 导读、笔记与截图、可搜索逐字稿、交互思维导图、自测与问答共享时间轴；点击 `T…` / `F…` 锚点直跳原课精确秒数，一键导出 Markdown / Obsidian / JSON / ZIP |
 | **协议兼容与稳定续传** | Node 与 Python 双端内置**二教 C/D 楼 `ResourceMode: 1+0` 重复分段去重**、HTTP Range 断点续传与签名过期自动重解析 |
 
+## 双机绑定与校园主机 AI
+
+两台电脑启动 Tailscale 后，在校内电脑的「偏好与设置 → 双机绑定」开启中转，再在校外电脑输入绑定码。校外端可使用共享会话同步课程、播放录播，并探测 P2P 直连路径。应用支持后台保活，配对使用系统安全存储持久化。 [双机绑定操作指南](docs/tailscale-pairing.md)
+
+![双机绑定面板演示，显示共享会话和 P2P 直连状态](docs/assets/promo/sources/pairing.png)
+
 ## 纯音频零缓存流水线（实测省流 97.6%）
 
-传统转写必须先下载数百 MB 整课 MP4；`v0.7.0` 通过本地虚拟流代理直接从远端录播按需提取音轨与关键帧，把磁盘占用和校园网流量降到极低：
+传统转写必须先下载数百 MB 整课 MP4；`v0.8.0` 通过本地虚拟流代理直接从远端录播按需提取音轨与关键帧，把磁盘占用和校园网流量降到极低：
 
-![v0.7.0 纯音频零缓存架构：734 MB 录播到 17 MB 纯音频直取、SenseVoice/TinyASR 多核本地转写、PI Agent 一次课讲义与 Obsidian/ZIP/MCP 输出](docs/assets/promo/readme-architecture-v07.png)
+![v0.8.0 纯音频零缓存架构：734 MB 录播到 17 MB 纯音频直取、SenseVoice/TinyASR 多核本地转写、PI Agent 一次课讲义与 Obsidian/ZIP/MCP 输出](docs/assets/promo/readme-architecture-v07.png)
 
 ### 五页签 AI 学习工作台与 PI 知识库
 
@@ -58,7 +66,7 @@ Classroom Recast 不只是录播下载器。它把**周课表找课、板书+PPT
 
 ## Agent-native 开放知识库（Node CLI + 内置 MCP）
 
-学习成果不只留在播放器里。外部 AI 助手（Claude Desktop / Cursor / Codex / OpenCode）可直接通过**可安装 Node CLI（`buct-sc`）**、**内置 stdio JSON-RPC 2.0 MCP Server（`buct-sc mcp`，9 工具 + 3 本地资源）**或 Python CLI 访问本地知识库：
+外部 AI 助手可通过**可安装 Node CLI（`buct-sc`）**、**内置 stdio JSON-RPC 2.0 MCP Server（`buct-sc mcp`，9 工具 + 3 本地资源）**或 Python CLI 访问本地知识库：
 
 ```bash
 # 安装 Node CLI（Node >= 22.5，含终端扫码、课表聚合与内置 MCP Server）
@@ -71,7 +79,7 @@ buct-sc timetable --json
 buct-sc study list --json
 buct-sc study export <lectureId> --format obsidian -o lesson.md
 
-# 输出可直接粘贴到 Claude / Cursor / Codex / OpenCode 的 MCP 配置并启动服务
+# 输出可直接粘贴到 MCP 客户端的配置并启动服务
 buct-sc mcp config --json
 buct-sc mcp
 ```
@@ -82,19 +90,19 @@ buct-sc mcp
 
 ## 下载与安装
 
-在 **[GitHub Releases（v0.7.0 Latest）](https://github.com/JackWPP/buct-smartclass/releases/latest)** 按系统与架构下载。Windows x64 与 macOS arm64 均由 GitHub Actions 自动构建并附带统一 `SHA256SUMS_v0.7.0.txt` 与 Build Provenance 溯源证明：
+在 **[GitHub Releases（v0.8.0）](https://github.com/JackWPP/buct-smartclass/releases/tag/v0.8.0)** 按系统与架构下载。Windows x64 与 macOS arm64 均由 GitHub Actions 自动构建并附带统一 `SHA256SUMS_v0.8.0.txt` 与 Build Provenance 溯源证明：
 
 | 入口 | 适用系统 | 发布文件 / 安装方式 | 说明 |
 |---|---|---|---|
-| **Windows NSIS 安装包** | Windows 10/11 x64 | `BUCT-SmartClass-0.7.0-win-x64-setup.exe` | 推荐常规安装；可自定义目录并创建开始菜单/桌面快捷方式 |
-| **Windows Portable EXE** | Windows 10/11 x64 | `BUCT-SmartClass-0.7.0-portable.exe` | 单文件免安装；TEMP 受限时改用绿色 ZIP |
-| **Windows 绿色 ZIP** | Windows 10/11 x64 | `BUCT-SmartClass-0.7.0-win-x64.zip` | 解压即用，不依赖系统 TEMP 解包 |
-| **macOS Apple Silicon** | macOS 13+ arm64 | `BUCT-SmartClass-0.7.0-macOS-arm64.dmg` / `.zip` | CI 自动构建，内置固定 SHA-256 的 arm64 FFmpeg 9.1 与 `SOURCE-OFFER.txt`；默认 ad-hoc 签名、未公证 |
+| **Windows NSIS 安装包** | Windows 10/11 x64 | `BUCT-SmartClass-0.8.0-win-x64-setup.exe` | 推荐常规安装；可自定义目录并创建开始菜单/桌面快捷方式 |
+| **Windows Portable EXE** | Windows 10/11 x64 | `BUCT-SmartClass-0.8.0-portable.exe` | 单文件免安装；TEMP 受限时改用绿色 ZIP |
+| **Windows 绿色 ZIP** | Windows 10/11 x64 | `BUCT-SmartClass-0.8.0-win-x64.zip` | 解压即用，不依赖系统 TEMP 解包 |
+| **macOS Apple Silicon** | macOS 13+ arm64 | `BUCT-SmartClass-0.8.0-macOS-arm64.dmg` / `.zip` | CI 自动构建，内置固定 SHA-256 的 arm64 FFmpeg 9.1 与 `SOURCE-OFFER.txt`；默认 ad-hoc 签名、未公证 |
 | **Node CLI + 内置 MCP** | Windows / macOS / Linux | `cli/`（Node >= 22.5）+ `install-node-cli.ps1` / `install-node-cli.sh` | 提供 `buct-sc` 命令与内置 9 工具 / 3 资源 stdio MCP Server |
-| **Python 零依赖 CLI** | Windows / macOS / Linux | `buct_smartclass-0.7.0-py3-none-any.whl` / `uv sync --locked` | Python 3.10+ 零第三方运行时依赖；支持 `sc.cmd` / `./sc` |
+| **Python 零依赖 CLI** | Windows / macOS / Linux | `buct_smartclass-0.8.0-py3-none-any.whl` / `uv sync --locked` | Python 3.10+ 零第三方运行时依赖；支持 `sc.cmd` / `./sc` |
 | **Agent Skill** | 支持 Agent Skills 的客户端 | `skills/buct-smartclass/` | 通过 CLI 只读查询与导出本地学习成果 |
 
-下载时请核对同名 `.sha256` 或统一 `SHA256SUMS_v0.7.0.txt`。未配置商业代码签名证书的 Windows 构建可能出现 SmartScreen 提示；macOS Apple Silicon 未公证版本的 Gatekeeper 放行步骤见 **[用户指南](docs/user-guide.md)**。
+下载时请核对同名 `.sha256` 或统一 `SHA256SUMS_v0.8.0.txt`。未配置商业代码签名证书的 Windows 构建可能出现 SmartScreen 提示；macOS Apple Silicon 未公证版本的 Gatekeeper 放行步骤见 **[用户指南](docs/user-guide.md)**。
 
 ### 桌面端三步上手
 
@@ -131,7 +139,7 @@ uv run --frozen buct-smartclass login
 uv run --frozen buct-smartclass courses --search "数据结构"
 
 # 从 Release wheel 安装
-python -m pip install buct_smartclass-0.7.0-py3-none-any.whl
+python -m pip install buct_smartclass-0.8.0-py3-none-any.whl
 buct-smartclass --version
 ```
 
@@ -175,7 +183,7 @@ CLI 多段合并需要 PATH 中的 `ffmpeg` / `ffprobe`；单段下载与解析�
 | 文档 | 内容 |
 |---|---|
 | **[产品图库](docs/gallery.md)** | 14 张纸墨界面与 CLI/MCP 源图、2 张定制插画与 13 张宣传成品清单 |
-| **[分享文案](docs/promo.md)** | v0.7.0 八页小红书完整发布包、朋友圈文案与 README 视觉预览 |
+| **[分享文案](docs/promo.md)** | v0.8.0 八页小红书完整发布包、朋友圈文案与 README 视觉预览 |
 | **[用户指南](docs/user-guide.md)** | 安装、扫码、WebVPN、周课表、双画面、转写与 macOS 放行指南 |
 | **[双机绑定](docs/tailscale-pairing.md)** | 校园电脑中转、Tailscale 配对与 P2P 直连诊断 |
 | **[AI 视频总结](docs/video-summary.md)** | 纯音频直取、SenseVoice/TinyASR、VideoAgent 抽帧与 PI Agent 讲义 |

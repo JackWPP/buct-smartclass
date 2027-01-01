@@ -8,6 +8,7 @@ import { createRequire } from 'node:module';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const requireDesktop = createRequire(path.join(root, 'desktop', 'package.json'));
+const { resolveBinary } = requireDesktop('./src/download-manager');
 const buildDir = path.join(root, 'desktop', 'build', 'promo-cli');
 const dataDir = path.join(buildDir, 'data');
 const vaultDir = path.join(dataDir, 'vault');
@@ -31,6 +32,8 @@ function sanitizeText(text) {
     [vaultDir.replaceAll('\\', '/'), '<demo-data>/vault'],
     [dataDir, '<demo-data>'],
     [dataDir.replaceAll('\\', '/'), '<demo-data>'],
+    [process.execPath, '<node>'],
+    [process.execPath.replaceAll('\\', '/'), '<node>'],
     [root, '<repo>'],
     [root.replaceAll('\\', '/'), '<repo>'],
   ];
@@ -84,7 +87,7 @@ async function prepareAndRunRealCli() {
   }
 
   // 1. Seed summaries.json via real SummaryService
-  const service = new SummaryService({ dataDir, ffmpegPath: requireDesktop('ffmpeg-static') });
+  const service = new SummaryService({ dataDir, ffmpegPath: resolveBinary('ffmpeg') });
   service.cache[courseId] = {
     result,
     evidenceFiles: {
@@ -210,7 +213,7 @@ async function prepareAndRunRealCli() {
       jsonrpc: '2.0',
       id: 1,
       method: 'initialize',
-      params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'agent-client', version: '0.7.0' } },
+      params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'agent-client', version: '1.0.0' } },
     },
     { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} },
     { jsonrpc: '2.0', id: 3, method: 'resources/list', params: {} },
@@ -231,7 +234,7 @@ async function prepareAndRunRealCli() {
 
   const listData = JSON.parse(listRaw);
   const exportData = JSON.parse(exportRaw);
-  const mcpConfigData = JSON.parse(mcpConfigRaw);
+  const mcpConfigData = JSON.parse(mcpConfigRaw, (_key, value) => typeof value === 'string' ? sanitizeText(value) : value);
 
   const initResp = rpcResponses.find((r) => r.id === 1)?.result;
   const toolsResp = rpcResponses.find((r) => r.id === 2)?.result;
@@ -320,7 +323,7 @@ function buildCliHtml(data) {
   <div class="shell">
     <header class="bar">
       <div class="dots"><span class="dot on"></span><span class="dot"></span><span class="dot"></span></div>
-      <span class="title">buct-sc v0.7.0 · Node CLI &amp; Local Study Vault</span>
+      <span class="title">buct-sc · Node CLI &amp; Local Study Vault</span>
       <span class="badge">REAL CLI OUTPUT · OBSIDIAN · MCP</span>
     </header>
     <main class="grid">
@@ -418,7 +421,7 @@ function buildMcpHtml(data) {
     <header class="bar">
       <div class="dots"><span class="dot on"></span><span class="dot"></span><span class="dot"></span></div>
       <span class="title">buct-sc mcp · Built-in stdio JSON-RPC 2.0 Server</span>
-      <span class="badge">${tools.length} TOOLS · ${resources.length} RESOURCES · CLAUDE / CODEX / CURSOR</span>
+      <span class="badge">${tools.length} TOOLS · ${resources.length} RESOURCES · STDIO MCP</span>
     </header>
     <main class="grid">
       <section class="col">
