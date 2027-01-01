@@ -952,12 +952,17 @@ const methods = {
   },
   recoverStaleAiJobs() {
     const now = nowIso();
+    stmt(`
+      UPDATE ai_jobs
+      SET state = 'queued', stage = 'queued', progress = 0, error = NULL, updated_at = ?
+      WHERE state IN ('running', 'interrupted') AND kind = 'campus-ai-host'
+    `).run(now);
     const result = stmt(`
       UPDATE ai_jobs
       SET state = 'interrupted',
           error = COALESCE(error, '进程异常退出，任务已中断'),
           updated_at = ?
-      WHERE state = 'running' AND kind <> 'campus-ai-client'
+      WHERE state = 'running' AND kind NOT IN ('campus-ai-client', 'campus-ai-host')
     `).run(now);
     return { recovered: Number(result.changes) || 0 };
   },

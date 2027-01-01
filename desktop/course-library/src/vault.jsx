@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { api, apiErrorText, courses, findLectureLocation } from './library.js'
 import { useApp, Modal, time } from './common.jsx'
-import { FolderOpen, Sparkles, Trash2, Search } from './icons.jsx'
+import { ArrowLeft, FolderOpen, Sparkles, Trash2, Search } from './icons.jsx'
 
 const scopeNames = { meeting: '一次课', session: '一次课', week: '按周', course: '整门课', day: '按天', unit: '单元' }
 const labels = { course: '课程', note: '个人笔记', transcript: '逐字稿与摘要', summary: '逐字稿与摘要', knowledge: '本地知识库' }
@@ -205,7 +205,7 @@ function Reader({ row }) {
 }
 
 export function Vault({ docId }) {
-  const { go, notify, knowledgeVersion } = useApp()
+  const { go, back, notify, knowledgeVersion } = useApp()
   const [q, query] = useState('')
   const [course, choose] = useState('')
   const [scope, filter] = useState('')
@@ -213,13 +213,6 @@ export function Vault({ docId }) {
   const [row, show] = useState()
   const [connect, toggle] = useState(false)
   const [loading, load] = useState(true)
-  useEffect(() => {
-    if (docId) {
-      query('')
-      choose('')
-      filter('')
-    }
-  }, [docId])
   useEffect(() => {
     let live = true
     load(true)
@@ -234,7 +227,7 @@ export function Vault({ docId }) {
   }, [q, knowledgeVersion])
   const matches = rows.filter(r => (!course || course === r.courseKey) &&
     (!scope || scope === r.scopeType || (scope === 'meeting' && r.scopeType === 'session')))
-  const id = matches.find(r => r.id === docId)?.id || matches[0]?.id
+  const id = docId
   useEffect(() => {
     let live = true
     show(null)
@@ -243,6 +236,7 @@ export function Vault({ docId }) {
       if (live) show(doc)
     }).catch(e => {
       if (live) {
+        show(undefined)
         list(old => old.filter(r => r.id !== id))
         notify(apiErrorText(e))
       }
@@ -254,7 +248,7 @@ export function Vault({ docId }) {
     try {
       await api.deleteKnowledge(row.id)
       list(rows.filter(item => item.id !== row.id))
-      go('vault')
+      back('vault', { onlyFrom: 'vault' })
     } catch (e) { notify(apiErrorText(e)) }
   }
   const selectedCourse = courses.find(c => c.id === course)
@@ -267,7 +261,7 @@ export function Vault({ docId }) {
         <button className="inkPill" onClick={() => api.openVault().catch(e => notify(apiErrorText(e)))}><FolderOpen />打开 Markdown 知识库目录</button>
         <button className="inkPill" onClick={() => toggle(true)}>查看并复制 Agent MCP 配置</button>
       </header>
-      <div className="vaultColumns">
+      <div className={'vaultColumns' + (docId ? ' reading' : '')}>
         <aside>
           <input aria-label="搜索知识库" placeholder="搜索标题、公式或术语" value={q} onChange={e => query(e.target.value)} />
           <div className="vaultFilters">
@@ -282,13 +276,18 @@ export function Vault({ docId }) {
           </div>
           {selectedCourse && <CourseSynthesis key={course} course={selectedCourse} />}
           <div className="vaultDocuments">
-          {matches.map(item => <button key={item.id} aria-current={item.id === id} onClick={() => go('vault/' + item.id)}>
+          {matches.map(item => <button key={item.id} aria-current={item.id === id}
+            onClick={() => go('vault/' + item.id, { replace: Boolean(docId) })}>
             <small>{scopeNames[item.scopeType]} · {item.dateRange?.start}</small><b>{item.title}</b>
           </button>)}
           </div>
         </aside>
-        {row ? <div><button className="vaultRemove" onClick={remove}><Trash2 />移出索引</button><Reader row={row} /></div>
-          : <p>{loading || id ? '正在读取…' : rows.length || q ? '没有匹配的讲义' : '在课程表或课程目录里选择「PI 体系化总结」，将课堂转写、笔记与板书整理成讲义。'}</p>}
+        {docId && <div className="vaultReading">
+          <button type="button" className="pillBtn mini" onClick={() => back('vault', { onlyFrom: 'vault' })}><ArrowLeft /> 返回讲义列表</button>
+          {row ? <><button className="vaultRemove" onClick={remove}><Trash2 />移出索引</button><Reader row={row} /></>
+            : <p>{row === null ? '正在读取…' : '讲义无法打开'}</p>}
+        </div>}
+        {!docId && <p>{loading ? '正在读取…' : matches.length ? '选择一篇讲义开始阅读' : rows.length || q ? '没有匹配的讲义' : '在课程表或课程目录里选择「PI 体系化总结」生成讲义。'}</p>}
       </div>
       {connect && <AgentConnect close={() => toggle(false)} />}
     </div>

@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useRef, useState } from 'react'
 import { motion } from 'motion/react'
-import { Check, Bookmark, BookOpen, ArrowRight, X } from './icons.jsx'
+import { Check, Bookmark, BookOpen, ArrowLeft, ArrowRight, X } from './icons.jsx'
 import * as Menu from '@radix-ui/react-dropdown-menu'
 import * as Dialog from '@radix-ui/react-dialog'
 export { ctx, useApp, progress, getID, pad, time, formatDuration, formatBytes, Pop, Choice, Star, Empty, Modal }
@@ -117,7 +117,7 @@ function Star({ c, text = false }) {
     </motion.button>
   )
 }
-function Modal({ title, close, children, cls = '' }) {
+function Modal({ title, close, back, children, cls = '' }) {
   return (
     <Dialog.Root open onOpenChange={(v) => !v && close()}>
       <Dialog.Portal>
@@ -134,6 +134,7 @@ function Modal({ title, close, children, cls = '' }) {
           className={'dialog ' + cls}
         >
           <div className="modalhead">
+            {back && <button type="button" className="pillBtn mini" onClick={back}><ArrowLeft /> 返回</button>}
             <Dialog.Title>{title}</Dialog.Title>
             <Dialog.Close className="icon" aria-label="关闭">
               <X />

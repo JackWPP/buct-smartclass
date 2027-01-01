@@ -618,7 +618,7 @@ function CampusRelaySettings() {
   )
 }
 
-export function SettingsModal({ close, initialTab = 'general' }) {
+export function SettingsModal({ close, back, initialTab = 'general' }) {
   const { state: s, update, storage, refreshStorage, notify } = useApp()
   const [tab, setTab] = useState(initialTab)
 
@@ -908,7 +908,7 @@ export function SettingsModal({ close, initialTab = 'general' }) {
   const cache = storage?.cache || {}
 
   return (
-    <Modal title="偏好与设置" close={close} cls="inkModal settingsModal">
+    <Modal title="偏好与设置" close={close} back={back} cls="inkModal settingsModal">
       <div className="modalTabs" role="tablist" aria-label="设置分类">
         {[
           ['general', '通用与存储', HardDrive],

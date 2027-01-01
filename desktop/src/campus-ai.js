@@ -9,6 +9,14 @@ const KINDS = new Set(['transcribe', 'summarize', 'knowledge']);
 const MAX_IMAGE = 16 * 1024 * 1024;
 const OUTPUT_NAME = /^[a-f0-9]{32}$/;
 const IMAGE = /^[a-zA-Z0-9:_-]{1,96}\.(?:png|jpeg|jpg|webp)$/i;
+const ACTIVE = new Set(['queued', 'running']);
+const UNAVAILABLE = new Set(['CAMPUS_AI_INPUT', 'CAMPUS_AI_UNAVAILABLE', 'AUTH_REQUIRED']);
+const HOST_FAILURES = {
+  ASR_MODEL_MISSING: '校园主机缺少转写模型，请在校园主机的 AI 设置中安装或选择模型。',
+  CAMPUS_AI_TRANSCRIPT: '校园主机未生成完整转写，请检查主机的转写模型后重试。',
+  CAMPUS_AI_INPUT: '校园主机已无法访问这些录播。',
+  AUTH_REQUIRED: '校园主机的登录已过期，请重新扫码。',
+};
 
 function error(message, code = 'CAMPUS_AI_INPUT') {
   return new NetworkError(message, code);
@@ -26,7 +34,7 @@ function sanitize(value) {
 }
 
 function claim(scope, submitId) {
-  if (!/^[a-f0-9]{32}$/.test(scope || '')) throw error('校园主机会话不可用。', 'CAMPUS_AI_UNAVAILABLE');
+  if (!/^[a-f0-9]{32}$/.test(scope || '')) throw error('校园主机需要重新扫码。', 'AUTH_REQUIRED');
   if (!/^[\da-f-]{36}$/i.test(submitId || '')) throw error('任务编号无效。');
   return createHash('sha256').update(scope).update(':').update(submitId).digest('hex').slice(0, 32);
 }
@@ -41,6 +49,8 @@ function normalize(input) {
   return {
     kind: input.kind, lectureIds: [...new Set(input.lectureIds)],
     name: { transcribe: '录播转写', summarize: '录播与课次摘要', knowledge: '知识库综合生成' }[input.kind],
+    trackMode: ['auto', 'VGA'].includes(input.trackMode) ? input.trackMode : undefined,
+    streamNoCache: input.streamNoCache !== false,
     scopeType,
     scopeKey: typeof input.scopeKey === 'string' ? input.scopeKey.slice(0, 120) : '',
     semesterStartDate: /^\d{4}-\d{2}-\d{2}$/.test(input.semesterStartDate || '') ? input.semesterStartDate : undefined,
@@ -50,15 +60,18 @@ function normalize(input) {
 
 function snapshot(row) {
   return { id: row.id, state: row.state, progress: row.progress, stage: row.stage,
-    kind: row.payload.kind, name: row.payload.name, lectureIds: row.payload.lectureIds, error: row.error };
+    kind: row.payload.kind, name: row.payload.name, lectureIds: row.payload.lectureIds, error: row.error,
+    retryable: row.kind === 'campus-ai-client' && Boolean(row.payload.remoteId) &&
+      ((row.state === 'failed' && row.stage === 'import-error') || (row.state === 'complete' && !row.payload.imported)) };
 }
 
 class CampusAiHost {
-  constructor({ repository, root, authorize, execute }) {
+  constructor({ repository, root, authorize, execute, onUpdate = () => {} }) {
     this.repository = repository;
     this.root = path.join(root, 'campus-ai-results');
     this.authorize = authorize;
     this.execute = execute;
+    this.onUpdate = onUpdate;
     this.active = null;
     this.closed = false;
   }
@@ -76,13 +89,15 @@ class CampusAiHost {
       row = await this.repository.getAiJob(id);
       if (!row) throw failure;
     }
+    this.onUpdate(row);
     this.tick(scope);
     return snapshot(row);
   }
 
   async own(scope, id) {
+    if (!scope) throw error('校园主机需要重新扫码。', 'AUTH_REQUIRED');
     const row = OUTPUT_NAME.test(id || '') ? await this.repository.getAiJob(id) : null;
-    if (!scope || row?.kind !== 'campus-ai-host' || row.subjectId !== scope) {
+    if (row?.kind !== 'campus-ai-host' || row.subjectId !== scope) {
       throw error('找不到此配对的任务。', 'CAMPUS_AI_NOT_FOUND');
     }
     return row;
@@ -90,11 +105,25 @@ class CampusAiHost {
 
   async status(scope, id) { return snapshot(await this.own(scope, id)); }
 
+  async list(scope) {
+    if (!scope) return [];
+    return (await this.repository.listAiJobs({ subjectId: scope })).filter(row => row.kind === 'campus-ai-host').map(snapshot);
+  }
+
+  async update(id, patch) {
+    const row = await this.repository.updateAiJob(id, patch);
+    this.onUpdate(row);
+    return row;
+  }
+
   async cancel(scope, id) {
     const row = await this.own(scope, id);
-    if (!['queued', 'running'].includes(row.state)) return snapshot(row);
-    if (this.active?.id === id) this.active.controller.abort();
-    return snapshot(await this.repository.updateAiJob(id, { state: 'cancelled' }));
+    if (!ACTIVE.has(row.state)) return snapshot(row);
+    if (this.active?.id === id) {
+      this.active.cancelled = true;
+      this.active.controller.abort();
+    }
+    return snapshot(await this.update(id, { state: 'cancelled' }));
   }
 
   tick(scope) {
@@ -119,9 +148,9 @@ class CampusAiHost {
       if (signal.aborted || Date.now() - lastUpdate < 500) return;
       lastUpdate = Date.now();
       progress = Math.max(progress, Math.min(0.97, Number(value) || 0));
-      this.repository.updateAiJob(job.id, { progress, stage }).catch(() => {});
+      this.update(job.id, { progress, stage }).catch(() => {});
     };
-    await this.repository.updateAiJob(job.id, { state: 'running' });
+    await this.update(job.id, { state: 'running', error: null });
     try {
       await this.authorize(job.payload.lectureIds);
       const result = await this.execute(job.payload, signal, update);
@@ -139,11 +168,16 @@ class CampusAiHost {
       const manifest = { ...sanitize(result.payload), files };
       await fs.writeFile(path.join(output, 'manifest.json'), JSON.stringify(manifest), { mode: 0o600 });
       signal.throwIfAborted();
-      await this.repository.updateAiJob(job.id, { state: 'complete', progress: 1, stage: 'complete' });
-    } catch {
-      await this.repository.updateAiJob(job.id, {
-        state: signal.aborted ? 'cancelled' : 'failed',
-        error: signal.aborted ? null : '校园端生成失败，请在校园电脑检查模型或录播状态。',
+      await this.update(job.id, { state: 'complete', progress: 1, stage: 'complete' });
+    } catch (failure) {
+      if (!signal.aborted && failure?.code === 'AUTH_REQUIRED') {
+        await this.update(job.id, { state: 'queued', stage: 'waiting-session', progress: 0, error: HOST_FAILURES.AUTH_REQUIRED });
+        return;
+      }
+      await this.update(job.id, {
+        state: signal.aborted ? (active.cancelled ? 'cancelled' : 'queued') : 'failed',
+        ...(signal.aborted && !active.cancelled ? { progress: 0, stage: 'queued' } : {}),
+        error: signal.aborted ? null : HOST_FAILURES[failure?.code] || '校园端生成失败，请在校园电脑检查模型或录播状态。',
       });
     }
   }
@@ -173,25 +207,31 @@ class CampusAiClient {
     this.importResult = importResult;
     this.onUpdate = onUpdate;
     this.syncing = null;
+    this.submitting = new Set();
   }
 
   async submit(input) {
-    normalize(input);
+    const args = normalize(input);
     const relay = this.getRelay();
     if (!relay?.shared) throw error('请先连接校园主机。', 'CAMPUS_AI_UNAVAILABLE');
-    const row = await this.repository.createAiJob({
-      id: randomUUID(), kind: 'campus-ai-client', payload: { ...normalize(input), remoteId: null },
-    });
+    const id = randomUUID();
+    this.submitting.add(id);
     try {
-      const remote = await relay.call('ai-submit', { ...row.payload, submitId: row.id }, 60000);
-      return this.update(row, remote);
-    } catch (failure) {
-      if (failure.code === 'CAMPUS_AI_INPUT' || failure.code === 'AUTH_REQUIRED' || failure.code === 'CAMPUS_AI_UNAVAILABLE') {
-        await this.repository.updateAiJob(row.id, { state: 'rejected' });
-        throw failure;
+      const row = await this.repository.createAiJob({
+        id, kind: 'campus-ai-client', subjectId: relay.state?.scope || null, payload: { ...args, remoteId: null },
+      });
+      try {
+        const remote = await relay.call('ai-submit', { ...row.payload, submitId: row.id }, 60000);
+        return await this.update(row, remote, this.pendingImport(remote));
+      } catch (failure) {
+        if (UNAVAILABLE.has(failure.code)) {
+          await this.repository.updateAiJob(row.id, { state: 'rejected' });
+          throw failure;
+        }
+        return this.defer(row, failure);
       }
-      this.onUpdate(row);
-      return row; // The next sync retries with the original submission ID.
+    } finally {
+      this.submitting.delete(id);
     }
   }
 
@@ -202,14 +242,40 @@ class CampusAiClient {
 
   async cancel(id) {
     const row = await this.repository.getAiJob(id);
-    if (row?.kind !== 'campus-ai-client' || !['queued', 'running'].includes(row.state)) return;
-    await this.repository.updateAiJob(row.id, { stage: 'cancelling' });
+    if (row?.kind !== 'campus-ai-client' || !ACTIVE.has(row.state)) return;
+    if (row.stage === 'syncing') return;
+    const next = await this.repository.updateAiJob(row.id, { stage: 'cancelling', error: null });
+    this.onUpdate(next);
     return this.sync();
+  }
+
+  async retryImport(id) {
+    const row = await this.repository.getAiJob(id);
+    if (row?.kind !== 'campus-ai-client' || !snapshot(row).retryable) return;
+    const next = await this.repository.updateAiJob(id, { state: 'running', stage: 'syncing', error: null });
+    this.onUpdate(next);
+    this.sync()?.catch(() => {});
+  }
+
+  pendingImport(remote) {
+    return remote.state === 'complete' ? { state: 'running', stage: 'syncing' } : {};
+  }
+
+  async defer(row, failure) {
+    const current = await this.repository.getAiJob(row.id);
+    if (!ACTIVE.has(current?.state)) return current;
+    const stage = current.stage === 'cancelling' || current.stage === 'syncing' ? current.stage : 'reconnecting';
+    const message = failure.code === 'AUTH_REQUIRED'
+      ? '校园主机需要重新扫码，登录后继续同步。' : '校园主机暂时无法连接，恢复后继续同步。';
+    if (current.stage === stage && current.error === message) return current;
+    const next = await this.repository.updateAiJob(row.id, { stage, error: message });
+    this.onUpdate(next);
+    return next;
   }
 
   async update(row, remote, patch = {}) {
     const next = await this.repository.updateAiJob(row.id, {
-      state: remote.state, progress: remote.progress, stage: remote.stage, error: remote.error,
+      state: remote.state, progress: remote.progress, stage: remote.stage, error: remote.error || null,
       payload: { ...row.payload, remoteId: remote.id },
       ...patch,
     });
@@ -226,43 +292,68 @@ class CampusAiClient {
   }
 
   async refresh(relay) {
+    const scope = relay.state.scope;
+    const stillConnected = () => this.getRelay() === relay && relay.state.scope === scope;
     const rows = await this.repository.listAiJobs();
-    for (const row of rows.filter(row => row.kind === 'campus-ai-client' && ['queued', 'running'].includes(row.state))) {
-      if (this.getRelay() !== relay) return;
+    for (let row of rows) {
+      if (!stillConnected()) return;
+      if (row.kind !== 'campus-ai-client' || (!ACTIVE.has(row.state) && row.state !== 'interrupted') || this.submitting.has(row.id)
+          || (row.subjectId && row.subjectId !== scope)) continue;
       try {
         const remote = row.payload.remoteId
           ? await relay.call(row.stage === 'cancelling' ? 'ai-cancel' : 'ai-status', { id: row.payload.remoteId })
-          : await relay.call('ai-submit', { ...row.payload, submitId: row.id });
-        if (row.stage === 'cancelling' && !row.payload.remoteId) {
+          : await relay.call('ai-submit', { ...row.payload, submitId: row.id }, 60000);
+        if (!stillConnected()) return;
+        const wasCancelling = row.stage === 'cancelling';
+        row = await this.repository.getAiJob(row.id);
+        if (row.stage === 'cancelling' && ACTIVE.has(remote.state) && (!wasCancelling || !row.payload.remoteId)) {
           await this.update(row, remote, { stage: 'cancelling' });
           continue;
         }
         if (remote.state === 'complete') {
           if (!OUTPUT_NAME.test(remote.id)) throw error('成果编号无效。', 'CAMPUS_AI_NOT_FOUND');
-          await this.update(row, remote, { state: 'running', stage: 'syncing' });
+          row = await this.update(row, remote, this.pendingImport(remote));
           const bundle = await relay.call('ai-result', { id: remote.id });
-          const folder = path.join(this.root, remote.id);
-          const files = new Map();
-          await fs.mkdir(folder, { recursive: true, mode: 0o700 });
-          for (const name of bundle.files) {
-            if (!IMAGE.test(name)) throw new Error('Invalid remote attachment');
-            const file = path.join(folder, name);
-            const data = await relay.call('ai-result', { id: remote.id, file });
-            const bytes = Buffer.from(data, 'base64');
-            if (bytes.length > MAX_IMAGE) throw new Error('Attachment too large');
-            await fs.writeFile(file, bytes, { mode: 0o600 });
-            files.set(name, file);
+          try {
+            if (!Array.isArray(bundle?.files)) throw new Error('Invalid manifest');
+            const folder = path.join(this.root, remote.id);
+            const files = new Map();
+            await fs.mkdir(folder, { recursive: true, mode: 0o700 });
+            for (const name of bundle.files) {
+              if (!IMAGE.test(name)) throw new Error('Invalid remote attachment');
+              if (!stillConnected()) return;
+              const file = path.join(folder, name.replaceAll(':', '_'));
+              const stat = await fs.stat(file).catch(() => null);
+              if (!stat?.isFile()) {
+                const data = await relay.call('ai-result', { id: remote.id, file: name });
+                const bytes = Buffer.from(data, 'base64');
+                if (!bytes.length || bytes.length > MAX_IMAGE) throw new Error('Invalid attachment size');
+                await fs.writeFile(file + '.part', bytes, { mode: 0o600 });
+                await fs.rename(file + '.part', file);
+              }
+              files.set(name, file);
+            }
+            if (!stillConnected()) return;
+            await this.importResult(bundle, files, row.id);
+          } catch (failure) {
+            if (failure instanceof NetworkError) throw failure;
+            const next = await this.repository.updateAiJob(row.id, {
+              state: 'failed', stage: 'import-error', error: '成果已生成，但未能保存到本机。请重试同步。',
+            });
+            this.onUpdate(next);
+            continue;
           }
-          if (this.getRelay() !== relay) return;
-          await this.importResult(bundle, files, row.id);
         }
-        await this.update(row, remote);
+        await this.update(row, remote, remote.state === 'complete'
+          ? { payload: { ...row.payload, remoteId: remote.id, imported: true } } : {});
       } catch (failure) {
-        if (['CAMPUS_AI_INPUT', 'CAMPUS_AI_NOT_FOUND'].includes(failure.code)) {
-          const next = await this.repository.updateAiJob(row.id, { state: 'failed', error: failure.message });
+        if (!stillConnected()) return;
+        if (['CAMPUS_AI_INPUT', 'CAMPUS_AI_NOT_FOUND', 'CAMPUS_RELAY_RESULT_TOO_LARGE'].includes(failure.code)) {
+          const next = await this.repository.updateAiJob(row.id, { state: 'failed', stage: 'failed', error: failure.message });
           this.onUpdate(next);
+        } else {
+          await this.defer(row, failure);
         }
-        // Transport loss leaves the row pending so a reconnect retries the same operation.
       }
     }
   }

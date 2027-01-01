@@ -39,6 +39,7 @@ contextBridge.exposeInMainWorld('smartclass', {
   forgetCampusRelay: () => call('campusRelay:forget'),
   listCampusAiJobs: () => call('campusAi:list'),
   cancelCampusAiJob: (id) => call('campusAi:cancel', id),
+  retryCampusAiImport: (id) => call('campusAi:retryImport', id),
   onCampusAiUpdate: (callback) => {
     const listener = (_event, update) => callback(update || {});
     ipcRenderer.on('campusAi:update', listener);

@@ -36,7 +36,10 @@ const UPSTREAM_HEADERS = [
 ];
 const DOWNSTREAM_HEADERS = [
   'accept-ranges', 'cache-control', 'content-disposition', 'content-encoding', 'content-length',
-  'content-range', 'content-type', 'date', 'etag', 'last-modified', 'location', 'set-cookie',
+  'content-range', 'content-type', 'date', 'etag', 'expires', 'last-modified', 'location', 'retry-after', 'set-cookie', 'vary',
+];
+const MEDIA_HEADERS = [
+  'accept', 'cache-control', 'if-match', 'if-modified-since', 'if-none-match', 'if-range', 'if-unmodified-since', 'range',
 ];
 const exec = promisify(execFile);
 
@@ -101,6 +104,33 @@ function writeFailure(res, status, reason) {
   res.end();
 }
 
+function downstreamSignal(res) {
+  const controller = new AbortController();
+  res.once('close', () => { if (!res.writableFinished) controller.abort(); });
+  return controller.signal;
+}
+
+async function openCampusOrigin(target, options, upstream = openRequest) {
+  let request;
+  const start = Date.now();
+  const timeout = options.timeout ?? 30000;
+  const requestOptions = {
+    ...options, timeout, keepAlive: true,
+    onRequest(value) {
+      request = value;
+      options.onRequest?.(value);
+    },
+  };
+  try {
+    return await upstream(target, requestOptions);
+  } catch (error) {
+    const remaining = timeout - (Date.now() - start);
+    if (options.method === 'POST' || options.signal?.aborted || !request?.reusedSocket
+        || remaining <= 0 || !RETRYABLE_SOCKET_ERRORS.has(error.transportCode || error.code)) throw error;
+    return upstream(target, { ...requestOptions, timeout: remaining, agent: false, keepAlive: false });
+  }
+}
+
 async function forward(req, res, upstream, diagnostic) {
   if (req.url !== ENDPOINT || !METHODS.has(req.method)) {
     writeFailure(res, 405, 'method');
@@ -127,17 +157,12 @@ async function forward(req, res, upstream, diagnostic) {
   const phase = target.pathname === '/Scan/ScanLogin/CreateGuid' ? 'CreateGuid'
     : target.pathname === '/Scan/ScanLogin/GetStatus' ? 'GetStatus' : 'upstream';
   const started = Date.now();
-  const { response } = await Promise.resolve(upstream(target, {
+  const { response } = await openCampusOrigin(target, {
     method: req.method,
     headers,
     body: length ? Buffer.concat(chunks, length) : null,
-    keepAlive: true,
-    onRequest(request) {
-      res.once('close', () => {
-        if (!res.writableFinished) request.destroy();
-      });
-    },
-  })).catch(error => {
+    signal: downstreamSignal(res),
+  }, upstream).catch(error => {
     diagnostic?.({ phase, code: error.transportCode || error.code, elapsedMs: Date.now() - started, status: 502 });
     throw error;
   });
@@ -155,17 +180,20 @@ function writeJson(res, value, status = 200) {
 }
 
 async function forwardControl(req, res, control) {
-  if (req.method !== 'POST' || req.headers['transfer-encoding'] || Number(req.headers['content-length']) > MAX_BODY) {
+  const length = Number(req.headers['content-length']);
+  if (req.method !== 'POST' || req.headers['transfer-encoding'] || !Number.isSafeInteger(length) || length <= 0 || length > MAX_BODY) {
     writeFailure(res, 400, 'body');
     return;
   }
   try {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
-    const { operation, params } = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    const { operation, params } = JSON.parse(Buffer.concat(chunks, length).toString('utf8'));
     const data = await control.call(operation, params);
+    if (res.destroyed) return;
     writeJson(res, { ok: true, data });
   } catch (error) {
+    if (res.destroyed) return;
     const code = error instanceof NetworkError || error.code === 'AUTH_REQUIRED' || error.code === 'QR_EXPIRED'
       ? error.code : 'CAMPUS_RELAY_REMOTE_ERROR';
     writeJson(res, { ok: false, code }, code === 'AUTH_REQUIRED' ? 401 : 400);
@@ -179,10 +207,8 @@ async function forwardMedia(req, res, control) {
   }
   const { response } = await control.media(req.url.slice(MEDIA_PREFIX.length), {
     method: req.method,
-    headers: selectHeaders(req.headers, ['range', 'if-range']),
-    onRequest(request) {
-      res.once('close', () => { if (!res.writableFinished) request.destroy(); });
-    },
+    headers: selectHeaders(req.headers, MEDIA_HEADERS),
+    signal: downstreamSignal(res),
   });
   const headers = selectHeaders(response.headers, DOWNSTREAM_HEADERS);
   delete headers.location;
@@ -250,6 +276,7 @@ class RelayClient {
     };
     this.agent = new https.Agent({ ...this.tls, keepAlive: true, maxSockets: 16 });
     this.controlAgent = new https.Agent({ ...this.tls, keepAlive: true, maxSockets: 4 });
+    this.bulkAgent = new https.Agent({ ...this.tls, keepAlive: true, maxSockets: 2 });
   }
 
   async open(value, { method = 'GET', body = null, headers = {}, timeout = 30000, onRequest } = {}) {
@@ -317,7 +344,8 @@ class RelayClient {
         hostname: this.peerIp,
         localAddress: this.localIp,
         port: this.port,
-        agent: fresh ? false : (options.control || options.path === CONTROL_ENDPOINT) ? this.controlAgent : this.agent,
+        agent: fresh ? false : options.bulk ? this.bulkAgent
+          : (options.control || options.path === CONTROL_ENDPOINT) ? this.controlAgent : this.agent,
       }, (response) => {
         const failure = response.headers['x-buct-relay-error'];
         if (failure) {
@@ -354,7 +382,7 @@ class RelayClient {
     const body = Buffer.from(JSON.stringify({ operation, params }));
     if (body.length > MAX_BODY) throw relayError('双机请求数据过大。');
     const options = {
-      path: CONTROL_ENDPOINT, method: 'POST',
+      path: CONTROL_ENDPOINT, method: 'POST', bulk: ['ai-result', 'ai-submit'].includes(operation),
       headers: { 'content-type': 'application/json', 'content-length': body.length },
     };
     try {
@@ -363,7 +391,7 @@ class RelayClient {
       let size = 0;
       for await (const chunk of response) {
         size += chunk.length;
-        if (size > MAX_RESULT) throw relayError('校园电脑返回的数据过大。');
+        if (size > MAX_RESULT) throw relayError('校园电脑返回的数据过大。', 'CAMPUS_RELAY_RESULT_TOO_LARGE');
         chunks.push(chunk);
       }
       const value = JSON.parse(Buffer.concat(chunks).toString('utf8'));
@@ -379,10 +407,11 @@ class RelayClient {
     for (const request of this.requests) request.destroy(relayError('双机绑定已断开。'));
     this.agent.destroy();
     this.controlAgent.destroy();
+    this.bulkAgent.destroy();
   }
 
   clearIdleConnections() {
-    for (const agent of [this.agent, this.controlAgent]) {
+    for (const agent of [this.agent, this.controlAgent, this.bulkAgent]) {
       for (const sockets of Object.values(agent.freeSockets)) {
         for (const socket of sockets) socket.destroy();
       }
@@ -638,4 +667,4 @@ class CampusRelay {
   }
 }
 
-module.exports = { CampusRelay, RelayClient, startRelay, parsePingRoute, MEDIA_ORIGIN, validateTarget };
+module.exports = { CampusRelay, RelayClient, startRelay, parsePingRoute, MEDIA_ORIGIN, validateTarget, openCampusOrigin };

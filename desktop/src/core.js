@@ -406,6 +406,7 @@ function openRequest(target, options = {}) {
         parsed,
         {
           method,
+          signal: options.signal,
           ...(agent !== undefined ? { agent } : {}),
           rejectUnauthorized: !isCampusHost(parsed.hostname),
           lookup: dnsResolver.lookup,

@@ -6,7 +6,7 @@ const http = require('node:http');
 const { once } = require('node:events');
 const { Readable } = require('node:stream');
 const test = require('node:test');
-const { CampusRelay, RelayClient, startRelay, parsePingRoute, MEDIA_ORIGIN } = require('../src/campus-relay');
+const { CampusRelay, RelayClient, startRelay, parsePingRoute, MEDIA_ORIGIN, openCampusOrigin } = require('../src/campus-relay');
 const { CampusSession, IDLE_INTERVAL } = require('../src/campus-session');
 const { CampusAiHost, CampusAiClient } = require('../src/campus-ai');
 const { openRequest, rawRequest, SessionExpired } = require('../src/core');
@@ -191,6 +191,14 @@ test('versioned control and opaque media share the authenticated TLS listener', 
       },
       media: async (id, options) => {
         assert.equal(id, token);
+        assert.equal(options.headers['if-none-match'], '"synthetic"');
+        assert.equal(options.headers.cookie, undefined);
+        if (!options.headers.range) {
+          const response = Readable.from([]);
+          response.statusCode = 304;
+          response.headers = { etag: '"synthetic"', 'cache-control': 'private', vary: 'Accept' };
+          return { response };
+        }
         assert.equal(options.headers.range, 'bytes=0-2');
         const response = Readable.from(['abc']);
         response.statusCode = 206;
@@ -202,11 +210,57 @@ test('versioned control and opaque media share the authenticated TLS listener', 
   const client = new RelayClient({ localIp, peerIp, key, port: host.port });
   t.after(() => { client.close(); host.stop(); });
   assert.deepEqual(await client.call('state'), { version: 2, user: { Name: 'Synthetic account' } });
-  const response = await rawRequest(`${MEDIA_ORIGIN}/${token}`, { relay: client, headers: { Range: 'bytes=0-2' } });
+  const conditional = { 'If-None-Match': '"synthetic"', Cookie: 'test=synthetic' };
+  const response = await rawRequest(`${MEDIA_ORIGIN}/${token}`, {
+    relay: client, headers: { ...conditional, Range: 'bytes=0-2' },
+  });
   assert.equal(response.statusCode, 206);
   assert.equal(response.headers['set-cookie'], undefined);
   assert.equal(response.headers.location, undefined);
   assert.equal(response.body.toString(), 'abc');
+  const cached = await rawRequest(`${MEDIA_ORIGIN}/${token}`, { relay: client, method: 'HEAD', headers: conditional });
+  assert.equal(cached.statusCode, 304);
+  assert.equal(cached.headers.etag, '"synthetic"');
+  assert.equal(cached.headers.vary, 'Accept');
+  assert.equal(cached.body.length, 0);
+});
+
+test('a stale campus-side connection retries a read on a fresh socket without replaying a POST', async () => {
+  const usedAgents = [];
+  const upstream = async (_target, options) => {
+    usedAgents.push(options.agent);
+    if (options.agent === false) return 'synthetic replay response';
+    options.onRequest({ reusedSocket: true });
+    throw Object.assign(new Error('Synthetic disconnect'), { transportCode: 'ECONNRESET' });
+  };
+  assert.equal(await openCampusOrigin('https://buct.smartclass.cn/', { method: 'GET' }, upstream), 'synthetic replay response');
+  assert.deepEqual(usedAgents, [undefined, false]);
+  usedAgents.length = 0;
+  await assert.rejects(openCampusOrigin('https://buct.smartclass.cn/', { method: 'POST' }, upstream), { transportCode: 'ECONNRESET' });
+  assert.deepEqual(usedAgents, [undefined]);
+});
+
+test('refreshing a signed recording link preserves its opaque path and cache identity', async () => {
+  let request = 0;
+  const session = new CampusSession({
+    credentials: { load: () => ({ user: { id: 'synthetic-owner' }, cookieHeader: 'synthetic' }) },
+    getBindingKey: () => 'synthetic-binding-key',
+    createDirectClient: () => ({
+      getVideoInfo: async () => ({ Title: 'Synthetic recording' }),
+      discoverSegments: async () => [{
+        index: 1, tracks: [{ name: 'VGA', url: `https://buct.smartclass.cn/test.mp4?version=${++request}` }],
+      }],
+      probeTrack: async track => track,
+      getCookieHeader: () => 'synthetic',
+    }),
+  });
+  const id = '1'.repeat(32);
+  const first = (await session.video(id)).segments[0].tracks[0].url;
+  const latest = (await session.video(id)).segments[0].tracks[0].url;
+  assert.equal(first, latest);
+  assert.equal(new URL(latest).search, '');
+  assert.equal(session.mediaRefs.size, 1);
+  assert.equal(new URL([...session.mediaRefs.values()][0].url).searchParams.get('version'), '2');
 });
 
 test('campus AI deduplicates submissions, scopes jobs and imports the result once', { timeout: 8000 }, async () => {
@@ -236,7 +290,7 @@ test('campus AI deduplicates submissions, scopes jobs and imports the result onc
       if (op === 'ai-submit') return host.submit(scopes[0], payload);
       if (op === 'ai-status') return host.status(scopes[0], payload.id);
       if (op === 'ai-result') return host.result(scopes[0], payload.id);
-    if (op === 'ai-cancel') return host.cancel(scopes[0], payload.id);
+      if (op === 'ai-cancel') return host.cancel(scopes[0], payload.id);
     },
   };
   const client = new CampusAiClient({
@@ -252,6 +306,7 @@ test('campus AI deduplicates submissions, scopes jobs and imports the result onc
     const duplicate = await host.submit(scopes[0], { ...input, submitId: row.id });
     assert.equal(duplicate.id, row.payload.remoteId);
     await assert.rejects(host.status(scopes[1], duplicate.id), { code: 'CAMPUS_AI_NOT_FOUND' });
+    await assert.rejects(host.status(null, duplicate.id), { code: 'AUTH_REQUIRED' });
     await host.active?.promise;
     await client.sync();
     await client.sync();
@@ -266,6 +321,58 @@ test('campus AI deduplicates submissions, scopes jobs and imports the result onc
   } finally {
     await host.stop();
     await Promise.all([hostDb.close(), clientDb.close()]);
+    if (path.dirname(path.resolve(root)) === path.resolve(os.tmpdir())) {
+      await rm(root, { recursive: true, force: true, maxRetries: 3 });
+    }
+  }
+});
+
+test('a completed job returned during submission is imported, and local save failures can be retried', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'buct-campus-ai-retry-'));
+  const repository = await createContentRepository({ dataDir: root });
+  const remote = { id: 'b'.repeat(32), state: 'complete', progress: 1, stage: 'complete' };
+  let attachmentRequests = 0;
+  let saves = 0;
+  const relay = {
+    shared: true, state: { scope: 'a'.repeat(32) },
+    async call(operation, params) {
+      if (operation !== 'ai-result') return remote;
+      if (!params.file) return { files: ['synthetic.png'], kind: 'summarize' };
+      attachmentRequests++;
+      return Buffer.from('fixture').toString('base64');
+    },
+  };
+  const client = new CampusAiClient({
+    repository, root, getRelay: () => relay, onUpdate: () => {},
+    async importResult() {
+      if (++saves === 1) throw new Error('Synthetic filesystem failure');
+    },
+  });
+  try {
+    const pending = await client.submit({ kind: 'summarize', lectureIds: ['1'.repeat(32)] });
+    assert.equal(pending.stage, 'syncing');
+    await client.sync();
+    assert.equal((await client.list())[0].retryable, true);
+    await client.retryImport(pending.id);
+    await client.sync();
+    assert.equal((await client.list())[0].state, 'complete');
+    assert.equal((await client.list())[0].retryable, false);
+    assert.equal(saves, 2);
+    assert.equal(attachmentRequests, 1);
+    const legacy = await repository.createAiJob({
+      kind: 'campus-ai-client', state: 'complete', payload: { kind: 'summarize', remoteId: remote.id },
+    });
+    assert.equal((await client.list()).find(row => row.id === legacy.id).retryable, true);
+    await client.retryImport(legacy.id);
+    await client.sync();
+    assert.equal((await repository.getAiJob(legacy.id)).payload.imported, true);
+    assert.equal(saves, 3);
+    assert.equal(attachmentRequests, 1);
+    const interrupted = await repository.createAiJob({ kind: 'campus-ai-host', state: 'interrupted' });
+    await repository.recoverStaleAiJobs();
+    assert.equal((await repository.getAiJob(interrupted.id)).state, 'queued');
+  } finally {
+    await repository.close();
     if (path.dirname(path.resolve(root)) === path.resolve(os.tmpdir())) {
       await rm(root, { recursive: true, force: true, maxRetries: 3 });
     }

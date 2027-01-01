@@ -153,13 +153,13 @@ function App({ initial, snapshot, account, online, refresh, initialTheme }) {
     [summaryMap, setSummaryMap] = useState(() => Object.create(null)),
     [webvpn, setWebvpn] = useState(null),
     [settingsTab, setSettingsTab] = useState('general'),
+    [settingsReturn, setSettingsReturn] = useState(''),
     [lectureFavs, setLectureFavs] = useState([]),
     [tagFilter, setTagFilter] = useState(''),
     [tagVersion, setTagVersion] = useState(0)
 
   const timer = useRef(),
     intent = useRef({}),
-    pos = useRef(0),
     root = useRef(null),
     themeSynced = useRef(false)
 
@@ -254,8 +254,9 @@ function App({ initial, snapshot, account, online, refresh, initialTheme }) {
     }
   }, [])
 
-  const openSettings = useCallback((tab = 'general') => {
+  const openSettings = useCallback((tab = 'general', returnPanel = '') => {
     setSettingsTab(tab)
+    setSettingsReturn(returnPanel)
     panelTo('settings')
   }, [])
 
@@ -401,7 +402,7 @@ function App({ initial, snapshot, account, online, refresh, initialTheme }) {
       pathTo(next)
       searchTo(false)
       panelTo('')
-      requestAnimationFrame(() => window.scrollTo(0, next[0] === 'watch' ? 0 : pos.current))
+      requestAnimationFrame(() => window.scrollTo(0, history.state?.scrollY ?? 0))
     }
     const key = (e) => {
       if ((e.metaKey || e.ctrlKey) && e.code === 'KeyK') {
@@ -414,25 +415,41 @@ function App({ initial, snapshot, account, online, refresh, initialTheme }) {
       }
     }
     window.addEventListener('keydown', key)
+    window.addEventListener('popstate', change)
     window.addEventListener('hashchange', change)
     return () => {
       window.removeEventListener('keydown', key)
+      window.removeEventListener('popstate', change)
       window.removeEventListener('hashchange', change)
     }
   }, [])
-  function go(to) {
+  function navigate(hash, replace = false) {
+    if (hash === location.hash) return
+    if (replace) {
+      history.replaceState({ ...history.state, scrollY: 0 }, '', hash)
+    } else {
+      history.replaceState({ ...history.state, scrollY: window.scrollY }, '')
+      history.pushState({ buctBack: true, buctFrom: location.hash, scrollY: 0 }, '', hash)
+    }
+    pathTo(route())
+    window.scrollTo(0, 0)
+  }
+  function go(to, { replace = false } = {}) {
     view('全部')
-    pos.current = 0
     searchTo(false)
     panelTo('')
-    location.hash = '/' + to
-    window.scrollTo(0, 0)
+    navigate('#/' + to, replace)
+  }
+  function back(fallback = 'library', { onlyFrom } = {}) {
+    searchTo(false)
+    panelTo('')
+    if (history.state?.buctBack && (!onlyFrom || history.state.buctFrom === '#/' + onlyFrom)) history.back()
+    else go(fallback, { replace: true })
   }
   function watch(course, i = progress(course, state).index, start = null, auto = false) {
     if (!course?.lessons?.length) return notify('该课程暂无可播放的课时')
     const safeIdx = Math.max(0, Math.min(course.lessons.length - 1, Number.isFinite(i) ? i : 0))
     const to = '/watch/' + course.tile + '/' + safeIdx
-    if (!playing) pos.current = window.scrollY
     searchTo(false)
     panelTo('')
     if (location.hash === '#' + to) {
@@ -441,7 +458,7 @@ function App({ initial, snapshot, account, online, refresh, initialTheme }) {
       return
     }
     intent.current = { start, auto, to }
-    location.hash = to
+    navigate('#' + to, playing)
   }
   async function favorite(tile) {
     const target = courses[tile]
@@ -512,6 +529,7 @@ function App({ initial, snapshot, account, online, refresh, initialTheme }) {
           update,
           page,
           go,
+          back,
           watch,
           favorite,
           notify,
@@ -548,7 +566,7 @@ function App({ initial, snapshot, account, online, refresh, initialTheme }) {
           logout,
         }}
       >
-        <Shell>
+        <Shell backInContent={playing}>
           {playing ? (
             <Player key={c.id} c={c} i={idx} />
           ) : page === 'timetable' ? (
@@ -567,7 +585,7 @@ function App({ initial, snapshot, account, online, refresh, initialTheme }) {
         {panel === 'login' ? (
           <Modal title="登录智慧课堂" close={() => panelTo('')}>
             <Login success={authenticated} />
-            <button type="button" className="pillBtn" onClick={() => openSettings('relay')}>双机绑定</button>
+            <button type="button" className="pillBtn" onClick={() => openSettings('relay', 'login')}>双机绑定</button>
           </Modal>
         ) : panel === 'webvpn' ? (
           <WebVpnModal
@@ -578,7 +596,8 @@ function App({ initial, snapshot, account, online, refresh, initialTheme }) {
           />
         ) : panel === 'settings' ? (
           <SettingsModal
-            close={() => panelTo('')}
+            close={() => panelTo(settingsReturn)}
+            back={settingsReturn ? () => panelTo(settingsReturn) : undefined}
             initialTab={settingsTab}
           />
         ) : (
@@ -675,7 +694,7 @@ function Player({ c, i }) {
   const {
     state: s,
     watch,
-    go,
+    back,
     root,
     update,
     panelTo,
@@ -776,7 +795,7 @@ function Player({ c, i }) {
       setGuideBusy(false)
       if (liveSummary.result) setSummary(liveSummary.result)
       else loadGuide({ stopped: false })
-      notify('AI 导读与总结已生成')
+      notify(liveSummary.kind === 'transcribe' ? '校园主机的转写已保存到本机' : 'AI 导读与总结已生成')
     } else if (liveSummary.status === 'error' || liveSummary.status === 'cancelled') {
       setGuideBusy(false)
       if (liveSummary.status === 'error') {
@@ -791,12 +810,12 @@ function Player({ c, i }) {
     if (!lectureId || !api?.generateSummary || guideBusy) return
     setGuideBusy(true)
     try {
-      await api.generateSummary(lectureId, Boolean(force), root.current?.assetKey || null, {
+      const queued = await api.generateSummary(lectureId, Boolean(force), root.current?.assetKey || null, {
         trackId: root.current?.trackId || null,
         viewSessionId: root.current?.viewSessionId || null,
         streamNoCache: true,
       })
-      notify('已开始免下载流式转写与总结')
+      notify(queued?.remoteJob ? '已提交给校园主机，可在任务与缓存查看进度' : '已开始免下载流式转写与总结')
     } catch (error) {
       setGuideBusy(false)
       notify(apiErrorText(error, '无法启动 AI 总结'))
@@ -915,9 +934,9 @@ function Player({ c, i }) {
   return (
     <div className={'wrap classroom ' + (focus ? 'wide' : '')}>
       <div className="crumb">
-        <button onClick={() => go('library')}>
+        <button onClick={() => back()}>
           <ArrowLeft />
-          我的课程
+          返回
         </button>
         <ChevronRight />
         <span className="crumbName">{c.name}</span>
@@ -1911,7 +1930,7 @@ function PipelineModal({ close, onCreated }) {
           : range === 'dateRange'
             ? `${startDate || '起始'} ~ ${endDate || '最新'}`
             : '全部课程'
-      await api.enqueuePipelineJob({
+      const result = await api.enqueuePipelineJob({
         name: `${label} · ${selectedSteps.map((k) => STEP_LABELS[k] || k).join('+')}`,
         scope: range,
         scopeMeta,
@@ -1924,7 +1943,7 @@ function PipelineModal({ close, onCreated }) {
           releaseChunksAfterExport: Boolean(releaseChunks),
         },
       })
-      notify(`已创建批量任务（${matchingCount} 课时）`)
+      notify(result?.queued ? `已提交给校园主机（${matchingCount} 课时）` : `已创建批量任务（${matchingCount} 课时）`)
       onCreated?.()
       close()
     } catch (error) {
@@ -2205,14 +2224,18 @@ function TasksPage() {
                   <div>
                     <b>{job.name}</b>
                     <small>{job.error || (job.stage === 'syncing' ? '正在保存本机副本' :
-                      job.state === 'complete' ? '已保存，可离线使用' :
+                      job.state === 'complete' ? '成果已保存' : job.stage === 'cancelling' ? '正在取消' :
                         JOB_STATUS_LABELS[job.state] || job.state)}</small>
                   </div>
                   <span className="num">{Math.round((job.progress || 0) * 100)}%</span>
                 </div>
-                {['queued', 'running'].includes(job.state) && (
+                {(job.retryable || (['queued', 'running'].includes(job.state) && !['syncing', 'cancelling'].includes(job.stage))) && (
                   <div className="taskActions">
-                    <button className="pillBtn mini" onClick={() => runAction(() => api.cancelCampusAiJob(job.id))}>取消</button>
+                    {job.retryable
+                      ? <button className="pillBtn mini" onClick={() => runAction(() => api.retryCampusAiImport(job.id))}>
+                        {job.state === 'complete' ? '重新同步成果' : '重试同步'}
+                      </button>
+                      : <button className="pillBtn mini" onClick={() => runAction(() => api.cancelCampusAiJob(job.id))}>取消</button>}
                   </div>
                 )}
               </article>

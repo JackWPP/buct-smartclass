@@ -2,9 +2,9 @@
 
 const { createHmac, randomBytes } = require('node:crypto');
 const {
-  DEFAULT_BASE_URL, SessionExpired, NetworkError, SmartClassClient, inspectVideo, openRequest, publicInfo, rawRequest,
+  DEFAULT_BASE_URL, SessionExpired, NetworkError, SmartClassClient, inspectVideo, publicInfo, rawRequest,
 } = require('./core');
-const { MEDIA_ORIGIN, validateTarget } = require('./campus-relay');
+const { MEDIA_ORIGIN, validateTarget, openCampusOrigin } = require('./campus-relay');
 
 const SCAN_TTL = 90;
 const MEDIA_TTL = 60 * 60 * 1000;
@@ -176,16 +176,20 @@ class CampusSession {
 
   async video(id) {
     if (typeof id !== 'string' || !/^[\da-f-]{32,36}$/i.test(id)) throw new NetworkError('课程录播编号无效。');
+    const key = this.getBindingKey();
     const { info, segments } = await this.withSession(client => inspectVideo(client, id));
     const scope = this.state().scope;
-    if (!scope) throw new SessionExpired();
+    if (!scope || !key || key !== this.getBindingKey()) throw new SessionExpired();
     const expiry = Date.now() + MEDIA_TTL;
     for (const [token, value] of this.mediaRefs) {
       if (value.expiry <= Date.now() || this.mediaRefs.size > 4096) this.mediaRefs.delete(token);
     }
     const tracksFor = segment => segment.tracks.map(({ url, ...track }) => {
-      validateTarget(url);
-      const token = randomBytes(16).toString('hex');
+      const target = validateTarget(url);
+      const token = createHmac('sha256', key)
+        .update(JSON.stringify(['media', scope, id, segment.index, track.name, target.origin, target.pathname]))
+        .digest('hex').slice(0, 32);
+      this.mediaRefs.delete(token);
       this.mediaRefs.set(token, { url, expiry, scope });
       return { ...track, url: `${MEDIA_ORIGIN}/${token}` };
     });
@@ -201,8 +205,8 @@ class CampusSession {
     if (this.state().scope !== entry.scope) throw new SessionExpired();
     let target = validateTarget(entry.url);
     for (let i = 0; i <= 4; i += 1) {
-      const opened = await openRequest(target, {
-        ...options, headers: { Referer: DEFAULT_BASE_URL + '/', ...options.headers }, keepAlive: true,
+      const opened = await openCampusOrigin(target, {
+        ...options, headers: { Referer: DEFAULT_BASE_URL + '/', ...options.headers, 'Accept-Encoding': 'identity' },
       });
       const next = opened.response.headers.location;
       if (!next || ![301, 302, 303, 307, 308].includes(opened.response.statusCode)) return opened;
