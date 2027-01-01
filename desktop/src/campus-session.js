@@ -48,10 +48,10 @@ class CampusSession {
     };
   }
 
-  prepare() {
+  async prepare() {
     const stored = this.credentials.load();
     if (stored && !identity(stored.user) && !stored.accountEpoch) {
-      this.credentials.save(stored.cookieHeader, stored.user, randomBytes(16).toString('hex'));
+      await this.credentials.saveAsync(stored.cookieHeader, stored.user, randomBytes(16).toString('hex'));
     }
   }
 
@@ -101,8 +101,8 @@ class CampusSession {
     return this.accept(candidate);
   }
 
-  accept(candidate) {
-    this.save(candidate.cookie, candidate.user);
+  async accept(candidate) {
+    await this.save(candidate.cookie, candidate.user);
     this.pendingAccount = null;
     candidate.challenge.done = { status: 'Success', user: displayUser(candidate.user) };
     candidate.challenge.doneUntil = Date.now() + 8000;
@@ -110,11 +110,15 @@ class CampusSession {
     return candidate.challenge.done;
   }
 
-  decideAccount(allow) {
+  async decideAccount(allow) {
     const candidate = this.pendingAccount;
     if (!candidate) return this.state();
-    if (allow) this.accept(candidate);
+    if (allow) {
+      candidate.saving ||= this.accept(candidate).finally(() => { candidate.saving = null; });
+      await candidate.saving;
+    }
     else {
+      if (candidate.saving) return this.state();
       this.pendingAccount = null;
       candidate.challenge.done = { status: 'Expired' };
       this.onChange();
@@ -122,13 +126,13 @@ class CampusSession {
     return this.state();
   }
 
-  save(cookie, user) {
+  async save(cookie, user) {
     const previous = this.credentials.load();
     const previousId = identity(previous?.user);
     const preserveScope = previous && previousId && previousId === identity(user);
     const epoch = preserveScope ? previous.accountEpoch : randomBytes(16).toString('hex');
+    await this.credentials.saveAsync(cookie, user, epoch);
     if (!preserveScope) this.mediaRefs.clear();
-    this.credentials.save(cookie, user, epoch);
     this.lastActivity = Date.now();
   }
 
@@ -152,7 +156,7 @@ class CampusSession {
       }
       const updated = client.getCookieHeader();
       if (updated !== stored.cookieHeader && next.cookieHeader === stored.cookieHeader) {
-        this.credentials.save(updated, stored.user, stored.accountEpoch);
+        await this.credentials.saveAsync(updated, stored.user, stored.accountEpoch);
       }
       this.lastActivity = Date.now();
       return value;

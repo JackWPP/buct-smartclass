@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { createRequire } from 'node:module';
@@ -8,7 +9,13 @@ const require = createRequire(import.meta.url);
 const { TranscriptionService } = require('../desktop/src/transcription-service.js');
 const { ModelGateway } = require('../desktop/src/model-providers.js');
 const { resolveBinary } = require('../desktop/src/download-manager.js');
-const dataDir = process.env.BUCT_APP_DATA_DIR || path.resolve('release/BUCT-SmartClass-0.5.0-win-x64/BUCT-SmartClass-0.5.0-win-x64/userdata/data');
+function defaultAppDataDir() {
+  const home = os.homedir();
+  if (process.platform === 'darwin') return path.join(home, 'Library', 'Application Support', 'buct-smartclass-desktop');
+  if (process.platform === 'win32') return path.join(process.env.APPDATA || path.join(home, 'AppData', 'Roaming'), 'buct-smartclass-desktop');
+  return path.join(process.env.XDG_CONFIG_HOME || path.join(home, '.config'), 'buct-smartclass-desktop');
+}
+const dataDir = process.env.BUCT_APP_DATA_DIR || defaultAppDataDir();
 const audioPath = path.resolve(process.env.BUCT_ASR_AUDIO || 'artifacts/asr-validation/real-course-audio.wav');
 const outputDir = path.resolve(process.env.BUCT_ASR_OUTPUT_DIR || 'artifacts/asr-validation');
 const original = JSON.parse(await fs.readFile(path.join(outputDir, 'sensevoice.json'), 'utf8'));

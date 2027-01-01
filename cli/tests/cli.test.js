@@ -1003,3 +1003,163 @@ test("MCP vault discovery bridges legacy knowledge-vault, parses YAML lectureIds
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("explicit config.json dataDir takes precedence in readConfig() and buct-sc study", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "buct-datadir-prec-"));
+  const cfgPath = path.join(dir, "config.json");
+  const cfgData = path.join(dir, "cfg-data");
+  const envData = path.join(dir, "env-data");
+  fs.mkdirSync(cfgData);
+  fs.mkdirSync(envData);
+  fs.writeFileSync(cfgPath, JSON.stringify({ dataDir: cfgData }), "utf8");
+
+  const db = new DatabaseSync(path.join(cfgData, "content.db"));
+  db.exec(`
+    CREATE TABLE knowledge_docs(
+      id TEXT PRIMARY KEY, scope_type TEXT, scope_key TEXT, course_key TEXT,
+      course_name TEXT, title TEXT, date_range TEXT, lecture_ids_json TEXT,
+      doc_json TEXT, markdown TEXT, vault_path TEXT, engine TEXT,
+      created_at TEXT, updated_at TEXT
+    );
+    INSERT INTO knowledge_docs VALUES(
+      'doc-cfg', 'lecture', 'L-CFG', 'ck1', 'Linear Algebra', 'Cfg Study Doc', '{}',
+      '["L-CFG"]', '{}', '# Cfg Study Doc', '', 'llm', 'now', 'now'
+    );
+  `);
+  db.close();
+
+  const prevCfg = process.env.BUCT_SC_CONFIG;
+  const prevEnv = process.env.BUCT_APP_DATA_DIR;
+  process.env.BUCT_SC_CONFIG = cfgPath;
+  process.env.BUCT_APP_DATA_DIR = envData;
+  try {
+    const c = app.readConfig();
+    assert.equal(c.dataDir, cfgData);
+
+    const studyRes = await captureRun(["study", "list"], {
+      BUCT_SC_CONFIG: cfgPath,
+      BUCT_APP_DATA_DIR: envData,
+    });
+    assert.equal(studyRes.code, 0, studyRes.stderr);
+    const body = JSON.parse(studyRes.stdout);
+    assert.equal(body.count, 1);
+    assert.equal(body.items[0].lectureIds[0], "L-CFG");
+  } finally {
+    if (prevCfg === undefined) delete process.env.BUCT_SC_CONFIG;
+    else process.env.BUCT_SC_CONFIG = prevCfg;
+    if (prevEnv === undefined) delete process.env.BUCT_APP_DATA_DIR;
+    else process.env.BUCT_APP_DATA_DIR = prevEnv;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("resolveSessionPath isolates new plaintext session.json from Electron Application Support / AppData dirs", () => {
+  const cfg = require("../src/config");
+  const prevSess = process.env.BUCT_SESSION_PATH;
+  const prevData = process.env.BUCT_APP_DATA_DIR;
+  delete process.env.BUCT_SESSION_PATH;
+  delete process.env.BUCT_APP_DATA_DIR;
+  try {
+    const macElectronDir = path.join(
+      os.tmpdir(),
+      "nonexistent-home",
+      "Library",
+      "Application Support",
+      "BUCT SmartClass",
+      "data",
+    );
+    const winElectronDir = path.join(
+      os.tmpdir(),
+      "nonexistent-home",
+      "AppData",
+      "Roaming",
+      "buct-smartclass-desktop",
+      "data",
+    );
+    assert.equal(cfg.isElectronDataDir(macElectronDir), true);
+    assert.equal(cfg.isElectronDataDir(winElectronDir), true);
+
+    const macSession = cfg.resolveSessionPath({}, macElectronDir);
+    assert.notEqual(macSession, path.join(macElectronDir, "session.json"));
+    const winSession = cfg.resolveSessionPath({}, winElectronDir);
+    assert.notEqual(winSession, path.join(winElectronDir, "session.json"));
+
+    const expectedFallback = fs.existsSync(
+      path.resolve(__dirname, "../../.smartclass/session.json"),
+    )
+      ? path.resolve(__dirname, "../../.smartclass/session.json")
+      : fs.existsSync(path.join(os.homedir(), ".buct-smartclass", "data", "session.json"))
+        ? path.join(os.homedir(), ".buct-smartclass", "data", "session.json")
+        : fs.existsSync(path.resolve(__dirname, "../../.smartclass"))
+          ? path.resolve(__dirname, "../../.smartclass/session.json")
+          : path.join(os.homedir(), ".buct-smartclass", "data", "session.json");
+    assert.equal(macSession, expectedFallback);
+    assert.equal(winSession, expectedFallback);
+
+    assert.equal(
+      cfg.defaultDownloadDir("/usr/local/lib/node_modules/buct-smartclass"),
+      path.join(os.homedir(), "Downloads", "BUCT智慧课堂录播"),
+    );
+    assert.equal(
+      cfg.defaultDownloadDir("/opt/buct-smartclass"),
+      path.join("/opt/buct-smartclass", "downloads"),
+    );
+  } finally {
+    if (prevSess === undefined) delete process.env.BUCT_SESSION_PATH;
+    else process.env.BUCT_SESSION_PATH = prevSess;
+    if (prevData === undefined) delete process.env.BUCT_APP_DATA_DIR;
+    else process.env.BUCT_APP_DATA_DIR = prevData;
+  }
+});
+
+test("buct-sc mcp config emits absolute node + script + BUCT_APP_DATA_DIR on darwin", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "buct-mcp-cfg-"));
+  const cfgPath = path.join(dir, "config.json");
+  const dataDir = path.join(dir, "data");
+  fs.mkdirSync(dataDir);
+  fs.writeFileSync(cfgPath, JSON.stringify({ dataDir }), "utf8");
+
+  const origDesc = Object.getOwnPropertyDescriptor(process, "platform");
+  try {
+    Object.defineProperty(process, "platform", { value: "darwin", configurable: true });
+    const macRes = await captureRun(["mcp", "config", "--json"], {
+      BUCT_SC_CONFIG: cfgPath,
+    });
+    assert.equal(macRes.code, 0, macRes.stderr);
+    const macCfg = JSON.parse(macRes.stdout).mcpServers["buct-smartclass"];
+    assert.equal(macCfg.command, process.execPath);
+    assert.deepEqual(macCfg.args, [path.resolve(__dirname, "../bin/buct-sc.js"), "mcp"]);
+    assert.deepEqual(macCfg.env, { BUCT_APP_DATA_DIR: dataDir });
+
+    Object.defineProperty(process, "platform", { value: "linux", configurable: true });
+    const linuxRes = await captureRun(["mcp", "config", "--json"], {
+      BUCT_SC_CONFIG: cfgPath,
+    });
+    assert.equal(linuxRes.code, 0, linuxRes.stderr);
+    const linuxCfg = JSON.parse(linuxRes.stdout).mcpServers["buct-smartclass"];
+    assert.deepEqual(linuxCfg, { command: "buct-sc", args: ["mcp"] });
+  } finally {
+    Object.defineProperty(process, "platform", origDesc);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("qrHalf supports 2-cell white quiet zone border and ANSI black-on-white codes", () => {
+  const matrix = [
+    [true, false],
+    [false, true],
+  ];
+  const plainBorder = bin.qrHalf(matrix, { border: 2, ansi: false });
+  assert.equal(plainBorder, "      \n  ▀▄  \n      \n");
+
+  const ansiBorder = bin.qrHalf(matrix, { border: 2, ansi: true });
+  const lines = ansiBorder.trimEnd().split("\n");
+  assert.equal(lines.length, 3);
+  for (const line of lines) {
+    assert.ok(line.startsWith("\x1b[38;5;16m\x1b[48;5;255m"));
+    assert.ok(line.endsWith("\x1b[0m"));
+  }
+  assert.equal(lines[0], "\x1b[38;5;16m\x1b[48;5;255m      \x1b[0m");
+  assert.equal(lines[1], "\x1b[38;5;16m\x1b[48;5;255m  ▀▄  \x1b[0m");
+  assert.equal(lines[2], "\x1b[38;5;16m\x1b[48;5;255m      \x1b[0m");
+});

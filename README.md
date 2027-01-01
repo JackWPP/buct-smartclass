@@ -60,9 +60,11 @@ Classroom Recast 不只是录播下载器。它把**周课表找课、板书+PPT
 
 学习成果不只留在播放器里。外部 AI 助手（Claude Desktop / Cursor / Codex / OpenCode）可直接通过**可安装 Node CLI（`buct-sc`）**、**内置 stdio JSON-RPC 2.0 MCP Server（`buct-sc mcp`，9 工具 + 3 本地资源）**或 Python CLI 访问本地知识库：
 
-```powershell
+```bash
 # 安装 Node CLI（Node >= 22.5，含终端扫码、课表聚合与内置 MCP Server）
-.\scripts\install-node-cli.ps1
+# Windows PowerShell：.\scripts\install-node-cli.ps1
+# macOS / Linux：
+sh scripts/install-node-cli.sh
 
 # 查看课表聚合、列出学习成果并导出 Obsidian 双链笔记（纯 JSON 输出）
 buct-sc timetable --json
@@ -88,7 +90,7 @@ buct-sc mcp
 | **Windows Portable EXE** | Windows 10/11 x64 | `BUCT-SmartClass-0.7.0-portable.exe` | 单文件免安装；TEMP 受限时改用绿色 ZIP |
 | **Windows 绿色 ZIP** | Windows 10/11 x64 | `BUCT-SmartClass-0.7.0-win-x64.zip` | 解压即用，不依赖系统 TEMP 解包 |
 | **macOS Apple Silicon** | macOS 13+ arm64 | `BUCT-SmartClass-0.7.0-macOS-arm64.dmg` / `.zip` | CI 自动构建，内置固定 SHA-256 的 arm64 FFmpeg 9.1 与 `SOURCE-OFFER.txt`；默认 ad-hoc 签名、未公证 |
-| **Node CLI + 内置 MCP** | Windows / macOS / Linux | `cli/`（Node >= 22.5）+ `install-node-cli.ps1` | 提供 `buct-sc` 命令与内置 9 工具 / 3 资源 stdio MCP Server |
+| **Node CLI + 内置 MCP** | Windows / macOS / Linux | `cli/`（Node >= 22.5）+ `install-node-cli.ps1` / `install-node-cli.sh` | 提供 `buct-sc` 命令与内置 9 工具 / 3 资源 stdio MCP Server |
 | **Python 零依赖 CLI** | Windows / macOS / Linux | `buct_smartclass-0.7.0-py3-none-any.whl` / `uv sync --locked` | Python 3.10+ 零第三方运行时依赖；支持 `sc.cmd` / `./sc` |
 | **Agent Skill** | 支持 Agent Skills 的客户端 | `skills/buct-smartclass/` | 通过 CLI 只读查询与导出本地学习成果 |
 

@@ -94,6 +94,30 @@ function readRawConfig() {
   return parsed;
 }
 
+function isElectronDataDir(dir) {
+  if (!dir) return false;
+  const resolved = path.resolve(dir);
+  if (
+    desktopDataCandidates().some(
+      (candidate) => path.resolve(candidate) === resolved,
+    )
+  ) {
+    return true;
+  }
+  const normalized = resolved.replace(/\\/g, "/");
+  return /\/(?:Library\/Application Support|AppData\/Roaming)\/(?:BUCT SmartClass|buct-smartclass-desktop)\/data$/i.test(
+    normalized,
+  );
+}
+
+function defaultDownloadDir(baseRoot = root) {
+  const segments = path.resolve(baseRoot).split(path.sep);
+  if (segments.includes("node_modules")) {
+    return path.join(os.homedir(), "Downloads", "BUCT智慧课堂录播");
+  }
+  return path.join(baseRoot, "downloads");
+}
+
 function resolveSessionPath(rawConfig, dataDir) {
   if (process.env.BUCT_SESSION_PATH && process.env.BUCT_SESSION_PATH.trim()) {
     return process.env.BUCT_SESSION_PATH.trim();
@@ -112,6 +136,7 @@ function resolveSessionPath(rawConfig, dataDir) {
 
   if (rawConfig.dataDir || process.env.BUCT_APP_DATA_DIR) return dataSession;
   if (fs.existsSync(path.join(root, ".smartclass"))) return repoSession;
+  if (isElectronDataDir(dataDir)) return homeSession;
   return dataSession;
 }
 
@@ -131,7 +156,7 @@ function readConfig() {
     dnsServers: ["202.4.130.101", "223.5.5.5", "119.29.29.29"],
     webvpnHost: "w.buct.edu.cn",
     dataDir,
-    downloadDir: path.join(root, "downloads"),
+    downloadDir: defaultDownloadDir(root),
     vaultDir: path.join(dataDir, "vault"),
     ...value,
     configPath: file,
@@ -163,4 +188,6 @@ module.exports = {
   defaultConfigPath,
   detectDesktopDataDir,
   resolveSessionPath,
+  defaultDownloadDir,
+  isElectronDataDir,
 };

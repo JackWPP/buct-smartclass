@@ -365,7 +365,7 @@ class SsoBrowser {
 }
 
 class WebVpnManager {
-  constructor({ store = null, timeout = 25000, verbose = false, browserFactory = null } = {}) {
+  constructor({ store = null, timeout = 25000, verbose = false, browserFactory = null, deferLoad = false } = {}) {
     this.store = store;
     this.timeout = timeout;
     this.verbose = verbose;
@@ -377,12 +377,17 @@ class WebVpnManager {
     this.lastState = 'missing';
     this.lastDetail = '尚未保存 WebVPN ticket';
     this.pendingSms = null;
-    this._load();
+    this._persistQueue = null;
+    if (!deferLoad) this._load(store?.load());
   }
 
-  _load() {
-    if (!this.store) return;
-    const data = this.store.load();
+  async hydrate() {
+    const pending = this._persistQueue;
+    const data = typeof this.store?.loadAsync === 'function' ? await this.store.loadAsync() : this.store?.load();
+    if (pending === this._persistQueue) this._load(data);
+  }
+
+  _load(data) {
     if (!data) return;
     const name = typeof data.ticketName === 'string' ? data.ticketName : '';
     const value = typeof data.ticketValue === 'string' ? data.ticketValue : '';
@@ -404,11 +409,7 @@ class WebVpnManager {
 
   _persist() {
     if (!this.store) return;
-    if (!this.hasTicket && !this.ssoCookies.length) {
-      this.store.clear();
-      return;
-    }
-    this.store.save({
+    const data = this.hasTicket || this.ssoCookies.length ? {
       version: 1,
       portalHost: WEBVPN_HOST,
       ticketName: this.ticketName,
@@ -418,7 +419,20 @@ class WebVpnManager {
       lastDetail: this.lastDetail,
       lastValidatedAt: this.lastValidatedAt,
       updatedAt: new Date().toISOString(),
-    });
+    } : null;
+    if (typeof this.store.saveAsync === 'function') return this._persistAsync(data);
+    if (data) this.store.save(data);
+    else this.store.clear();
+  }
+
+  _persistAsync(data) {
+    const write = () => data ? this.store.saveAsync(data) : this.store.clear();
+    this._persistQueue = (this._persistQueue || Promise.resolve()).then(write, write);
+    return this._persistQueue;
+  }
+
+  flushPersist() {
+    return this._persistQueue || Promise.resolve();
   }
 
   get hasTicket() {
@@ -461,14 +475,14 @@ class WebVpnManager {
     this.lastState = 'missing';
     this.lastDetail = '尚未保存 WebVPN ticket';
     this.pendingSms = null;
-    if (this.store) this.store.clear();
+    return this._persist();
   }
 
   cancelPendingSms() {
     this.pendingSms = null;
   }
 
-  adoptTicket(name, value, { keepSso = true } = {}) {
+  adoptTicket(name, value, { keepSso = true, detail = 'WebVPN ticket 有效' } = {}) {
     if (!String(name).startsWith(WEBVPN_TICKET_PREFIX) || !String(value || '').trim()) {
       throw new WebVpnAuthError('无效的 WebVPN ticket。');
     }
@@ -477,13 +491,14 @@ class WebVpnManager {
     if (!keepSso) this.ssoCookies = [];
     this.lastValidatedAt = new Date().toISOString();
     this.lastState = 'valid';
-    this.lastDetail = 'WebVPN ticket 有效';
-    this._persist();
+    this.lastDetail = detail;
+    return this._persist();
   }
 
   absorbSetCookies(setCookies) {
     const list = Array.isArray(setCookies) ? setCookies : setCookies ? [setCookies] : [];
     const kept = [];
+    const warnPersist = () => console.warn('[BUCT] 无法保存更新后的 WebVPN 凭据。');
     for (const raw of list) {
       const first = String(raw).split(';')[0].trim();
       const idx = first.indexOf('=');
@@ -498,13 +513,15 @@ class WebVpnManager {
         continue;
       }
       if (value) {
-        if (name !== this.ticketName || value !== this.ticketValue) this.adoptTicket(name, value, { keepSso: true });
+        if (name !== this.ticketName || value !== this.ticketValue) {
+          this.adoptTicket(name, value, { keepSso: true })?.catch(warnPersist);
+        }
       } else if (name === this.ticketName) {
         this.ticketName = null;
         this.ticketValue = null;
         this.lastState = 'expired';
         this.lastDetail = 'WebVPN ticket 已失效，需要重新认证。';
-        this._persist();
+        this._persist()?.catch(warnPersist);
       }
     }
     return kept;
@@ -564,45 +581,45 @@ class WebVpnManager {
     return { valid: false, rotatedName: null, rotatedValue: null };
   }
 
-  _setState(state, detail) {
+  async _setState(state, detail) {
     this.lastState = state;
     this.lastDetail = detail;
-    this._persist();
+    // A missing in-memory ticket can also mean the saved file is still locked.
+    if (state !== 'missing' || this.hasTicket || this.ssoCookies.length) await this._persist();
     return { state, detail };
   }
 
   async validateSaved() {
-    if (!this.hasTicket) {
-      if (this.ssoCookies.length) {
-        try {
-          if (await this.renewSilently()) return this._setState('valid', 'WebVPN ticket 已通过 SSO 会话静默续签。');
-        } catch {
-          // 无 SSO 会话或网络不可用时保持未认证状态。
-        }
-      }
-      return this._setState('missing', '尚未保存 WebVPN ticket。');
-    }
-    const check = await this.validateTicket(this.ticketName, this.ticketValue);
-    if (check.valid) {
+    const hadTicket = this.hasTicket;
+    const check = hadTicket ? await this.validateTicket(this.ticketName, this.ticketValue) : null;
+    if (check?.valid) {
       if (check.rotatedName && check.rotatedValue
         && (check.rotatedName !== this.ticketName || check.rotatedValue !== this.ticketValue)) {
-        this.adoptTicket(check.rotatedName, check.rotatedValue, { keepSso: true });
+        await this.adoptTicket(check.rotatedName, check.rotatedValue, { keepSso: true });
       } else {
         this.lastValidatedAt = new Date().toISOString();
         this.lastState = 'valid';
         this.lastDetail = 'WebVPN ticket 有效。';
-        this._persist();
+        await this._persist();
       }
       return { state: 'valid', detail: 'WebVPN ticket 有效。' };
     }
+    let session;
     try {
-      if (await this.renewSilently()) return this._setState('valid', 'WebVPN ticket 已通过 SSO 会话静默续签。');
+      session = await this._findRenewedSession();
     } catch (error) {
+      if (!hadTicket) return this._setState('missing', '尚未保存 WebVPN ticket。');
       if (check.offline || (error && (error.code === 'NETWORK_ERROR' || error.code === 'NETWORK_TIMEOUT'))) {
         return this._setState('offline', '无法验证 WebVPN ticket（网络不可用）。');
       }
       return this._setState('expired', `WebVPN ticket 已失效：${error.message}`);
     }
+    if (session) {
+      const detail = 'WebVPN ticket 已通过 SSO 会话静默续签。';
+      await this._adoptSession(session, detail);
+      return { state: 'valid', detail };
+    }
+    if (!hadTicket) return this._setState('missing', '尚未保存 WebVPN ticket。');
     if (check.offline) return this._setState('offline', '无法验证 WebVPN ticket（网络不可用）。');
     return this._setState('expired', 'WebVPN ticket 已失效，请重新执行 WebVPN 认证。');
   }
@@ -625,7 +642,7 @@ class WebVpnManager {
     const check = await this.validateTicket(found[0], found[1]);
     if (check.offline) throw new NetworkError('无法连接 WebVPN 验证 ticket，请检查网络后重试。');
     if (!check.valid) throw new WebVpnAuthError('导入的 WebVPN ticket 无效或已过期，请先在浏览器/统一身份认证中登录。');
-    this.adoptTicket(check.rotatedName || found[0], check.rotatedValue || found[1], { keepSso: false });
+    await this.adoptTicket(check.rotatedName || found[0], check.rotatedValue || found[1], { keepSso: false });
     return this.describe();
   }
 
@@ -638,12 +655,15 @@ class WebVpnManager {
       seen.add(key);
       const check = await this.validateTicket(name, value);
       if (check.valid) {
-        this.ssoCookies = browser.jar.dump();
-        this.adoptTicket(check.rotatedName || name, check.rotatedValue || value, { keepSso: true });
-        return { name, value };
+        return { name: check.rotatedName || name, value: check.rotatedValue || value, cookies: browser.jar.dump() };
       }
     }
     return null;
+  }
+
+  _adoptSession(session, detail) {
+    this.ssoCookies = session.cookies;
+    return this.adoptTicket(session.name, session.value, { detail });
   }
 
   _ssoLoginUrl() {
@@ -680,7 +700,10 @@ class WebVpnManager {
     const loginUrl = this._ssoLoginUrl();
     let page = await browser.follow(loginUrl, { headers: { Referer: `https://${SSO_HOST}/login` } });
     let session = await this._sessionFromCandidates(browser, page.tickets);
-    if (session) return { needsSms: false, status: this.describe() };
+    if (session) {
+      await this._adoptSession(session);
+      return { needsSms: false, status: this.describe() };
+    }
     if (page.status !== 200) throw new WebVpnAuthError(`统一身份认证页面加载失败（HTTP ${page.status}）。`);
     let body = page.text;
     const croypto = htmlField(body, 'login-croypto');
@@ -704,7 +727,10 @@ class WebVpnManager {
       },
     });
     session = await this._sessionFromCandidates(browser, page.tickets);
-    if (session) return { needsSms: false, status: this.describe() };
+    if (session) {
+      await this._adoptSession(session);
+      return { needsSms: false, status: this.describe() };
+    }
     if (page.tickets.length) throw new WebVpnAuthError('统一身份认证完成，但网页版 VPN 没有生效，请重试或导入浏览器 ticket。');
     body = page.text;
     const loginType = htmlField(body, 'current-login-type') || '';
@@ -769,15 +795,23 @@ class WebVpnManager {
     }
     const session = await this._sessionFromCandidates(pending.browser, page.tickets);
     if (!session) throw new WebVpnAuthError('短信验证完成，但网页版 VPN 没有生效，请重试或导入浏览器 ticket。');
+    await this._adoptSession(session);
     this.pendingSms = null;
     return { needsSms: false, status: this.describe() };
   }
 
-  async renewSilently() {
-    if (!this.ssoCookies.length) return false;
+  async _findRenewedSession() {
+    if (!this.ssoCookies.length) return null;
     const browser = this._createBrowser(this.ssoCookies);
     const page = await browser.follow(this._ssoLoginUrl());
-    return Boolean(await this._sessionFromCandidates(browser, page.tickets));
+    return this._sessionFromCandidates(browser, page.tickets);
+  }
+
+  async renewSilently() {
+    const session = await this._findRenewedSession();
+    if (!session) return false;
+    await this._adoptSession(session);
+    return true;
   }
 }
 

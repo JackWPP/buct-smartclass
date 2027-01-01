@@ -5,7 +5,7 @@
 BUCT SmartClass v0.7.0 为 AI Agent 提供两条互补的接入路径，无需复制核心逻辑：
 
 1. **内置 stdio MCP Server + Node CLI（`buct-sc`，Node >= 22.5）**：面向支持 MCP 的 AI 宿主（Cursor、Windsurf、Claude Desktop 等兼容客户端；注意本项目许可证为 [MITNC-1.0](license.md)），原生暴露课程、课表、转写检索、一次课学习文档、笔记、标签与 4 格式导出。
-2. **可移植 Agent Skill（`skills/buct-smartclass/`）**：把 Python CLI（`sc.cmd` / `./sc` / `uv run --frozen buct-smartclass`）的网络诊断、WebVPN 认证、扫码登录、检索、解析、断点续传下载、多段合并校验与 `sc study` 封装为规范工作流与 PowerShell 助手脚本。
+2. **可移植 Agent Skill（`skills/buct-smartclass/`）**：把 Python CLI（`sc.cmd` / `./sc` / `uv run --frozen buct-smartclass`）的网络诊断、WebVPN 认证、扫码登录、检索、解析、断点续传下载、多段合并校验与 `sc study` 封装为规范工作流与跨平台助手脚本（Windows `.ps1` 与 macOS/Linux POSIX `.sh`）。
 
 ## 1. 通过内置 MCP Server 接入（推荐读取与复习）
 
@@ -33,11 +33,11 @@ skills/buct-smartclass/
 │   ├── cli-reference.md           # 下载命令/参数、退出码、JSON 字段与接口速查
 │   └── study-api.md               # 本地学习成果 list/show/export 的 JSON 与导出契约
 └── scripts/
-    ├── _common.ps1                # 公共定位逻辑（支持仓库内、project-root.txt、环境变量）
-    ├── start-login.ps1            # 后台启动扫码登录，立即返回 PID、日志与二维码路径
-    ├── diagnose.ps1               # 调用 doctor 输出 DNS/代理/WebVPN/FFmpeg 诊断
-    └── verify-download.ps1        # 只读核对产物大小、ffprobe 时长与 .part/.merging 残留
-scripts/install-skill.ps1          # 复制或联接安装到用户技能目录
+    ├── _common.{ps1,sh}           # 公共定位逻辑（支持仓库内、project-root.txt、软链与环境变量）
+    ├── start-login.{ps1,sh}       # 后台启动扫码登录，立即返回 PID、日志与二维码路径
+    ├── diagnose.{ps1,sh}          # 调用 doctor 输出 DNS/代理/WebVPN/FFmpeg 诊断
+    └── verify-download.{ps1,sh}   # 只读核对产物大小、ffprobe 时长与 .part/.merging 残留
+scripts/install-skill.{ps1,sh}     # 复制或联接/软链安装到用户技能目录
 ```
 
 ### Windows 安装（PowerShell 7 `pwsh` 或 5.1）
@@ -62,17 +62,41 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install-skill.
 
 - **幂等与归属保护**：复制模式写入 `project-root.txt`（定位仓库根）与 `.skill-install.json`（归属指纹）。内容一致时打印 `Up to date`；仓库移动后重跑安装器即可刷新，或临时设 `BUCT_SMARTCLASS_HOME=<仓库根>`。
 - **卸载**：删除目标技能目录即可（联接模式请用 `cmd /c rmdir "<路径>"`，避免误删源目录）。
-- **macOS / Linux**：可直接在仓库内让 Agent 读取 `skills/buct-smartclass/SKILL.md` 并调用 `./sc` 或 `buct-sc`；如需运行 `.ps1` 助手则需安装 `pwsh` 7。
+
+### macOS / Linux 安装（POSIX `sh`）
+
+无需安装 `pwsh` 7；直接运行 `scripts/install-skill.sh` 并使用 `skills/buct-smartclass/scripts/*.sh` 助手：
+
+```sh
+# 预览变更（不改文件）
+sh ./scripts/install-skill.sh --dry-run
+
+# 默认复制安装到 ~/.codex/skills/buct-smartclass
+sh ./scripts/install-skill.sh
+
+# 客户端预设与软链模式
+sh ./scripts/install-skill.sh --client claude --mode symlink
+sh ./scripts/install-skill.sh --client cursor --mode copy
+sh ./scripts/install-skill.sh --target /path/to/buct-smartclass --force
+```
+
+| 参数 | 作用 |
+| --- | --- |
+| `--target <目录>` | 目标技能目录（默认 `~/.codex/skills/buct-smartclass`） |
+| `--client codex\|claude\|cursor` | 使用对应客户端技能目录预设 |
+| `--mode copy\|symlink` | 复制（写入 `project-root.txt` 与 `.skill-install.json`）或软链（不写回仓库源目录） |
+| `--force` | 允许替换非本脚本管理的同名目录、文件或指向其他路径的软链 |
+| `--dry-run` | 只预览，不做任何写入 |
 
 ## 3. Agent 端到端下载与复习工作流
 
 Agent 按 `SKILL.md` 顺序执行，只在**扫码确认**或**用户本人 WebVPN 认证**时暂停：
 
-1. **网络诊断与登录检查**：先执行 `sc.cmd whoami`；遇 Clash 伪 IP、DNS 失败或校外访问时运行 `sc.cmd doctor --json`（或 `scripts/diagnose.ps1 -Json`）。直连默认绕过 `198.18.0.0/15` 伪 IP；校外先由用户本人在终端执行一次 `sc.cmd webvpn login`，后续命令加全局 `--webvpn`。
-2. **扫码登录（人工确认）**：前台 `sc.cmd login --timeout 600` 或后台 `pwsh -File skills\buct-smartclass\scripts\start-login.ps1 -TimeoutSec 600`（WebVPN 模式加 `-WebVpn`）。Agent 把 `.smartclass/login_qr.png` 交给用户扫码确认，轮询日志直到登录成功并用 `whoami` 复核。
+1. **网络诊断与登录检查**：先执行 `sc.cmd whoami`（macOS/Linux `./sc whoami`）；遇 Clash 伪 IP、DNS 失败或校外访问时运行 `doctor --json`（或 `scripts/diagnose.ps1 -Json` / `scripts/diagnose.sh --json`）。直连默认绕过 `198.18.0.0/15` 伪 IP；校外先由用户本人在终端执行一次 `webvpn login`，后续命令加全局 `--webvpn`。
+2. **扫码登录（人工确认）**：前台 `login --timeout 600` 或后台 `pwsh -File skills\buct-smartclass\scripts\start-login.ps1 -TimeoutSec 600` / `sh skills/buct-smartclass/scripts/start-login.sh --timeout 600`（WebVPN 模式加 `-WebVpn` / `--webvpn`）。Agent 把 `.smartclass/login_qr.png` 交给用户扫码确认，轮询日志直到登录成功并用 `whoami` 复核。
 3. **课程检索与解析**：`courses --search "<关键词>" --limit 20` 找课 → `inspect <序号|NewID>` 确认分段数（已自动去重二教 C/D 栋 `ResourceMode: 1+0` 重复分段）、轨道（`auto` / `VGA` / `all`）与总大小。
 4. **下载与续传**：`download <序号|NewID> [--track ...] [--out <目录>] [--quiet]`。自动检查磁盘空间、跳过已完成且校验通过的文件、保留 `.part` 断点续传；HTTP 403 立即报签名过期，重跑刷新链接即可继续。
-5. **只读校验与汇报**：运行 `pwsh -File skills\buct-smartclass\scripts\verify-download.ps1 -Path "<目录或 MP4>"` 核对大小、ffprobe 时长与残留文件（退出码 `0` 完整、`2` 缺产物或有残留、`1` 路径不存在），再向用户汇报绝对路径、大小、时长与轨道。
+5. **只读校验与汇报**：运行 `pwsh -File skills\buct-smartclass\scripts\verify-download.ps1 -Path "<目录或 MP4>"` 或 `sh skills/buct-smartclass/scripts/verify-download.sh "<目录或 MP4>"` 核对大小、ffprobe 时长与残留文件（退出码 `0` 完整、`2` 缺产物或有残留、`1` 路径不存在），再向用户汇报绝对路径、大小、时长与轨道。
 
 ### 本地学习成果复用（`sc study` / `buct-sc study`）
 

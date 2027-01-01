@@ -1541,7 +1541,7 @@ function downloadActions(task) {
       ? `<button class="action-btn soft" data-action="webvpn" type="button">重新认证 WebVPN</button>` : '';
     return `${auth}${vpnAuth}${livePlay}<button class="action-btn primary" data-action="resume" data-id="${id}" type="button">${ICONS.play}继续</button><button class="action-btn danger" data-action="remove" data-id="${id}" type="button" title="移除记录，文件会保留">${ICONS.trash}移除</button>`;
   }
-  return `<button class="action-btn primary" data-action="openfile" data-id="${id}" type="button">${ICONS.play}播放</button>
+  return `<button class="action-btn primary" data-action="play-download" title="使用内置播放器播放" data-id="${id}" type="button">${ICONS.play}播放</button>
     <button class="action-btn soft" data-action="showfolder" data-id="${id}" type="button">${ICONS.folder}打开文件夹</button>
     <button class="action-btn muted" data-action="remove" data-id="${id}" type="button" title="仅移除记录，不删除文件">${ICONS.trash}移除记录</button>`;
 }
@@ -2270,6 +2270,7 @@ function stopSecondaryVideo() {
 
 function playbackRequestForActive(positionMs, track = currentPrimaryTrack()) {
   const request = PlayerView.playbackRequest(state.player.source || {}, track, state.player.activeId, positionMs);
+  // Local previews resolve the selected download through request.downloadTaskId.
   if (state.player.local) request.assetKey = null;
   return request;
 }
@@ -2775,10 +2776,10 @@ async function playDownloadTask(id) {
   };
   const fallbackItem = playerItemForCourse(course);
   try {
-    setVideoLoading(true, '正在从分块缓存建立播放…');
+    setVideoLoading(true, task.state === 'completed' ? '正在打开内置播放器…' : '正在从分块缓存建立播放…');
     const result = await api.getDownloadPlayback(id);
     if (result.local && result.playback) {
-      await startPlayback(currentMediaItem(task.newId) || fallbackItem, result.playback, { autoplay: true });
+      await startPlayback(result.playback.media || currentMediaItem(task.newId) || fallbackItem, result.playback, { autoplay: true });
       return;
     }
     if (!result.stream) throw new Error('这个下载任务没有可播放的分块数据。');
@@ -4111,8 +4112,7 @@ $('#downloadsGrid').addEventListener('click', async (event) => {
       button.disabled = true;
       const result = await api.removeDownload(id);
       if (result) showToast('已移除记录，本地文件仍保留', 'info');
-    } else if (action === 'openfile') await api.openDownloadFile(id);
-    else if (action === 'play-download') await playDownloadTask(id);
+    } else if (action === 'play-download') await playDownloadTask(id);
     else if (action === 'showfolder') await api.showDownloadInFolder(id);
     else if (action === 'login') showLogin('下载任务需要重新登录，扫码后请回到下载管理点击“继续”。');
     else if (action === 'webvpn') {
@@ -4947,7 +4947,7 @@ window.smartclass.onWebVpnRequired((message) => {
     };
     state.ffmpegAvailable = info.ffmpegAvailable !== false;
     $('#appVersion').textContent = `v${info.version}`;
-    if (!info.secureStorageAvailable) {
+    if (info.secureStorageAvailable === false) {
       showToast('系统安全存储不可用：登录和 WebVPN 凭据将不会被保存。', 'error');
     }
     if (info.ffmpegAvailable === false) {

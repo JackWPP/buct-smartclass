@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
 import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
 
 const require = createRequire(import.meta.url);
 
@@ -155,7 +156,7 @@ if (inspectOnly || (!newId && !synthetic)) {
 const course = initial.courses.find((item) => item.newId === (synthetic ? 'synthetic-dual' : newId));
 if (!course) throw new Error(`课程不在当前账号列表中：${newId}`);
 if (synthetic) {
-  const videoUrl = process.env.BUCT_SMOKE_VIDEO_URL || 'file:///C:/Projects/buct-smartclass/artifacts/electron-study-smoke/test.mp4';
+  const videoUrl = process.env.BUCT_SMOKE_VIDEO_URL || pathToFileURL(path.resolve('artifacts/electron-study-smoke/test.mp4')).href;
   await evaluate(`(async () => {
     document.querySelector('#loginView').classList.add('hidden');
     document.querySelector('#mainView').classList.remove('hidden');

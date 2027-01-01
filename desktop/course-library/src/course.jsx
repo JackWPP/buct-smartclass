@@ -56,6 +56,9 @@ import {
   adapt,
   userName,
   needLogin,
+  isMac,
+  revealFolderLabel,
+  openFolderLabel,
 } from './library.js'
 import { Login } from './login.jsx'
 import { Timetable, weekOf } from './timetable.jsx'
@@ -82,6 +85,10 @@ import {
 } from './common.jsx'
 
 const defaults = { theme: 'light', layout: 'list', speed: 1, auto: false, volume: 0.75 }
+const systemTheme = () =>
+  typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches
+    ? 'dark'
+    : 'light'
 const pages = [
   ['library', '我的课程'],
   ['favorites', '我的收藏'],
@@ -128,15 +135,17 @@ function isTaskActive(state) {
   return ['queued', 'preparing', 'downloading', 'merging', 'running', 'retry_wait'].includes(state)
 }
 
-function App({ initial, snapshot, account, online, refresh, initialTheme }) {
+function App({ initial, snapshot, account, online, refresh, initialTheme, explicitTheme = null, secureStorageAvailable = true }) {
   const [state, set] = useState(() => ({
       ...defaults,
       ...preferences(),
-      ...(initialTheme ? { theme: initialTheme } : {}),
+      theme: initialTheme || systemTheme(),
       ...initial.state,
       account,
       online,
     })),
+    [hideSecureWarn, setHideSecureWarn] = useState(false),
+    [secureStorageUpdate, setSecureStorageUpdate] = useState(null),
     [jobs, setJobs] = useState({}),
     [knowledgeVersion, bumpKnowledge] = useState(0),
     [terms, setTerms] = useState([]),
@@ -161,7 +170,7 @@ function App({ initial, snapshot, account, online, refresh, initialTheme }) {
   const timer = useRef(),
     intent = useRef({}),
     root = useRef(null),
-    themeSynced = useRef(false)
+    themeOverride = useRef(Boolean(explicitTheme))
 
   const page = path[0] || 'library',
     c = courses[+path[1]],
@@ -178,6 +187,7 @@ function App({ initial, snapshot, account, online, refresh, initialTheme }) {
     setStorage(next.storage)
   }, [snapshot, playing])
   useEffect(() => { set(old => ({ ...old, online, account })) }, [online, account])
+  useEffect(() => api?.onSecureStorageUpdate?.(({ available }) => setSecureStorageUpdate(available)), [])
 
   useEffect(() => {
     if (!online || !api?.listSemesters) return
@@ -198,6 +208,12 @@ function App({ initial, snapshot, account, online, refresh, initialTheme }) {
     (change) => set((old) => ({ ...old, ...(typeof change === 'function' ? change(old) : change) })),
     [],
   )
+  const setTheme = useCallback((nextTheme) => {
+    if (nextTheme !== 'light' && nextTheme !== 'dark') return Promise.resolve(null)
+    themeOverride.current = true
+    set((old) => ({ ...old, theme: nextTheme }))
+    return api?.updateSettings?.({ uiTheme: nextTheme }).catch?.(() => null) || Promise.resolve(null)
+  }, [])
   const notify = useCallback((msg) => {
     flash(String(msg || ''))
     clearTimeout(timer.current)
@@ -334,6 +350,12 @@ function App({ initial, snapshot, account, online, refresh, initialTheme }) {
         panelTo('webvpn')
       }))
     }
+    if (api?.onOpenSettings) {
+      unsubs.push(api.onOpenSettings(() => {
+        searchTo(false)
+        panelTo('settings')
+      }))
+    }
     return () => {
       for (const off of unsubs) {
         try { off?.() } catch { /* ignore */ }
@@ -351,13 +373,22 @@ function App({ initial, snapshot, account, online, refresh, initialTheme }) {
 
   useEffect(() => {
     document.documentElement.dataset.theme = state.theme
-    if (!themeSynced.current) {
-      themeSynced.current = true
-      api?.updateSettings?.({ uiTheme: state.theme }).catch?.(() => {})
-      return
-    }
-    api?.updateSettings?.({ uiTheme: state.theme }).catch?.(() => {})
   }, [state.theme])
+
+  useEffect(() => {
+    const mq = typeof window !== 'undefined' ? window.matchMedia?.('(prefers-color-scheme: dark)') : null
+    if (!mq) return
+    const onChange = (e) => {
+      if (themeOverride.current) return
+      set((old) => ({ ...old, theme: e.matches ? 'dark' : 'light' }))
+    }
+    if (mq.addEventListener) mq.addEventListener('change', onChange)
+    else if (mq.addListener) mq.addListener(onChange)
+    return () => {
+      if (mq.removeEventListener) mq.removeEventListener('change', onChange)
+      else if (mq.removeListener) mq.removeListener(onChange)
+    }
+  }, [])
 
   useEffect(() => api?.onSessionValidated?.(({ expired, user }) => {
     if (expired) update({ account: null, online: false })
@@ -446,18 +477,22 @@ function App({ initial, snapshot, account, online, refresh, initialTheme }) {
     if (history.state?.buctBack && (!onlyFrom || history.state.buctFrom === '#/' + onlyFrom)) history.back()
     else go(fallback, { replace: true })
   }
-  function watch(course, i = progress(course, state).index, start = null, auto = false) {
+  function watch(course, i = progress(course, state).index, start = null, auto = false, options = null) {
     if (!course?.lessons?.length) return notify('该课程暂无可播放的课时')
     const safeIdx = Math.max(0, Math.min(course.lessons.length - 1, Number.isFinite(i) ? i : 0))
     const to = '/watch/' + course.tile + '/' + safeIdx
+    const downloadTaskId = options?.downloadTaskId ? String(options.downloadTaskId) : null
     searchTo(false)
     panelTo('')
     if (location.hash === '#' + to) {
+      if (downloadTaskId && root.current?.openDownload) {
+        root.current.openDownload(downloadTaskId)
+      }
       if (start !== null && root.current) root.current.currentTime = start
       if (auto) root.current?.play?.()?.catch?.(() => {})
       return
     }
-    intent.current = { start, auto, to }
+    intent.current = { start, auto, to, downloadTaskId }
     navigate('#' + to, playing)
   }
   async function favorite(tile) {
@@ -527,6 +562,7 @@ function App({ initial, snapshot, account, online, refresh, initialTheme }) {
           terms,
           knowledgeVersion,
           update,
+          setTheme,
           page,
           go,
           back,
@@ -567,6 +603,26 @@ function App({ initial, snapshot, account, online, refresh, initialTheme }) {
         }}
       >
         <Shell backInContent={playing}>
+          {(secureStorageUpdate ?? secureStorageAvailable) === false && !hideSecureWarn && (
+            <div className="statusBanner warn secureStorageNotice" role="status">
+              <AlertCircle className="bannerIcon" />
+              <div className="bannerCopy">
+                <b>{isMac ? '系统钥匙串加密不可用' : '系统安全存储不可用'}</b>
+                <small>
+                  {isMac
+                    ? '当前无法安全保存登录会话与 API Key，应用不会明文落盘。请解锁 macOS 登录钥匙串或允许应用访问后重启。'
+                    : '当前无法加密保存登录会话与 API Key，应用不会明文落盘。请检查系统凭据服务后重启。'}
+                </small>
+              </div>
+              <button
+                type="button"
+                className="pillBtn mini"
+                onClick={() => setHideSecureWarn(true)}
+              >
+                知道了
+              </button>
+            </div>
+          )}
           {playing ? (
             <Player key={c.id} c={c} i={idx} />
           ) : page === 'timetable' ? (
@@ -661,7 +717,7 @@ function Panel({ type, close }) {
           )
         ) : type === 'shortcuts' ? (
           [
-            ['快捷搜索', '⌘ / Ctrl + K'],
+            ['快捷搜索', isMac ? '⌘ K' : 'Ctrl + K'],
             ['播放或暂停', 'Space'],
             ['后退或前进 5 秒', '← / →'],
             ['时间点笔记', 'N'],
@@ -1360,7 +1416,7 @@ function Screen({ c, i, toggle, onTimeUpdate, onNote, capture }) {
     const bucket = Math.min(Math.max(0, d - 0.2), Math.floor(hoverSec / 5) * 5)
     const leftPct = Math.max(10, Math.min(90, ratio * 100))
     const req = r.current.playbackRequest(bucket * 1000)
-    const cacheKey = `${req.newId}|${req.assetKey || ''}|${req.trackId || ''}|${req.positionMs}`
+    const cacheKey = `${req.newId}|${req.assetKey || ''}|${req.trackId || ''}|${req.downloadTaskId || ''}|${req.positionMs}`
     const cached = previewCache.current.get(cacheKey)
     if (cached) {
       clearTimeout(previewTimer.current)
@@ -1431,10 +1487,14 @@ function Screen({ c, i, toggle, onTimeUpdate, onNote, capture }) {
   useEffect(() => {
     if (!video.current) return
     const auto = intent.current.auto && intent.current.to === '/watch/' + c.tile + '/' + i
+    const downloadTaskId = intent.current.to === '/watch/' + c.tile + '/' + i
+      ? (intent.current.downloadTaskId || null)
+      : null
     intent.current = {}
     let prefetched = false
     const playback = connectVideo(video.current, raw, {
       start: initial.current,
+      downloadTaskId,
       single: () => setViewMode('single'),
       auto,
       settings: () => latest.current,
@@ -1474,7 +1534,7 @@ function Screen({ c, i, toggle, onTimeUpdate, onNote, capture }) {
       message: notify,
       failed(error) {
         run(false)
-        if (needLogin(error) || !latest.current.account) panelTo('login')
+        if (needLogin(error) || (!downloadTaskId && !latest.current.account)) panelTo('login')
         else notify(apiErrorText(error, '无法加载本讲，请检查网络或重新登录'))
       },
     })
@@ -2103,6 +2163,7 @@ function TasksPage() {
     pipelineJobs,
     storage,
     notify,
+    watch,
     refreshStorage,
     refreshPipeline,
     refreshDownloads,
@@ -2182,6 +2243,55 @@ function TasksPage() {
     } catch (error) {
       notify(apiErrorText(error, '操作失败'))
     }
+  }
+
+  function playInApp(task) {
+    let loc = findLectureLocation(task?.newId)
+    const savedCourse = task?.course && typeof task.course === 'object' ? task.course : null
+    if (!loc && task?.state === 'completed' && task?.id && task?.newId && savedCourse &&
+      (savedCourse.Title || savedCourse.CourseName || savedCourse.Teachers)) {
+      const raw = {
+        ...savedCourse,
+        NewID: String(task.newId),
+        Title: task.title || savedCourse.Title || '录播',
+        Duration: Number(task.duration) || Number(savedCourse.Duration) || 0,
+      }
+      const tile = courses.length
+      const lesson = {
+        raw,
+        id: raw.NewID,
+        title: raw.Title,
+        seconds: raw.Duration,
+        date: String(raw.StartTime || '').slice(0, 10) || 'undated',
+        place: [raw.TeachingBuildingName, raw.ClassRoomName].filter(Boolean).join(' ') || '地点未记录',
+        local: true,
+        cached: false,
+        summary: '',
+        points: [],
+        tags: [],
+      }
+      const c = {
+        id: `download-${task.id}`,
+        name: raw.CourseName || raw.Title,
+        tile,
+        teacher: raw.Teachers || task.teacher || '教师未记录',
+        lessons: [lesson],
+        sessions: [],
+        tags: [],
+        art: 0,
+        place: lesson.place,
+        downloadCount: 1,
+        cacheCount: 0,
+        search: `${raw.CourseName || ''} ${raw.Title} ${raw.Teachers || ''}`.toLowerCase(),
+      }
+      courses.push(c)
+      loc = { c, tile, i: 0, lesson }
+    }
+    if (!loc) {
+      notify('当前课程目录中未找到该课时，请先同步课程或点击「外部打开」')
+      return
+    }
+    watch(loc.c, loc.i, null, true, { downloadTaskId: task.id })
   }
 
   return (
@@ -2273,7 +2383,7 @@ function TasksPage() {
             {storage?.downloadDir || '尚未配置'}
           </p>
           <div className="storageActions">
-            <button className="pillBtn" onClick={openDir}>打开目录</button>
+            <button className="pillBtn" onClick={openDir}>{openFolderLabel}</button>
             <button className="pillBtn" onClick={changeDir}>更改目录</button>
             <button className="pillBtn accent" disabled={cleaning} onClick={handleCleanup}>
               {cleaning ? '清理中…' : '清理临时缓存'}
@@ -2482,15 +2592,21 @@ function TasksPage() {
                       <>
                         <button
                           className="pillBtn mini accent"
+                          onClick={() => playInApp(task)}
+                        >
+                          应用内播放
+                        </button>
+                        <button
+                          className="pillBtn mini"
                           onClick={() => runAction(() => api.openDownloadFile(task.id))}
                         >
-                          打开文件
+                          外部打开
                         </button>
                         <button
                           className="pillBtn mini"
                           onClick={() => runAction(() => api.showDownloadInFolder(task.id))}
                         >
-                          显示位置
+                          {revealFolderLabel}
                         </button>
                       </>
                     )}
@@ -2594,18 +2710,28 @@ async function start() {
     api.getCourseLibrary(),
     api.getSettings?.().catch(() => null),
   ])
-  const { user, startupError } = bootstrap
+  const { user, startupError, secureStorageAvailable } = bootstrap
   if (startupError) throw new Error(startupError)
   const theme = settings?.uiTheme
-  const initialTheme = theme === 'dark' || theme === 'light' ? theme : null
-  if (initialTheme) document.documentElement.dataset.theme = initialTheme
+  const explicitTheme = theme === 'dark' || theme === 'light' ? theme : null
+  const initialTheme = explicitTheme || systemTheme()
+  document.documentElement.dataset.theme = initialTheme
   let account = userName(user)
   const initial = { state: adapt(cached), snapshot: cached }
   let current = cached
   function draw(online, snapshot) {
     if (snapshot) current = snapshot
     root.render(
-      <App initial={initial} snapshot={current} account={account} online={online} refresh={refresh} initialTheme={initialTheme} />,
+      <App
+        initial={initial}
+        snapshot={current}
+        account={account}
+        online={online}
+        refresh={refresh}
+        initialTheme={initialTheme}
+        explicitTheme={explicitTheme}
+        secureStorageAvailable={secureStorageAvailable}
+      />,
     )
   }
   async function refresh(background = false) {

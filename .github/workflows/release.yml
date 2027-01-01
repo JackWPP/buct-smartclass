@@ -502,10 +502,8 @@ jobs:
           set -euo pipefail
           node scripts/verify-macos-package.mjs --app "release/mac-arm64/BUCT SmartClass.app" --dist-dir release
 
-          echo "Running macOS arm64 runtime smoke check..."
-          "release/mac-arm64/BUCT SmartClass.app/Contents/Resources/media-tools/ffmpeg" -version
-          "release/mac-arm64/BUCT SmartClass.app/Contents/Resources/media-tools/ffprobe" -version
-          ELECTRON_RUN_AS_NODE=1 "release/mac-arm64/BUCT SmartClass.app/Contents/MacOS/BUCT SmartClass" -e "require('./release/mac-arm64/BUCT SmartClass.app/Contents/Resources/app.asar.unpacked/node_modules/sherpa-onnx-node')"
+          echo "Running macOS arm64 startup & runtime verification..."
+          node scripts/verify-macos-startup.mjs --app "release/mac-arm64/BUCT SmartClass.app" --receipt "release/macos-startup-receipt.json"
 
           cp desktop/build/macos-arm64/SOURCE-OFFER.txt "release/BUCT-SmartClass-${VERSION}-macOS-FFmpeg-SOURCE-OFFER.txt"
 

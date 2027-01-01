@@ -11,7 +11,8 @@ const { createUpstreamFixture } = require('./helpers/upstream-fixture');
 const { createContentRepository } = require('../src/content-repository');
 const { LocalMediaServer } = require('../src/media-server');
 const { UnifiedMediaCacheService } = require('../src/media-cache-service');
-const { DownloadManager } = require('../src/download-manager');
+const Module = require('node:module');
+const { DownloadManager, resolveBinary } = require('../src/download-manager');
 
 function planFor(url, size) {
   return {
@@ -155,5 +156,104 @@ test('all-tracks downloads export each engine part without a merge step', async 
     await repo?.close().catch(() => {});
     await upstream.close();
     await fsp.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('resolveBinary respects env override and macOS priority without loading static packages', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'buct-resolve-bin-'));
+  const origEnvFfmpeg = process.env.BUCT_FFMPEG_PATH;
+  const origEnvFfprobe = process.env.BUCT_FFPROBE_PATH;
+  const origPlatformDesc = Object.getOwnPropertyDescriptor(process, 'platform');
+  const origResourcesDesc = Object.getOwnPropertyDescriptor(process, 'resourcesPath');
+  const origExistsSync = fs.existsSync;
+  const origLoad = Module._load;
+
+  const envFfmpeg = path.join(root, 'env-ffmpeg');
+  const envFfprobe = path.join(root, 'env-ffprobe');
+  const missingEnv = path.join(root, 'does-not-exist');
+  fs.writeFileSync(envFfmpeg, '');
+  fs.writeFileSync(envFfprobe, '');
+
+  const resourcesDir = path.join(root, 'resources');
+  const resFfmpeg = path.join(resourcesDir, 'media-tools', 'ffmpeg');
+  const resFfprobe = path.join(resourcesDir, 'media-tools', 'ffprobe');
+  const devFfmpeg = path.join(__dirname, '..', 'build', 'macos-arm64', 'ffmpeg');
+  const devFfprobe = path.join(__dirname, '..', 'build', 'macos-arm64', 'ffprobe');
+  const brewFfmpeg = '/opt/homebrew/bin/ffmpeg';
+  const brewFfprobe = '/opt/homebrew/bin/ffprobe';
+  const localFfmpeg = '/usr/local/bin/ffmpeg';
+  const localFfprobe = '/usr/local/bin/ffprobe';
+
+  let staticLoads = 0;
+  Module._load = function patchedLoad(request, parent, isMain) {
+    if (request === 'ffmpeg-static' || request === 'ffprobe-static') {
+      staticLoads += 1;
+      return request === 'ffmpeg-static' ? '/fake/ffmpeg-static' : { path: '/fake/ffprobe-static' };
+    }
+    return origLoad.call(this, request, parent, isMain);
+  };
+
+  let existing = new Set();
+  fs.existsSync = (target) => existing.has(target);
+
+  try {
+    Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
+    Object.defineProperty(process, 'resourcesPath', { value: resourcesDir, configurable: true });
+
+    // 1. Env overrides win when present.
+    process.env.BUCT_FFMPEG_PATH = envFfmpeg;
+    process.env.BUCT_FFPROBE_PATH = envFfprobe;
+    existing = new Set([envFfmpeg, envFfprobe, resFfmpeg, devFfmpeg, brewFfmpeg, localFfmpeg]);
+    assert.equal(resolveBinary('ffmpeg'), envFfmpeg);
+    assert.equal(resolveBinary('ffprobe'), envFfprobe);
+
+    // 2. Missing env override falls through to resourcesPath -> dev cache -> homebrew -> /usr/local -> bare kind.
+    process.env.BUCT_FFMPEG_PATH = missingEnv;
+    process.env.BUCT_FFPROBE_PATH = missingEnv;
+
+    existing = new Set([resFfmpeg, resFfprobe, devFfmpeg, devFfprobe, brewFfmpeg, brewFfprobe, localFfmpeg, localFfprobe]);
+    assert.equal(resolveBinary('ffmpeg'), resFfmpeg);
+    assert.equal(resolveBinary('ffprobe'), resFfprobe);
+
+    existing = new Set([devFfmpeg, devFfprobe, brewFfmpeg, brewFfprobe, localFfmpeg, localFfprobe]);
+    assert.equal(resolveBinary('ffmpeg'), devFfmpeg);
+    assert.equal(resolveBinary('ffprobe'), devFfprobe);
+
+    existing = new Set([brewFfmpeg, brewFfprobe, localFfmpeg, localFfprobe]);
+    assert.equal(resolveBinary('ffmpeg'), brewFfmpeg);
+    assert.equal(resolveBinary('ffprobe'), brewFfprobe);
+
+    existing = new Set([localFfmpeg, localFfprobe]);
+    assert.equal(resolveBinary('ffmpeg'), localFfmpeg);
+    assert.equal(resolveBinary('ffprobe'), localFfprobe);
+
+    existing = new Set();
+    assert.equal(resolveBinary('ffmpeg'), 'ffmpeg');
+    assert.equal(resolveBinary('ffprobe'), 'ffprobe');
+    assert.equal(staticLoads, 0, 'darwin must never require ffmpeg-static or ffprobe-static');
+
+    // 3. Non-darwin uses static packages only when the unpacked file exists.
+    Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+    delete process.env.BUCT_FFMPEG_PATH;
+    delete process.env.BUCT_FFPROBE_PATH;
+
+    existing = new Set();
+    assert.equal(resolveBinary('ffmpeg'), 'ffmpeg');
+    assert.equal(resolveBinary('ffprobe'), 'ffprobe');
+    assert.ok(staticLoads >= 2);
+
+    existing = new Set(['/fake/ffmpeg-static', '/fake/ffprobe-static']);
+    assert.equal(resolveBinary('ffmpeg'), '/fake/ffmpeg-static');
+    assert.equal(resolveBinary('ffprobe'), '/fake/ffprobe-static');
+  } finally {
+    fs.existsSync = origExistsSync;
+    Module._load = origLoad;
+    if (origPlatformDesc) Object.defineProperty(process, 'platform', origPlatformDesc);
+    if (origResourcesDesc) Object.defineProperty(process, 'resourcesPath', origResourcesDesc);
+    if (origEnvFfmpeg === undefined) delete process.env.BUCT_FFMPEG_PATH;
+    else process.env.BUCT_FFMPEG_PATH = origEnvFfmpeg;
+    if (origEnvFfprobe === undefined) delete process.env.BUCT_FFPROBE_PATH;
+    else process.env.BUCT_FFPROBE_PATH = origEnvFfprobe;
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });

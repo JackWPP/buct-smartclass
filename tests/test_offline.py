@@ -245,6 +245,35 @@ class HelpersTest(unittest.TestCase):
         ]
         self.assertEqual(len(sc.deduplicate_resource_mode_segments(mixed)), 2)
 
+    def test_default_desktop_study_data_dir_prefers_artifacts(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_home = Path(tmp) / "home"
+            fake_base = Path(tmp) / "repo"
+            app_support = fake_home / "Library" / "Application Support"
+            empty_dir = app_support / "BUCT SmartClass" / "data"
+            rich_dir = app_support / "buct-smartclass-desktop" / "data"
+            empty_dir.mkdir(parents=True)
+            rich_dir.mkdir(parents=True)
+
+            with (
+                mock.patch.object(sys, "platform", "darwin"),
+                mock.patch.object(Path, "home", return_value=fake_home),
+                mock.patch.object(sc, "BASE_DIR", fake_base),
+            ):
+                # Without artifacts, falls back to first existing directory
+                self.assertEqual(sc.default_desktop_study_data_dir(), empty_dir)
+
+                # Prefers directory containing content.db
+                (rich_dir / "content.db").write_bytes(b"")
+                self.assertEqual(sc.default_desktop_study_data_dir(), rich_dir)
+
+                # Also prefers directory containing summaries.json
+                (rich_dir / "content.db").unlink()
+                (rich_dir / "summaries.json").write_text("{}", encoding="utf-8")
+                self.assertEqual(sc.default_desktop_study_data_dir(), rich_dir)
+
 
 if __name__ == "__main__":
     unittest.main()

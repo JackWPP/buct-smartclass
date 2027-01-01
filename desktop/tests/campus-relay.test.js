@@ -11,6 +11,7 @@ const { CampusSession, IDLE_INTERVAL } = require('../src/campus-session');
 const { CampusAiHost, CampusAiClient } = require('../src/campus-ai');
 const { openRequest, rawRequest, SessionExpired } = require('../src/core');
 const { createContentRepository } = require('../src/content-repository');
+const { CredentialStore, SecureJsonStore } = require('../src/store');
 const { mkdtemp, rm } = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
@@ -104,7 +105,7 @@ test('saved pairing follows the approved Tailscale device and respects pause', a
     BackendState: 'Running', Self: { ID: 'self' }, TailscaleIPs: ['100.64.5.1'],
     Peer: { current: { ID: currentPeerId, TailscaleIPs: ['100.64.5.7'] } },
   }));
-  relay.useStore({ load: () => saved, save: value => { saved = value; }, clear: () => { saved = null; } });
+  relay.useStore({ load: () => saved, saveAsync: async value => { saved = value; }, clear: () => { saved = null; } });
   const starts = [];
   relay.startClient = async (ip, secret) => {
     assert.equal(secret, key);
@@ -119,6 +120,37 @@ test('saved pairing follows the approved Tailscale device and respects pause', a
   assert.equal(starts.length, 1);
   relay.forget();
   assert.equal(saved, null);
+});
+
+test('pairing and campus account scope persist with async-only platform storage', async (t) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'buct-campus-keychain-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const safeStorage = {
+    isAsyncEncryptionAvailable: async () => true,
+    encryptStringAsync: async (text) => Buffer.from(text),
+    decryptStringAsync: async (encrypted) => ({ result: encrypted.toString(), shouldReEncrypt: false }),
+    isEncryptionAvailable: () => { throw new Error('Synchronous safe storage must not be used'); },
+  };
+  const credentials = new CredentialStore(directory, safeStorage);
+  await credentials.hydrate();
+  const relay = new CampusRelay();
+  const pairingPath = path.join(directory, 'pairing-test.bin');
+  relay.useStore(new SecureJsonStore(pairingPath, safeStorage));
+  await relay.remember({ role: 'host', selfId: 'synthetic-self', peerId: 'synthetic-peer', key: 'a'.repeat(43) });
+  const session = new CampusSession({ credentials, getBindingKey: () => relay.saved.key });
+  await session.save('session=synthetic-test', { Name: 'Synthetic account' });
+  const scope = session.state().scope;
+  assert.match(scope, /^[a-f0-9]{32}$/);
+  await credentials.saveAsync('session=synthetic-renewed', { Name: 'Synthetic account' });
+  await relay.pause();
+  const restored = new CampusRelay();
+  const persisted = new SecureJsonStore(pairingPath, safeStorage);
+  await persisted.hydrate();
+  restored.useStore(persisted);
+  assert.equal(restored.saved.paused, true);
+  const reloaded = new CredentialStore(directory, safeStorage);
+  await reloaded.hydrate();
+  assert.equal(new CampusSession({ credentials: reloaded, getBindingKey: () => restored.saved.key }).state().scope, scope);
 });
 
 test('Tailscale diagnostics distinguish direct UDP, peer relay and DERP', () => {
@@ -137,7 +169,7 @@ test('shared login coalesces both scan requests and requires host approval for a
   const session = new CampusSession({
     credentials: {
       load: () => stored,
-      save: (cookieHeader, user, accountEpoch) => { stored = { cookieHeader, user, accountEpoch }; },
+      saveAsync: async (cookieHeader, user, accountEpoch) => { stored = { cookieHeader, user, accountEpoch }; },
       clear: () => { stored = null; },
     },
     getBindingKey: () => 'synthetic-key',
@@ -161,7 +193,7 @@ test('shared login coalesces both scan requests and requires host approval for a
   assert(states.every(value => value.status === 'WaitingHostApproval'));
   assert.equal(checks, 1);
   assert.equal(session.state().scope, originalScope);
-  session.decideAccount(true);
+  await session.decideAccount(true);
   assert.notEqual(session.state().scope, originalScope);
   assert.deepEqual(session.state().user, { Name: 'Alternate synthetic account' });
   session.lastActivity = Date.now() - IDLE_INTERVAL + 10_000;

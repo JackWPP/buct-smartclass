@@ -36,6 +36,21 @@ jobs:
       - name: Run JS syntax checks
         run: node scripts/ci-static-check.mjs
 
+      - name: Run shell script syntax checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          for script in sc scripts/fetch-mac-media-tools.sh scripts/install-cli.sh scripts/install-node-cli.sh; do
+            echo "sh -n $script"
+            sh -n "$script"
+          done
+          for script in scripts/install-skill.sh skills/buct-smartclass/scripts/*.sh; do
+            if [ -f "$script" ]; then
+              echo "sh -n $script"
+              sh -n "$script"
+            fi
+          done
+
       - name: Validate release preflight contract
         run: node scripts/release-preflight.mjs
 
@@ -67,6 +82,7 @@ jobs:
         os:
           - ubuntu-latest
           - windows-latest
+          - macos-latest
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
@@ -82,6 +98,10 @@ jobs:
 
       - name: Install desktop dependencies
         run: npm --prefix desktop ci
+
+      - name: Fetch macOS arm64 FFmpeg/FFprobe media tools
+        if: runner.os == 'macOS'
+        run: sh scripts/fetch-mac-media-tools.sh
 
       - name: Run desktop unit tests
         run: npm --prefix desktop test
@@ -205,3 +225,56 @@ jobs:
             release/BUCT-SmartClass-*-win-x64.zip
           if-no-files-found: error
           retention-days: 7
+
+  macos-package-smoke:
+    name: macOS packaging smoke (arm64 .app)
+    needs: [static-checks, desktop-tests]
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Verify Apple Silicon runner architecture
+        run: |
+          set -euo pipefail
+          arch="$(uname -m)"
+          echo "Runner architecture: $arch"
+          test "$arch" = "arm64" || { echo "Expected arm64 macOS runner, got $arch" >&2; exit 1; }
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: |
+            desktop/package-lock.json
+            desktop/course-library/package-lock.json
+
+      - name: Cache Electron downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/electron
+            ~/Library/Caches/electron-builder
+          key: electron-mac-arm64-${{ hashFiles('desktop/package-lock.json') }}
+          restore-keys: |
+            electron-mac-arm64-
+
+      - name: Install course-library UI dependencies and build
+        run: |
+          npm --prefix desktop/course-library ci
+          npm --prefix desktop/course-library run build
+
+      - name: Install desktop dependencies
+        run: npm --prefix desktop ci
+
+      - name: Pack macOS arm64 app bundle
+        env:
+          # ci.yml has no signing secrets; allow electron-builder to run ad-hoc signing (-c.mac.identity=-) on PR builds.
+          CSC_FOR_PULL_REQUEST: 'true'
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: npm --prefix desktop run pack:mac
+
+      - name: Verify macOS arm64 startup & runtime
+        run: node scripts/verify-macos-startup.mjs --app "release/mac-arm64/BUCT SmartClass.app"

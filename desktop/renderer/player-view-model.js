@@ -104,6 +104,7 @@
     if (track?.id && (!track.synthetic || source?.mode === 'stream')) request.trackId = track.id;
     const viewSessionId = source?.viewSessionId || source?.streamId;
     if (viewSessionId) request.viewSessionId = viewSessionId;
+    if (source?.downloadTaskId) request.downloadTaskId = source.downloadTaskId;
     return request;
   }
 
@@ -116,7 +117,10 @@
   }
 
   function previewCacheKey(request) {
-    return [request.newId, request.assetKey || '', request.trackId || '', request.viewSessionId || '', request.positionMs].join('|');
+    return [
+      request.newId, request.assetKey || '', request.trackId || '', request.viewSessionId || '',
+      request.downloadTaskId || '', request.positionMs,
+    ].join('|');
   }
 
   return {

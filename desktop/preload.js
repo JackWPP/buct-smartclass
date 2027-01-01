@@ -2,6 +2,9 @@
 
 const { contextBridge, ipcRenderer } = require('electron');
 
+let lastSecureStorageUpdate = null;
+ipcRenderer.on('runtime:secureStorage', (_event, payload) => { lastSecureStorageUpdate = payload; });
+
 async function call(channel, ...args) {
   const response = await ipcRenderer.invoke(channel, ...args);
   if (!response || response.ok !== true) {
@@ -15,6 +18,7 @@ async function call(channel, ...args) {
 }
 
 contextBridge.exposeInMainWorld('smartclass', {
+  platform: process.platform,
   bootstrap: () => call('app:bootstrap'),
   whoami: () => call('auth:whoami'),
   startQr: () => call('auth:startQr'),
@@ -185,6 +189,12 @@ contextBridge.exposeInMainWorld('smartclass', {
     ipcRenderer.on('runtime:capabilities', listener);
     return () => ipcRenderer.removeListener('runtime:capabilities', listener);
   },
+  onSecureStorageUpdate: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on('runtime:secureStorage', listener);
+    if (lastSecureStorageUpdate) callback(lastSecureStorageUpdate);
+    return () => ipcRenderer.removeListener('runtime:secureStorage', listener);
+  },
   onRouteChanged: (callback) => {
     const listener = (_event, payload) => callback(payload || {});
     ipcRenderer.on('route:changed', listener);
@@ -204,5 +214,10 @@ contextBridge.exposeInMainWorld('smartclass', {
     const listener = (_event, payload) => callback(payload || {});
     ipcRenderer.on('pipeline:update', listener);
     return () => ipcRenderer.removeListener('pipeline:update', listener);
+  },
+  onOpenSettings: (callback) => {
+    const listener = () => callback();
+    ipcRenderer.on('app:openSettings', listener);
+    return () => ipcRenderer.removeListener('app:openSettings', listener);
   },
 });

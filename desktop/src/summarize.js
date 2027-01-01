@@ -1165,6 +1165,7 @@ class SummaryService {
           '-m', this.localAsrModel,
           '-f', wavPath,
           '-l', 'zh',
+          '-t', '1',
           '-oj',
           '-of', outBase,
         ], signal);

@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
-import { api, apiErrorText, mutateLessonTags } from './library.js'
+import { api, apiErrorText, mutateLessonTags, isMac, revealFolderLabel } from './library.js'
 import { useApp, Modal, Pop, Choice, time } from './common.jsx'
 import { Stroke } from './drawings.jsx'
 import {
@@ -777,7 +777,7 @@ export function StudyWorkbench({
                 onKeyDown={(e) => {
                   if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') handleSaveNote()
                 }}
-                placeholder="记下当前时间点的理解、公式或疑问…（Ctrl/⌘ + Enter 保存）"
+                placeholder={`记下当前时间点的理解、公式或疑问…（${isMac ? '⌘ + Enter' : 'Ctrl + Enter'} 保存）`}
                 aria-label="学习笔记内容"
               />
               <div className="wbComposerBar">
@@ -1164,7 +1164,7 @@ export function StudyWorkbench({
                 <>
                   <button type="button" className="pillBtn" onClick={() => handleRevealScreenshot(lightbox.shotId)}>
                     <FolderOpen />
-                    在文件夹显示
+                    {isMac ? revealFolderLabel : '在文件夹显示'}
                   </button>
                   <button type="button" className="pillBtn danger" onClick={() => handleDeleteScreenshot(lightbox.shotId)}>
                     <Trash2 />

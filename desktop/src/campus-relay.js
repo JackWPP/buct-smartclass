@@ -493,12 +493,13 @@ class CampusRelay {
         && /^[\w-]{43}$/.test(value.key || '')) this.saved = value;
   }
 
-  remember(saved) {
+  async remember(saved) {
     this.saved = saved;
     this.persistenceError = '';
     try {
-      if (saved.selfId && saved.peerId) this.store?.save(saved);
+      if (saved.selfId && saved.peerId) await this.store?.saveAsync(saved);
     } catch {
+      if (saved !== this.saved) return;
       this.persistenceError = '系统安全存储不可用，这次绑定无法在重启后恢复。';
       // A previous saved pairing must never take precedence over a newly chosen pairing.
       this.store?.clear();
@@ -580,7 +581,8 @@ class CampusRelay {
         throw relayError('双机绑定已关闭。');
       }
       this.host = { ...relay, localIp, peerIp, code: `${IDENTITY}:${localIp}:${key.toString('base64url')}` };
-      this.remember({ ...saved, ...identity, role: 'host', key: key.toString('base64url'), paused: false });
+      await this.remember({ ...saved, ...identity, role: 'host', key: key.toString('base64url'), paused: false });
+      if (this.closed || this.generation !== generation) throw relayError('双机绑定已关闭。');
       this.restoreError = '';
       this.onChange();
     });
@@ -612,7 +614,8 @@ class CampusRelay {
         if (this.closed || this.generation !== generation) throw relayError('双机绑定已关闭。');
         this.client = relay;
         const scope = relay.state?.scope || (this.saved?.key === secret ? this.saved.scope : null);
-        this.remember({ ...identity, role: 'client', key: secret, paused: false, shared: relay.shared === true, scope });
+        await this.remember({ ...identity, role: 'client', key: secret, paused: false, shared: relay.shared === true, scope });
+        if (this.closed || this.generation !== generation) throw relayError('双机绑定已关闭。');
         this.restoreError = '';
         this.onChange();
       } catch (error) {
@@ -639,9 +642,10 @@ class CampusRelay {
     }
   }
 
-  pause() {
-    if (this.saved) this.remember({ ...this.saved, paused: true });
+  async pause() {
+    const persistence = this.saved && this.remember({ ...this.saved, paused: true });
     this.stop();
+    await persistence;
   }
 
   forget() {

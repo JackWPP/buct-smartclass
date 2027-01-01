@@ -3,6 +3,7 @@
 const path = require('node:path');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
+const os = require('node:os');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const {
@@ -34,7 +35,11 @@ const {
   rawRequest,
   DEFAULT_BASE_URL,
 } = require('./src/core');
-const { JsonStore, SecureJsonStore, CredentialStore } = require('./src/store');
+const {
+  JsonStore, SecureJsonStore, CredentialStore, safeStorageUnavailableMessage,
+  isSafeStorageAvailableAsync, encryptStringSafeAsync, decryptStringSafeAsync,
+  readEncryptedFile, writeEncryptedFile,
+} = require('./src/store');
 const { DownloadManager, resolveBinary } = require('./src/download-manager');
 const { WebVpnManager } = require('./src/webvpn');
 const { CampusRelay } = require('./src/campus-relay');
@@ -42,7 +47,7 @@ const { CampusSession, SharedCampusClient, IDLE_INTERVAL } = require('./src/camp
 const { CampusAiHost, CampusAiClient } = require('./src/campus-ai');
 const { KnowledgeVault } = require('./src/knowledge-vault');
 const { fingerprint } = require('./src/pi-agent-runtime');
-const { MediaLibrary, sanitizeCourseSnapshot } = require('./src/media-library');
+const { MediaLibrary, resolveLocalDownloadSource, sanitizeCourseSnapshot } = require('./src/media-library');
 const { catalogSemesters, campusMeetings, searchCampus, normalizeSemesters } = require('./src/core');
 const { WeeklySynthesisService } = require('./src/weekly-synthesis-service');
 const { groupCourses, selectLectures, sessionDate } = require('./src/aggregation');
@@ -139,6 +144,17 @@ let timelineFrameService = null;
 let frameQueue = null;
 let favoriteCourses = [];
 let summaryService = null;
+const apiKeyRoles = ['text', 'vision', 'asr'];
+const apiKeyCache = new Map();
+const summarySettingsQueue = new SerialQueue();
+let apiKeysHydration;
+let webvpnHydration;
+let credentialHydration;
+let pairingHydration;
+let secureStorageHydration;
+let encryptedStoragePaths = [];
+let secureStorageProbe = null;
+let secureStorageNotification = null;
 let senseVoiceModelManager = null;
 let tinyAsrModelManager = null;
 let loginState = null;
@@ -147,6 +163,7 @@ const summaryJobs = new Map();
 let mediaUpdateTimer = null;
 let runtimeCapabilities = null;
 let mediaServerPromise = null;
+let mediaInfrastructurePromise = null;
 let sessionValidationPromise = null;
 let sessionValidationScheduled = false;
 const engineFillJobs = new Map();
@@ -171,30 +188,71 @@ function scheduleMediaUpdate() {
   }, 250);
 }
 
-function readEncryptedSetting(filePath) {
+async function readEncryptedSettingAsync(filePath) {
+  const raw = readEncryptedFile(filePath);
+  if (!raw) return '';
   try {
-    if (!fs.existsSync(filePath) || !safeStorage.isEncryptionAvailable()) return '';
-    const raw = fs.readFileSync(filePath, 'utf8');
-    if (!raw.startsWith('enc:')) return '';
-    return safeStorage.decryptString(Buffer.from(raw.slice(4), 'base64'));
+    if (!await isSafeStorageAvailableAsync(safeStorage)) return '';
+    const { result, shouldReEncrypt } = await decryptStringSafeAsync(safeStorage, Buffer.from(raw.slice(4), 'base64'));
+    if (shouldReEncrypt) {
+      try {
+        const encrypted = await encryptStringSafeAsync(safeStorage, result);
+        if (readEncryptedFile(filePath) === raw) writeEncryptedFile(filePath, encrypted);
+      } catch {
+        // Keep the decrypted key available if rotation fails.
+      }
+    }
+    return result;
   } catch {
+    console.warn(`[BUCT] 无法解密加密配置 ${path.basename(filePath)}（钥匙串可能未解锁或授权已变更）`);
     return '';
   }
 }
 
-function writeEncryptedSetting(filePath, value) {
+async function writeEncryptedSettingAsync(filePath, value) {
   const key = String(value || '').trim();
   if (!key) {
     fs.rmSync(filePath, { force: true });
     return;
   }
-  if (!safeStorage.isEncryptionAvailable()) {
-    throw new Error('系统安全存储不可用，无法安全保存 LLM API Key。');
+  if (!await isSafeStorageAvailableAsync(safeStorage).catch(() => false)) {
+    throw new Error(safeStorageUnavailableMessage('LLM API Key'));
   }
-  const encrypted = safeStorage.encryptString(key).toString('base64');
-  const tmp = `${filePath}.tmp`;
-  fs.writeFileSync(tmp, `enc:${encrypted}`, { encoding: 'utf8', mode: 0o600 });
-  fs.renameSync(tmp, filePath);
+  writeEncryptedFile(filePath, await encryptStringSafeAsync(safeStorage, key));
+}
+
+function probeSecureStorageAvailability() {
+  if (!secureStorageProbe) {
+    secureStorageProbe = isSafeStorageAvailableAsync(safeStorage).catch(() => {
+      secureStorageProbe = null;
+      return false;
+    });
+  }
+  return secureStorageProbe;
+}
+
+async function bootstrapSecureStorage() {
+  const probe = secureStorageProbe || (encryptedStoragePaths.some(readEncryptedFile)
+    ? probeSecureStorageAvailability()
+    : null);
+  let availability = null;
+  const availabilityReady = probe?.then((available) => { availability = available; });
+  let timer;
+  try {
+    await Promise.race([
+      Promise.all([secureStorageHydration, availabilityReady]),
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, 1500);
+      }),
+    ]);
+    if (probe && availability === null && secureStorageNotification !== probe) {
+      secureStorageNotification = probe;
+      probe.then((available) => send('runtime:secureStorage', { available })).catch(() => {});
+    }
+    return availability;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function serializeError(error) {
@@ -312,11 +370,13 @@ async function dispatchCampusOperation(operation, params = {}) {
 async function syncCampusState() {
   if (sharedPoll || quitFinalizing) return sharedPoll;
   sharedPoll = (async () => {
+    await Promise.all([credentialHydration, pairingHydration]);
+    if (quitFinalizing) return;
     if (!campusRelay.client && !campusRelay.host && Date.now() - restoreAttemptAt >= 15000) {
       restoreAttemptAt = Date.now();
       await campusRelay.restore();
     }
-    if (campusRelay.host) campusSession.prepare();
+    if (campusRelay.host) await campusSession.prepare();
     if ((campusRelay.client || campusRelay.host) && Date.now() - pathCheckedAt >= 15000) {
       pathCheckedAt = Date.now();
       campusRelay.refreshPath().catch(() => {});
@@ -329,7 +389,7 @@ async function syncCampusState() {
         relay.state = state;
         relay.reconnecting = false;
         if (/^[a-f0-9]{32}$/.test(state.scope || '') && campusRelay.saved?.scope !== state.scope) {
-          campusRelay.remember({ ...campusRelay.saved, scope: state.scope });
+          await campusRelay.remember({ ...campusRelay.saved, scope: state.scope });
         }
       } catch {
         relay.reconnecting = true; // Keep the shared account while reconnecting.
@@ -474,7 +534,7 @@ async function validateStoredSession() {
         send('session:validated', { user: null, expired: true });
         return null;
       }
-      credentials.save(client.getCookieHeader(), user);
+      await credentials.saveAsync(client.getCookieHeader(), user);
       send('session:validated', { user, expired: false });
       return user;
     } catch (error) {
@@ -493,6 +553,119 @@ async function validateStoredSession() {
   }
 }
 
+function resolveLocalAsrCli() {
+  if (process.env.BUCT_WHISPER_CLI) return process.env.BUCT_WHISPER_CLI;
+  const managed = path.join(
+    app.getPath('userData'), 'ai-tools', 'whisper', process.platform === 'win32' ? 'whisper-cli.exe' : 'whisper-cli',
+  );
+  if (fs.existsSync(managed)) return managed;
+  if (process.platform === 'darwin') {
+    for (const candidate of ['/opt/homebrew/bin/whisper-cli', '/usr/local/bin/whisper-cli']) {
+      if (fs.existsSync(candidate)) return candidate;
+    }
+  }
+  return managed;
+}
+
+function isExecutableFile(filePath) {
+  try {
+    if (!filePath || !fs.statSync(filePath).isFile()) return false;
+    fs.accessSync(filePath, fs.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function resolveMacNodeForScript(binCandidate) {
+  const candidates = [];
+  if (binCandidate) candidates.push(path.join(path.dirname(binCandidate), 'node'));
+  candidates.push('/opt/homebrew/bin/node', '/usr/local/bin/node');
+  for (const dir of String(process.env.PATH || '').split(path.delimiter)) {
+    if (dir) candidates.push(path.join(dir, 'node'));
+  }
+  for (const candidate of candidates) {
+    if (isExecutableFile(candidate)) return candidate;
+  }
+  return null;
+}
+
+function resolveMacMcpServerConfig(dataDir) {
+  const pathDirs = String(process.env.PATH || '').split(path.delimiter).filter(Boolean);
+  const binCandidates = [
+    '/opt/homebrew/bin/buct-sc',
+    '/usr/local/bin/buct-sc',
+    path.join(os.homedir(), '.local', 'bin', 'buct-sc'),
+    ...pathDirs.map((dir) => path.join(dir, 'buct-sc')),
+  ];
+  const seen = new Set();
+  for (const candidate of binCandidates) {
+    if (!candidate || seen.has(candidate)) continue;
+    seen.add(candidate);
+    if (!fs.existsSync(candidate)) continue;
+    let resolved;
+    try {
+      resolved = fs.realpathSync(candidate);
+    } catch {
+      continue;
+    }
+    if (!resolved.endsWith('.js')) continue;
+    const nodePath = resolveMacNodeForScript(candidate);
+    if (nodePath) {
+      return {
+        cliCommand: candidate,
+        cliInstalled: true,
+        mcpJson: {
+          mcpServers: {
+            'buct-smartclass': {
+              command: nodePath,
+              args: [resolved, 'mcp'],
+              env: { BUCT_APP_DATA_DIR: dataDir },
+            },
+          },
+        },
+      };
+    }
+  }
+  const devScript = path.join(__dirname, '..', 'cli', 'bin', 'buct-sc.js');
+  if (!app.isPackaged && fs.existsSync(devScript)) {
+    let resolved = devScript;
+    try { resolved = fs.realpathSync(devScript); } catch { /* ignore */ }
+    const nodePath = resolveMacNodeForScript(null);
+    if (nodePath) {
+      return {
+        cliCommand: 'buct-sc',
+        cliInstalled: true,
+        mcpJson: {
+          mcpServers: {
+            'buct-smartclass': {
+              command: nodePath,
+              args: [resolved, 'mcp'],
+              env: { BUCT_APP_DATA_DIR: dataDir },
+            },
+          },
+        },
+      };
+    }
+  }
+  return {
+    cliCommand: 'buct-sc',
+    cliInstalled: false,
+    mcpJson: {
+      mcpServers: {
+        'buct-smartclass': {
+          command: 'buct-sc',
+          args: ['mcp'],
+          env: {
+            BUCT_APP_DATA_DIR: dataDir,
+            PATH: '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin',
+          },
+        },
+      },
+    },
+  };
+}
+
 function getSummaryService() {
   if (!summaryService) {
     summaryService = new SummaryService({
@@ -500,16 +673,11 @@ function getSummaryService() {
       settingsDir: path.join(app.getPath('userData'), 'data'),
       ffmpegPath: resolveBinary('ffmpeg'),
       ffprobePath: resolveBinary('ffprobe'),
-      getApiKey: (role = 'text') => {
-        const root = path.join(app.getPath('userData'), 'data');
-        const stored = readEncryptedSetting(path.join(root, `summary-key-${role}.bin`)) || readEncryptedSetting(path.join(root, 'summary-key.bin'));
-        return stored || (role === 'asr' ? process.env.DEEPSEEK_API_KEY || '' : '');
-      },
-      setApiKey: (value, role = 'text') => writeEncryptedSetting(path.join(app.getPath('userData'), 'data', `summary-key-${role}.bin`), value),
+      getApiKey: (role = 'text') => apiKeyCache.get(role) || apiKeyCache.get('legacy')
+        || (role === 'asr' ? process.env.DEEPSEEK_API_KEY || '' : ''),
+      setApiKey: () => { throw new Error('请通过 summary:saveSettings 异步保存 API Key。'); },
       repository: contentRepository,
-      localAsrCli: process.env.BUCT_WHISPER_CLI || path.join(
-        app.getPath('userData'), 'ai-tools', 'whisper', process.platform === 'win32' ? 'whisper-cli.exe' : 'whisper-cli',
-      ),
+      localAsrCli: resolveLocalAsrCli(),
       localAsrModel: process.env.BUCT_WHISPER_MODEL || path.join(app.getPath('userData'), 'models', 'ggml-small.bin'),
     });
   }
@@ -544,14 +712,27 @@ function getTinyAsrModelManager() {
   return tinyAsrModelManager;
 }
 
+async function ensureLocalMediaServer() {
+  if (mediaServer) return mediaServer;
+  if (!mediaServerPromise) {
+    const server = new LocalMediaServer({
+      getSource: (newId) => mediaLibrary.getPlayableSource(newId, manager.list(), cacheManager.list()),
+    });
+    mediaServerPromise = server.start().then(() => {
+      mediaServer = server;
+      return server;
+    }).finally(() => {
+      mediaServerPromise = null;
+    });
+  }
+  return mediaServerPromise;
+}
+
 async function ensureMediaInfrastructure() {
   if (mediaServer && mediaEngine) return true;
-  if (!mediaServerPromise) {
-    mediaServerPromise = (async () => {
-      const server = new LocalMediaServer({
-        getSource: (newId) => mediaLibrary.getPlayableSource(newId, manager.list(), cacheManager.list()),
-      });
-      await server.start();
+  if (!mediaInfrastructurePromise) {
+    mediaInfrastructurePromise = (async () => {
+      const server = await ensureLocalMediaServer();
       const engine = new UnifiedMediaCacheService({
         cacheRoot: path.join(workspaceRoot(), 'media-cache-v2'),
         repository: contentRepository,
@@ -580,20 +761,18 @@ async function ensureMediaInfrastructure() {
           : 0;
         scheduleEngineFillUpdate();
       });
-      mediaServer = server;
       mediaEngine = engine;
       startupError = null;
       return true;
     })().catch((error) => {
-      mediaServer = null;
       mediaEngine = null;
       startupError = `本地媒体服务启动失败：${error.message}`;
       throw error;
     }).finally(() => {
-      mediaServerPromise = null;
+      mediaInfrastructurePromise = null;
     });
   }
-  return mediaServerPromise;
+  return mediaInfrastructurePromise;
 }
 
 async function reloadFavoriteCourses() {
@@ -805,7 +984,7 @@ function screenshotDataUrl(row) {
   return image.toDataURL();
 }
 
-async function resolveScreenshotInput({ newId, assetKey = null, positionMs = 0, trackId = null, viewSessionId = null }) {
+async function resolveScreenshotInput({ newId, assetKey = null, positionMs = 0, trackId = null, viewSessionId = null, downloadTaskId = null }) {
   const id = String(newId || '');
   if (!id) throw new Error('缺少录播 NewID。');
   let asset = null;
@@ -825,13 +1004,17 @@ async function resolveScreenshotInput({ newId, assetKey = null, positionMs = 0, 
     if (asset && String(asset.lectureId) !== id) throw new Error('媒体视角与课程不匹配。');
   }
   if (!asset && !viewSessionId) {
-    const local = mediaLibrary.getPlayableSource(id, manager.list(), cacheManager.list());
-    if (local?.filePath && fs.existsSync(local.filePath)) {
+    const tasks = manager.list();
+    const download = !assetKey && downloadTaskId != null
+      ? resolveLocalDownloadSource(mediaLibrary, downloadTaskId, id, tasks)
+      : null;
+    const local = download?.source || mediaLibrary.getPlayableSource(id, tasks, cacheManager.list());
+    if (local?.filePath) {
       const duration = Number(local.duration) || 0;
       return {
         input: local.filePath,
         parts: [{ filePath: local.filePath, duration }],
-        assetKey: local.mode || 'default',
+        assetKey: download?.assetKey || local.mode || 'default',
         trackId: selectedTrackId,
         positionMs: Math.max(0, Math.round(Number(positionMs) || 0)),
         lectureId: id,
@@ -885,7 +1068,7 @@ async function importCliSession(filePath) {
   const user = await client.whoami();
   if (!user) throw new Error('导入的会话已失效，请重新扫码登录。');
   if (!client.hasAuthCookie()) throw new Error('会话文件中没有有效的登录 Cookie。');
-  credentials.save(client.getCookieHeader(), user);
+  await credentials.saveAsync(client.getCookieHeader(), user);
   return user;
 }
 
@@ -895,8 +1078,44 @@ function configureApplicationMenu() {
     return;
   }
   Menu.setApplicationMenu(Menu.buildFromTemplate([
-    { role: 'appMenu' },
+    {
+      label: app.name || APP_NAME,
+      submenu: [
+        { role: 'about' },
+        { type: 'separator' },
+        {
+          label: '设置…',
+          accelerator: 'CmdOrCtrl+,',
+          click: () => {
+            revealMainWindow();
+            send('app:openSettings');
+          },
+        },
+        { type: 'separator' },
+        { role: 'services' },
+        { type: 'separator' },
+        { role: 'hide' },
+        { role: 'hideOthers' },
+        { role: 'unhide' },
+        { type: 'separator' },
+        { role: 'quit' },
+      ],
+    },
     { role: 'editMenu' },
+    {
+      label: '视图',
+      submenu: [
+        { role: 'reload' },
+        { role: 'forceReload' },
+        { role: 'toggleDevTools' },
+        { type: 'separator' },
+        { role: 'resetZoom' },
+        { role: 'zoomIn' },
+        { role: 'zoomOut' },
+        { type: 'separator' },
+        { role: 'togglefullscreen' },
+      ],
+    },
     { role: 'windowMenu' },
   ]));
 }
@@ -911,16 +1130,23 @@ function resolveUiEntry() {
 function resolveWindowBackground(entry) {
   if (entry === 'course-library/index.html') {
     const theme = settingsStore?.get()?.uiTheme;
-    return theme === 'dark' ? '#181a17' : '#ffffff';
+    const isDark = theme === 'dark' || (theme !== 'light' && nativeTheme.shouldUseDarkColors);
+    return isDark ? '#181a17' : '#ffffff';
   }
   return '#F5F7FB';
+}
+
+function applyWindowTheme(entry, uiTheme) {
+  nativeTheme.themeSource = (uiTheme === 'dark' || uiTheme === 'light') ? uiTheme : 'system';
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.setBackgroundColor(resolveWindowBackground(entry));
+  }
 }
 
 function createWindow() {
   if (mainWindow && !mainWindow.isDestroyed()) return mainWindow;
   const entry = resolveUiEntry();
-  const isDarkLibrary = entry === 'course-library/index.html' && settingsStore?.get()?.uiTheme === 'dark';
-  nativeTheme.themeSource = isDarkLibrary ? 'dark' : 'light';
+  applyWindowTheme(entry, settingsStore?.get()?.uiTheme);
   const { width: workWidth, height: workHeight } = screen.getPrimaryDisplay().workAreaSize;
   const minWidth = Math.min(1120, workWidth);
   const minHeight = Math.min(720, workHeight);
@@ -1010,7 +1236,7 @@ function updateBackgroundTray() {
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: '打开窗口', click: revealMainWindow },
     { label: active ? '暂停双机绑定' : '恢复双机绑定', enabled: active || Boolean(campusRelay.saved), click: () => {
-      if (active) campusRelay.pause();
+      if (active) campusRelay.pause().catch(() => {});
       else campusRelay.restore(true).catch(() => {});
     } },
     { type: 'separator' },
@@ -1068,14 +1294,20 @@ async function mediaListPayload() {
 }
 
 function localPlaybackPayload(newId) {
-  if (!mediaServer) return null;
-  const source = mediaLibrary.getPlayableSource(String(newId), manager.list(), cacheManager.list());
-  if (!source) return null;
-  const local = mediaServer.registerLocal(source.newId);
+  return playbackForSource(
+    mediaLibrary.getPlayableSource(String(newId), manager.list(), cacheManager.list()),
+    String(newId),
+  );
+}
+
+function playbackForSource(source, newId = source?.newId) {
+  if (!mediaServer || !source) return null;
+  const local = mediaServer.registerLocalSource(source, newId);
   const duration = Number(source.duration) || Number(local.duration) || 0;
   return {
     mode: 'local',
     newId: source.newId,
+    downloadTaskId: source.localTaskId || null,
     title: source.title,
     duration,
     media: source,
@@ -1318,6 +1550,8 @@ async function trustedEvidence(root, file) {
 }
 
 async function runCampusAi(input, signal, update) {
+  await apiKeysHydration;
+  signal.throwIfAborted();
   const files = new Map();
   if (input.kind === 'knowledge') {
     const outcome = await synthesizeKnowledge(input, { signal, update });
@@ -1433,9 +1667,20 @@ function registerIpc() {
   });
   handle('mcp:config', () => {
     const dataDir = contentRepository.dataDir;
+    const vaultDir = path.join(dataDir, 'vault');
+    if (process.platform === 'darwin') {
+      const macConfig = resolveMacMcpServerConfig(dataDir);
+      return {
+        cliCommand: macConfig.cliCommand,
+        cliInstalled: macConfig.cliInstalled,
+        dataDir,
+        vaultDir,
+        mcpJson: macConfig.mcpJson,
+      };
+    }
     const cliCommand = 'buct-sc';
     return {
-      cliCommand, dataDir, vaultDir: path.join(dataDir, 'vault'),
+      cliCommand, dataDir, vaultDir,
       mcpJson: { mcpServers: { 'buct-smartclass': {
         command: cliCommand, args: ['mcp'], env: { BUCT_APP_DATA_DIR: dataDir },
       } } },
@@ -1445,15 +1690,18 @@ function registerIpc() {
     // Never block first paint on the network or on FFmpeg process startup.
     // The cached identity lets the local library render immediately; session
     // validation and executable probing finish in parallel and report back.
-    const user = currentUser();
-    if (user && !sessionValidationScheduled) {
+    const secureStorageAvailable = await bootstrapSecureStorage();
+    if (!sessionValidationScheduled) {
       sessionValidationScheduled = true;
-      setTimeout(() => { validateStoredSession().catch(() => {}); }, 150);
+      secureStorageHydration.then(() => {
+        if (credentials.load()) setTimeout(() => { validateStoredSession().catch(() => {}); }, 150);
+        else sessionValidationScheduled = false;
+      }).catch(() => {});
     }
     return {
       appName: APP_NAME,
       version: APP_VERSION,
-      user,
+      user: currentUser(),
       sessionVerified: false,
       favorites: favoriteCourses,
       courses: mediaLibrary.getCatalog(),
@@ -1467,7 +1715,7 @@ function registerIpc() {
       },
       webvpn: webVpnInfo(),
       ffmpegAvailable: runtimeCapabilities ? runtimeCapabilities.ffmpegAvailable : null,
-      secureStorageAvailable: safeStorage.isEncryptionAvailable(),
+      secureStorageAvailable,
       platform: process.platform,
       startupError,
     };
@@ -1484,7 +1732,7 @@ function registerIpc() {
         credentials.clear();
         return null;
       }
-      credentials.save(client.getCookieHeader(), user);
+      await credentials.saveAsync(client.getCookieHeader(), user);
       return user;
     } catch (error) {
       if (error instanceof SessionExpired) credentials.clear();
@@ -1528,7 +1776,7 @@ function registerIpc() {
       }
       if (!client.hasAuthCookie()) throw new Error('登录响应缺少会话 Cookie，请刷新二维码重试。');
       if (!user) user = { Name: result.name || '智慧课堂用户', UserType: result.userType || 0 };
-      credentials.save(client.getCookieHeader(), user);
+      await credentials.saveAsync(client.getCookieHeader(), user);
       loginState = null;
       pipelineService?.notifyAuthRestored();
       return { status: 'Success', user };
@@ -1552,7 +1800,7 @@ function registerIpc() {
 
   handle('auth:logout', async () => {
     if (sharedClientMode()) {
-      campusRelay.pause();
+      await campusRelay.pause();
       return true;
     }
     credentials.clear();
@@ -1563,6 +1811,7 @@ function registerIpc() {
   });
 
   handle('webvpn:status', async () => {
+    await webvpnHydration;
     await webvpn.validateSaved();
     return webVpnInfo();
   });
@@ -1597,7 +1846,7 @@ function registerIpc() {
   });
 
   handle('webvpn:logout', async () => {
-    webvpn.clear();
+    await webvpn.clear();
     settingsStore.set({ ...settingsStore.get(), webvpnEnabled: false });
     return webVpnInfo();
   });
@@ -1606,6 +1855,7 @@ function registerIpc() {
     const next = Boolean(enabled);
     if (next) {
       if (campusRelay.client) throw new Error('请先断开双机绑定，再启用 WebVPN。');
+      await webvpnHydration;
       const check = await webvpn.validateSaved();
       if (check.state !== 'valid') throw new WebVpnAuthRequired(check.detail || 'WebVPN 尚未认证或凭据已失效。');
     }
@@ -1613,32 +1863,36 @@ function registerIpc() {
     return webVpnInfo();
   });
 
-  handle('campusRelay:status', async () => ({
-    ...await campusRelay.describe(), user: currentUser(),
-    pendingAccount: Boolean(campusSession?.pendingAccount),
-  }));
-  handle('campusRelay:start', ({ peerIp } = {}) => {
-    campusSession.prepare();
+  handle('campusRelay:status', async () => {
+    await pairingHydration;
+    return { ...await campusRelay.describe(), user: currentUser(), pendingAccount: Boolean(campusSession?.pendingAccount) };
+  });
+  handle('campusRelay:start', async ({ peerIp } = {}) => {
+    await Promise.all([credentialHydration, pairingHydration]);
+    await campusSession.prepare();
     return campusRelay.start(peerIp);
   });
   handle('campusRelay:connect', async ({ code } = {}) => {
+    await pairingHydration;
     const status = await campusRelay.connect(code);
     pipelineService?.notifyAuthRestored();
     return status;
   });
   handle('campusRelay:resume', async () => {
+    await Promise.all([credentialHydration, pairingHydration]);
     await campusRelay.restore(true);
     return campusRelay.describe();
   });
   handle('campusRelay:forget', async () => {
+    await pairingHydration;
     campusSession?.reset();
     campusRelay.forget();
     return campusRelay.describe();
   });
-  handle('campusRelay:accountDecision', ({ allow } = {}) => {
+  handle('campusRelay:accountDecision', async ({ allow } = {}) => {
     if (!campusRelay.host) throw new NetworkError('请在校园电脑确认。');
     const pending = campusSession.pendingAccount;
-    const state = campusSession.decideAccount(allow === true);
+    const state = await campusSession.decideAccount(allow === true);
     if (allow === true && pending && state.scope) {
       settingsStore.set({ ...settingsStore.get(), localAccountWorkspace: state.scope });
     }
@@ -1649,9 +1903,9 @@ function registerIpc() {
     if (!campusRelay.host) throw new Error('请先启动校园中转。');
     clipboard.writeText(campusRelay.host.code);
   });
-  handle('campusRelay:stop', () => {
+  handle('campusRelay:stop', async () => {
     campusSession?.reset();
-    campusRelay.pause();
+    await campusRelay.pause();
     return campusRelay.describe();
   });
 
@@ -1664,7 +1918,7 @@ function registerIpc() {
     await client.syncClock();
     try {
       const items = await client.getMyVideos({ sort, order: 1 });
-      if (!sharedClientMode()) credentials.save(client.getCookieHeader(), currentUser());
+      if (!sharedClientMode()) await credentials.saveAsync(client.getCookieHeader(), currentUser());
       mediaLibrary.setCatalog(items);
       await mediaLibrary.flush();
       return items;
@@ -1721,7 +1975,7 @@ function registerIpc() {
     autoplayNext: settingsStore.get().autoplayNext !== false,
     releaseChunksAfterExport: Boolean(settingsStore.get().releaseChunksAfterExport),
     uiMode: settingsStore.get().uiMode === 'classic' ? 'classic' : 'course-library',
-    uiTheme: settingsStore.get().uiTheme === 'dark' ? 'dark' : 'light',
+    uiTheme: ['dark', 'light'].includes(settingsStore.get().uiTheme) ? settingsStore.get().uiTheme : null,
     mediaCacheDir: path.join(workspaceRoot(), 'media-cache-v2'),
     backgroundEnabled: settingsStore.get().backgroundEnabled !== false,
     loginItem: loginItemState(),
@@ -1740,9 +1994,11 @@ function registerIpc() {
       app.setLoginItemSettings({ ...loginItemOptions(), openAtLogin: patch.openAtLogin });
     }
     if (patch.uiTheme === 'dark' || patch.uiTheme === 'light') next.uiTheme = patch.uiTheme;
+    else if (patch.uiTheme === 'system' || patch.uiTheme === null) delete next.uiTheme;
     if (patch.uiMode === 'course-library' || patch.uiMode === 'classic') next.uiMode = patch.uiMode;
     settingsStore.set(next);
     if (typeof patch.backgroundEnabled === 'boolean') updateBackgroundTray();
+    applyWindowTheme(resolveUiEntry(), next.uiTheme);
     return appSettings();
   });
 
@@ -1783,11 +2039,16 @@ function registerIpc() {
   handle('downloads:remove', async (id) => manager.remove(id));
 
   handle('downloads:playbackSource', async ({ id } = {}) => {
-    const task = manager.list().find((item) => item.id === String(id || ''));
+    const tasks = manager.list();
+    const task = tasks.find((item) => item.id === String(id || ''));
     if (!task) throw new Error('找不到下载任务。');
     if (task.state === 'completed') {
-      const playback = localPlaybackPayload(task.newId);
-      if (playback) return { local: true, playback };
+      const source = mediaLibrary.getDownloadSource(task.id, tasks);
+      if (!source) throw new Error('文件已被移动或删除，请点击「打开文件夹」检查，或重新下载这条录播。');
+      await ensureLocalMediaServer();
+      const playback = playbackForSource(source, task.newId);
+      if (!playback) throw new Error('本地媒体服务尚未就绪，请重启应用后再试。');
+      return { local: true, playback };
     }
     if (!task.assetKey) {
       throw new Error('这个下载任务还没有开始分块取流，请先开始或继续下载后再播放。');
@@ -1893,9 +2154,9 @@ function registerIpc() {
     return rows.map((row) => screenshotPayload(row));
   });
 
-  handle('screenshots:capture', async ({ newId, assetKey = null, positionMs = 0, noteId = null, trackId = null, viewSessionId = null } = {}) => {
+  handle('screenshots:capture', async ({ newId, assetKey = null, positionMs = 0, noteId = null, trackId = null, viewSessionId = null, downloadTaskId = null } = {}) => {
     if (!screenshotService) throw new Error('截图服务尚未就绪。');
-    const resolved = await resolveScreenshotInput({ newId, assetKey, positionMs, trackId, viewSessionId });
+    const resolved = await resolveScreenshotInput({ newId, assetKey, positionMs, trackId, viewSessionId, downloadTaskId });
     const mapped = resolveMediaTimestamp(resolved.parts, resolved.positionMs);
     const captured = await screenshotService.capture({
       lectureId: resolved.lectureId,
@@ -1918,9 +2179,9 @@ function registerIpc() {
     return { ...screenshotPayload(row), trackId: resolved.trackId, partIndex: mapped.partIndex, partPositionMs: mapped.partPositionMs };
   });
 
-  handle('media:preview', async ({ newId, assetKey = null, positionMs = 0, trackId = null, viewSessionId = null, background = false } = {}) => {
+  handle('media:preview', async ({ newId, assetKey = null, positionMs = 0, trackId = null, viewSessionId = null, downloadTaskId = null, background = false } = {}) => {
     if (!timelineFrameService) throw new Error('预览服务尚未就绪。');
-    const resolved = await resolveScreenshotInput({ newId, assetKey, positionMs, trackId, viewSessionId });
+    const resolved = await resolveScreenshotInput({ newId, assetKey, positionMs, trackId, viewSessionId, downloadTaskId });
     const frame = await timelineFrameService.getPreview({
       lectureId: resolved.lectureId,
       assetKey: resolved.assetKey,
@@ -2015,10 +2276,11 @@ function registerIpc() {
     const nextMode = uiMode === 'course-library' ? 'course-library' : 'classic';
     const patch = { ...settingsStore.get(), uiMode: nextMode };
     if (theme === 'dark' || theme === 'light') patch.uiTheme = theme;
+    else if (theme === 'system') delete patch.uiTheme;
     settingsStore.set(patch);
+    applyWindowTheme(resolveUiEntry(), settingsStore.get().uiTheme);
     if (mainWindow && !mainWindow.isDestroyed()) {
       const entry = nextMode === 'course-library' ? 'course-library/index.html' : 'index.html';
-      mainWindow.setBackgroundColor(resolveWindowBackground(entry));
       await mainWindow.loadFile(path.join(__dirname, 'renderer', entry));
     }
     return { uiMode: nextMode };
@@ -2254,7 +2516,20 @@ function registerIpc() {
     return image.toDataURL();
   });
   handle('summary:settings', async () => getSummaryService().getSettings());
-  handle('summary:saveSettings', async (patch = {}) => getSummaryService().saveSettings(patch));
+  handle('summary:saveSettings', async (patch = {}) => summarySettingsQueue.run(async () => {
+    const { apiKey, textApiKey, visionApiKey, asrApiKey, ...settings } = patch;
+    const roleKeys = { text: textApiKey, vision: visionApiKey, asr: asrApiKey };
+    const dataPath = path.join(app.getPath('userData'), 'data');
+    for (const role of apiKeyRoles) {
+      const value = apiKey !== undefined ? apiKey : roleKeys[role];
+      if (value === undefined) continue;
+      await apiKeysHydration;
+      const key = String(value || '').trim();
+      await writeEncryptedSettingAsync(path.join(dataPath, `summary-key-${role}.bin`), key);
+      apiKeyCache.set(role, key);
+    }
+    return getSummaryService().saveSettings(settings);
+  }));
   handle('summary:models', async ({ role = 'text' } = {}) => getSummaryService().listModels(role));
   handle('summary:testProvider', async ({ role = 'text' } = {}) => getSummaryService().testProvider(role));
   handle('summary:clear', async ({ newId } = {}) => {
@@ -2530,20 +2805,30 @@ async function setup() {
   webvpn = new WebVpnManager({
     store: new SecureJsonStore(path.join(dataPath, 'webvpn.bin'), safeStorage),
     timeout: 30000,
+    deferLoad: true,
   });
   campusSession = new CampusSession({
     credentials,
     getBindingKey: () => campusRelay.host ? campusRelay.saved?.key : null,
     onChange: () => { if (setupComplete) setImmediate(() => syncCampusState().catch(() => {})); },
   });
-  campusRelay.useStore(new SecureJsonStore(path.join(dataPath, 'campus-pairing.bin'), safeStorage));
-  if (sharedClientMode()) {
-    const savedScope = campusRelay.saved?.scope;
-    workspaceScope = /^[a-f0-9]{32}$/.test(savedScope || '') ? savedScope : 'pending';
-  } else {
-    const localScope = settingsStore.get().localAccountWorkspace;
-    if (/^[a-f0-9]{32}$/.test(localScope || '')) workspaceScope = localScope;
-  }
+  const pairingStore = new SecureJsonStore(path.join(dataPath, 'campus-pairing.bin'), safeStorage);
+  const keyPaths = [...apiKeyRoles, 'legacy'].map((role) => [
+    role, path.join(dataPath, role === 'legacy' ? 'summary-key.bin' : `summary-key-${role}.bin`),
+  ]);
+  encryptedStoragePaths = [credentials.filePath, webvpn.store.filePath, pairingStore.filePath, ...keyPaths.map(([, filePath]) => filePath)];
+  // Keychain prompts may outlive first paint. Keep the account workspace isolated
+  // until the saved pairing is available to the background restore.
+  const localScope = settingsStore.get().localAccountWorkspace;
+  if (readEncryptedFile(pairingStore.filePath)) workspaceScope = 'pending';
+  else if (/^[a-f0-9]{32}$/.test(localScope || '')) workspaceScope = localScope;
+  pairingHydration = pairingStore.hydrate().then(() => campusRelay.useStore(pairingStore));
+  credentialHydration = credentials.hydrate();
+  webvpnHydration = webvpn.hydrate();
+  apiKeysHydration = Promise.all(keyPaths.map(async ([role, filePath]) => {
+    apiKeyCache.set(role, await readEncryptedSettingAsync(filePath));
+  }));
+  secureStorageHydration = Promise.all([credentialHydration, pairingHydration, webvpnHydration, apiKeysHydration]);
   await setupWorkspace();
   await importStartupSession(dataPath);
 }
@@ -2635,7 +2920,7 @@ async function setupWorkspace() {
           throw new SessionExpired('登录会话已过期，请重新扫码登录。');
         }
         const nextCookie = client.getCookieHeader();
-        if (nextCookie) credentials.save(nextCookie, user || stored.user || null);
+        if (nextCookie) await credentials.saveAsync(nextCookie, user || stored.user || null);
       } catch (error) {
         if (error instanceof SessionExpired) {
           send('auth:required', error.message || '登录会话已过期，请重新扫码登录。');
@@ -3021,11 +3306,8 @@ async function importStartupSession(dataPath) {
   }
 }
 
-// requestSingleInstanceLock() 在两种情况下都返回 false：确有另一实例在运行（对方窗口会被唤起），
-// 或数据目录的锁文件暂时无法创建（Chromium 日志 "Lock file can not be created"，常见于安全软件
-// 正在扫描新建文件，或上次异常退出留下的进程仍持有锁）。后者通常几秒内自愈，而静默退出会让
-// 用户以为“双击没反应”，所以先重试，再给出明确提示。lockfile 由持有者以 delete-on-close 方式
-// 打开，进程退出即消失，因此它存在就说明确有另一实例。
+// 仅在锁文件不存在时重试临时创建失败。SingletonLock 由 Chromium 管理，
+// 应用不根据 PID 判断归属或清理它。
 function acquireSingleInstanceLock() {
   const userDataDir = app.getPath('userData');
   try {
@@ -3034,34 +3316,40 @@ function acquireSingleInstanceLock() {
     fs.mkdirSync(userDataDir, { recursive: true });
     fs.accessSync(userDataDir, fs.constants.W_OK);
   } catch (error) {
+    const hint = process.platform === 'darwin'
+      ? '请检查数据目录的写入权限；若应用在受限制位置运行，请将其移至「应用程序」目录后重试。'
+      : '请检查数据目录的写入权限；绿色版请完整解压到当前用户可写的目录，不要直接在 ZIP 内运行。';
     try {
       dialog.showErrorBox(
         'BUCT SmartClass 启动失败',
-        `无法创建或写入数据目录：\n${userDataDir}\n\n${error.message}\n\n` +
-          '请检查数据目录的写入权限；绿色版请完整解压到当前用户可写的目录，不要直接在 ZIP 内运行。'
+        `无法创建或写入数据目录：\n${userDataDir}\n\n${error.message}\n\n${hint}`
       );
     } catch { /* ignore */ }
     return null;
   }
 
+  const windows = process.platform === 'win32';
+  const lockPath = path.join(userDataDir, windows ? 'lockfile' : 'SingletonLock');
+  const retryDelay = new Int32Array(new SharedArrayBuffer(4));
   for (let attempt = 0; attempt < 6; attempt += 1) {
     if (app.requestSingleInstanceLock()) return true;
-    if (process.platform === 'win32') {
-      if (fs.existsSync(path.join(userDataDir, 'lockfile'))) return false;
-    } else {
-      // Chromium creates SingletonLock as a broken symlink (<host>-<pid>) on macOS/Linux; lstatSync detects it.
-      try {
-        fs.lstatSync(path.join(userDataDir, 'SingletonLock'));
-        return false;
-      } catch { /* retry */ }
+    try {
+      if (fs.lstatSync(lockPath, { throwIfNoEntry: false })) {
+        if (windows) return false;
+        break;
+      }
+    } catch {
+      break;
     }
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500);
+    if (attempt < 5) Atomics.wait(retryDelay, 0, 0, 500);
   }
+  const lockHint = process.platform === 'darwin'
+    ? '请在「活动监视器」中检查 BUCT SmartClass 是否仍在运行。若已运行，请切换到现有窗口。确认没有相关进程且重试仍失败后，可检查并清理该目录下的残留锁文件 SingletonLock。'
+    : '可能是安全软件正在扫描该目录，或上次退出后仍有进程占用它。请稍后重试；若反复出现，请检查安全软件拦截记录，不要关闭系统安全防护。';
   try {
     dialog.showErrorBox(
       'BUCT SmartClass 启动失败',
-      `无法锁定数据目录：\n${userDataDir}\n\n` +
-        '可能是安全软件正在扫描该目录，或上次退出后仍有进程占用它。请稍后重试；若反复出现，请检查安全软件拦截记录，不要关闭系统安全防护。'
+      `无法锁定数据目录：\n${userDataDir}\n\n${lockHint}`
     );
   } catch { /* ignore */ }
   return null;
@@ -3069,7 +3357,7 @@ function acquireSingleInstanceLock() {
 
 const gotLock = acquireSingleInstanceLock();
 if (gotLock === null) {
-  // 数据目录/锁失败不是“第二个实例已唤起”，必须以失败退出，避免双击看似无反应。
+  // 未获得数据目录的锁，退出前已显示诊断提示。
   app.exit(1);
 } else if (!gotLock) {
   app.quit();
@@ -3098,7 +3386,7 @@ if (gotLock === null) {
     for (const id of summaryJobs.keys()) summaryService?.cancel(id);
     senseVoiceModelManager?.cancel();
     tinyAsrModelManager?.cancel();
-    Promise.resolve()
+    const cleanup = Promise.resolve()
       .then(() => pipelineService?.stop())
       .then(() => campusAiHost?.stop())
       .then(() => campusAiClient?.syncing)
@@ -3114,8 +3402,18 @@ if (gotLock === null) {
         mediaServer ? mediaServer.stop() : Promise.resolve(),
         new Promise((resolve) => setTimeout(resolve, 1000)),
       ]))
-      .catch(() => {})
-      .finally(() => app.quit());
+      .catch(() => {});
+    let quitTimer;
+    Promise.race([
+      cleanup,
+      new Promise((resolve) => {
+        quitTimer = setTimeout(resolve, 4500);
+        if (typeof quitTimer.unref === 'function') quitTimer.unref();
+      }),
+    ]).finally(() => {
+      clearTimeout(quitTimer);
+      app.quit();
+    });
   });
   watchLauncher(process.env.BUCT_LAUNCHER_PID);
 
@@ -3136,8 +3434,15 @@ if (gotLock === null) {
   app.whenReady().then(async () => {
     try {
       configureApplicationMenu();
-      if (process.platform === 'darwin' && !app.isPackaged) {
-        app.dock.setIcon(path.join(__dirname, 'assets', 'icon.png'));
+      if (process.platform === 'darwin') {
+        app.setAboutPanelOptions({
+          applicationName: APP_NAME,
+          applicationVersion: APP_VERSION,
+          copyright: 'Copyright © 2026',
+        });
+        if (!app.isPackaged) {
+          app.dock.setIcon(path.join(__dirname, 'assets', 'icon.png'));
+        }
       }
       await setup();
       registerIpc();

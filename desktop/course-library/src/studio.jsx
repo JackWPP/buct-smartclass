@@ -33,7 +33,7 @@ import {
 } from './icons.jsx'
 import { BrandMark } from './icons.jsx'
 import { Art, Grove, Portrait, Spark, StatArt, Stroke } from './drawings.jsx'
-import { api, courses, period, getAllLibraryTags, findLectureLocation } from './library.js'
+import { api, courses, period, getAllLibraryTags, findLectureLocation, isMac } from './library.js'
 import { useApp, Pop, Choice, progress, Star, Empty } from './common.jsx'
 import { useState, useEffect } from 'react'
 
@@ -71,7 +71,7 @@ function Identity({ close }) {
   )
 }
 function Rail({ close }) {
-  const { state: s, page, go, watch, update, panelTo, sync, activeTasks = 0, notify, webvpn, openSettings, logout } = useApp()
+  const { state: s, page, go, watch, setTheme, panelTo, sync, activeTasks = 0, notify, webvpn, openSettings, logout } = useApp()
   const dark = s.theme === 'dark'
   const link = (fn) => () => {
     close?.()
@@ -197,7 +197,7 @@ function Rail({ close }) {
           {s.account && <Choice action={link(sync)}><ArrowUpDown />刷新课程</Choice>}
           <Choice action={link(() => panelTo('login'))}><ChevronsUpDown />{s.account ? '重新登录' : '扫码登录'}</Choice>
           <Choice action={link(() => openSettings?.('ai'))}><Settings />偏好与 AI 设置</Choice>
-          <Choice action={link(() => update({ theme: dark ? 'light' : 'dark' }))}>
+          <Choice action={link(() => setTheme(dark ? 'light' : 'dark'))}>
             {dark ? <Sun /> : <Moon />}
             {dark ? '浅色模式' : '深色模式'}
           </Choice>
@@ -275,7 +275,7 @@ export function Shell({ children, backInContent }) {
 }
 const statusList = ['全部', '学习中', '未开始', '已学完']
 function Title({ title }) {
-  const { state: s, watch, update, searchTo, panelTo, sync } = useApp()
+  const { state: s, watch, setTheme, searchTo, panelTo, sync } = useApp()
   const next =
     byRecent(s).find((c) => progress(c, s).status === '学习中') ||
     courses.find((c) => !progress(c, s).percent) ||
@@ -296,13 +296,13 @@ function Title({ title }) {
       <div className="leadTools">
         <button className="find" aria-label="全局搜索" onClick={() => searchTo(true)}>
           <Search />
-          搜索课程、笔记与知识库<kbd>{navigator.platform.includes('Mac') ? '⌘ K' : 'Ctrl K'}</kbd>
+          搜索课程、笔记与知识库<kbd>{isMac ? '⌘ K' : 'Ctrl K'}</kbd>
         </button>
         <button
           className="roundButton"
           title={dark ? '浅色模式' : '深色模式'}
           aria-label={dark ? '浅色模式' : '深色模式'}
-          onClick={() => update({ theme: dark ? 'light' : 'dark' })}
+          onClick={() => setTheme(dark ? 'light' : 'dark')}
         >
           {dark ? <Sun /> : <Moon />}
         </button>
