@@ -3,8 +3,10 @@
 const { execFile } = require('node:child_process');
 const { constants, randomBytes } = require('node:crypto');
 const { once } = require('node:events');
+const fs = require('node:fs');
 const https = require('node:https');
 const net = require('node:net');
+const os = require('node:os');
 const path = require('node:path');
 const { pipeline } = require('node:stream/promises');
 const { promisify } = require('node:util');
@@ -74,17 +76,47 @@ function selectHeaders(headers, names) {
   return Object.fromEntries(names.filter((name) => headers[name] !== undefined).map((name) => [name, headers[name]]));
 }
 
-async function runTailscale(args) {
-  const fallback = process.platform === 'win32'
-    ? path.join(process.env.ProgramFiles || 'C:/Program Files', 'Tailscale', 'tailscale.exe')
-    : process.platform === 'darwin' ? '/Applications/Tailscale.app/Contents/MacOS/Tailscale' : null;
-  const options = { timeout: 10000, windowsHide: true, maxBuffer: 4 * 1024 * 1024 };
-  try {
-    return (await exec('tailscale', args, options)).stdout;
-  } catch (error) {
-    if (error.code !== 'ENOENT' || !fallback) throw error;
-    return (await exec(fallback, args, options)).stdout;
+function tailscaleCandidates() {
+  // GUI 启动的 macOS 应用 PATH 不含 /usr/local/bin 与 Homebrew 目录；
+  // 各发行变体（官网 pkg / 独立版 / App Store / brew）的 CLI 位置不同，逐个尝试绝对路径。
+  if (process.platform === 'win32') {
+    const base = process.env.ProgramFiles || 'C:/Program Files';
+    return ['tailscale', path.join(base, 'Tailscale', 'tailscale.exe')];
   }
+  if (process.platform === 'darwin') {
+    return [
+      'tailscale',
+      '/usr/local/bin/tailscale',
+      '/opt/homebrew/bin/tailscale',
+      '/Applications/Tailscale.app/Contents/MacOS/Tailscale',
+      path.join(os.homedir(), 'Applications/Tailscale.app/Contents/MacOS/Tailscale'),
+    ];
+  }
+  return ['tailscale', '/usr/bin/tailscale', '/usr/local/bin/tailscale'];
+}
+
+async function runTailscale(args) {
+  const options = { timeout: 10000, windowsHide: true, maxBuffer: 4 * 1024 * 1024 };
+  let firstFailure = null;
+  let sawCommand = false;
+  for (const command of tailscaleCandidates()) {
+    if (path.isAbsolute(command) && !fs.existsSync(command)) continue;
+    sawCommand = true;
+    try {
+      return (await exec(command, args, options)).stdout;
+    } catch (error) {
+      if (!firstFailure) firstFailure = error;
+    }
+  }
+  if (firstFailure) {
+    // 附上 CLI 的真实报错（如未运行/未登录），便于面板直接定位。
+    const detail = String(firstFailure.stderr || firstFailure.message || '').trim().split(/\r?\n/)[0].slice(0, 160);
+    if (detail) firstFailure.detail = detail;
+    throw firstFailure;
+  }
+  const missing = new Error(sawCommand ? 'tailscale command failed' : 'tailscale not found');
+  missing.code = 'ENOENT';
+  throw missing;
 }
 
 function parsePingRoute(output) {
@@ -479,7 +511,7 @@ class CampusRelay {
       status = JSON.parse(await this.run(['status', '--json']));
     } catch (error) {
       if (error.code === 'ENOENT') throw relayError('找不到 Tailscale。请先安装并登录 Tailscale。');
-      throw relayError('无法读取 Tailscale 状态，请确认 Tailscale 已启动并登录。');
+      throw relayError(`无法读取 Tailscale 状态，请确认 Tailscale 已启动并登录。${error.detail ? `（${error.detail}）` : ''}`);
     }
     const localIp = status.TailscaleIPs?.find(isTailnetIPv4);
     if (status.BackendState !== 'Running' || !localIp) {
@@ -667,4 +699,4 @@ class CampusRelay {
   }
 }
 
-module.exports = { CampusRelay, RelayClient, startRelay, parsePingRoute, MEDIA_ORIGIN, validateTarget, openCampusOrigin };
+module.exports = { CampusRelay, RelayClient, startRelay, parsePingRoute, runTailscale, MEDIA_ORIGIN, validateTarget, openCampusOrigin };

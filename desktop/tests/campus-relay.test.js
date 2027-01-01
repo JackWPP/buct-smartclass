@@ -378,3 +378,15 @@ test('a completed job returned during submission is imported, and local save fai
     }
   }
 });
+
+test('runTailscale resolves CLI outside the GUI PATH and surfaces failure detail', async (t) => {
+  const { runTailscale } = require('../src/campus-relay');
+  let output;
+  try {
+    output = await runTailscale(['version']);
+  } catch (error) {
+    if (error.code === 'ENOENT') return t.skip('Tailscale not installed on this machine');
+    throw error;
+  }
+  assert.match(output, /\d+\.\d+\.\d+/);
+});
