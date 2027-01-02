@@ -1,5 +1,7 @@
 import { api, apiErrorText, needLogin } from './library.js'
 
+const STREAM_STALL_MS = 12000
+
 // 沿用桌面版的分段时间轴和视角选择，React 的播放控件使用整讲时间。
 // 只保留下一讲的临时双机位会话，自动换讲时复用。
 let warm
@@ -19,8 +21,9 @@ export function connectVideo(video, raw, options) {
   const view = window.PlayerViewModel
   let closed = false, session = null, track = null, part = 0, duration = Number(raw?.Duration) || 0
   let target = Number.isFinite(Number(options.start)) ? Number(options.start) : 0
-  let loading = true, playWhenReady = Boolean(options.auto), retried = false
+  let loading = true, playWhenReady = Boolean(options.auto)
   let failed = false, switching = false, request = 0
+  let stallTimer = null, recovering = false, retriedAt = null
   let secondary = null, secondaryUrl = '', previousTrack
   let activeDownloadTaskId = options.downloadTaskId ? String(options.downloadTaskId) : null
   const alternate = () => view.trackLayout(session?.tracks, track?.id, previousTrack, 'compare').secondary
@@ -87,6 +90,7 @@ export function connectVideo(video, raw, options) {
   const position = () => loading || !track ? target : view.overallPosition(track.parts, part, video.currentTime)
   const fail = (error) => {
     if (closed) return
+    clearStallTimer()
     secondary?.pause()
     failed = true
     loading = false
@@ -97,6 +101,7 @@ export function connectVideo(video, raw, options) {
     if (!closed && e?.name !== 'AbortError') options.message('请再按一次播放')
   })
   const move = (seconds, play = playWhenReady, reload = false) => {
+    clearStallTimer()
     target = Number.isFinite(Number(seconds)) ? Math.max(0, Number(seconds)) : 0
     playWhenReady = play
     if (!track || closed) return
@@ -108,6 +113,7 @@ export function connectVideo(video, raw, options) {
       video.currentTime = mapped.time
       syncSecondary()
       if (play && video.paused) resume()
+      watchStall()
       return
     }
     part = mapped.partIndex
@@ -115,6 +121,7 @@ export function connectVideo(video, raw, options) {
     emitState('loading')
     secondary?.pause()
     video.src = nextPart.url
+    watchStall()
   }
   const install = (source, selected) => {
     session = view.normalizeSource(source)
@@ -126,6 +133,9 @@ export function connectVideo(video, raw, options) {
     move(target, playWhenReady, true)
   }
   async function open() {
+    clearStallTimer()
+    recovering = false
+    retriedAt = null
     const token = ++request
     failed = false
     loading = true
@@ -162,6 +172,45 @@ export function connectVideo(video, raw, options) {
       install(source)
     } catch (e) { if (token === request) fail(e) }
   }
+  function clearStallTimer() {
+    if (stallTimer === null) return
+    clearTimeout(stallTimer)
+    stallTimer = null
+  }
+  function watchStall() {
+    if (stallTimer !== null || recovering || closed || failed || !playWhenReady || !session?.viewSessionId) return
+    if (!loading && (video.paused || video.ended || video.readyState >= 3)) return
+    const stalledAt = position()
+    stallTimer = setTimeout(() => {
+      stallTimer = null
+      if (closed || failed || !playWhenReady || video.ended) return
+      if (!loading && (video.paused || video.readyState >= 3)) return
+      if (Math.abs(position() - stalledAt) >= 0.25) return watchStall()
+      void recoverStream(new Error('视频缓冲超时，请点击重新加载'))
+    }, STREAM_STALL_MS)
+  }
+  async function recoverStream(failure) {
+    if (closed || failed || recovering) return
+    clearStallTimer()
+    const streamId = session?.viewSessionId
+    target = position()
+    if (!streamId || retriedAt !== null) return fail(failure)
+    retriedAt = target
+    recovering = true
+    loading = true
+    emitState('loading')
+    const token = ++request
+    try {
+      const refreshed = await api.refreshProgressive(streamId)
+      if (closed || token !== request) return
+      recovering = false
+      install(refreshed, track?.id)
+    } catch (error) {
+      if (token !== request) return
+      recovering = false
+      fail(needLogin(error) ? error : new Error('连接中断，请点击播放重试'))
+    }
+  }
   const handlers = {
     loadstart() {
       if (!closed && !failed) emitState('loading')
@@ -169,11 +218,15 @@ export function connectVideo(video, raw, options) {
     waiting() {
       secondary?.pause()
       if (!closed && !failed) emitState('buffering')
+      watchStall()
     },
+    stalled: watchStall,
     canplay() {
+      clearStallTimer()
       if (!closed && !failed) emitState('ready')
     },
     playing() {
+      clearStallTimer()
       syncSecondary()
       if (!closed && !failed) emitState('ready')
     },
@@ -192,7 +245,7 @@ export function connectVideo(video, raw, options) {
       emitState('ready')
       if (playWhenReady) resume()
     },
-    play() { playWhenReady = true; syncSecondary() },
+    play() { playWhenReady = true; syncSecondary(); watchStall() },
     seeked: syncSecondary,
     seeking() { secondary?.pause() },
     ratechange: syncSecondary,
@@ -200,13 +253,18 @@ export function connectVideo(video, raw, options) {
       secondary?.pause()
       if (loading || video.ended || closed) return
       playWhenReady = false
+      clearStallTimer()
       options.progress(position(), true)
     },
     timeupdate() {
       syncSecondary()
-      if (!closed && !loading && track && !video.ended) options.progress(position(), false)
+      if (closed || loading || !track || video.ended) return
+      const current = position()
+      if (!video.paused && !video.seeking && retriedAt !== null && current >= retriedAt + 1) retriedAt = null
+      options.progress(current, false)
     },
     ended() {
+      clearStallTimer()
       secondary?.pause()
       if (closed || !track) return
       if (part + 1 < track.parts.length) {
@@ -216,21 +274,8 @@ export function connectVideo(video, raw, options) {
         options.finished(duration)
       }
     },
-    async error() {
-      if (closed || failed) return
-      const streamId = session?.viewSessionId
-      if (!streamId || retried) return fail(new Error('视频暂时无法播放，请点击播放重试'))
-      target = position()
-      retried = true
-      loading = true
-      emitState('loading')
-      const token = ++request
-      try {
-        const refreshed = await api.refreshProgressive(streamId)
-        if (!closed && token === request) install(refreshed, track?.id)
-      } catch (error) {
-        if (token === request) fail(needLogin(error) ? error : new Error('连接中断，请点击播放重试'))
-      }
+    error() {
+      void recoverStream(new Error('视频暂时无法播放，请点击播放重试'))
     },
   }
   for (const [name, handler] of Object.entries(handlers)) video.addEventListener(name, handler)
@@ -287,19 +332,22 @@ export function connectVideo(video, raw, options) {
     },
     play() {
       playWhenReady = true
-      if (failed) { retried = false; return open() }
+      if (failed) return open()
+      watchStall()
       return loading ? Promise.resolve() : resume()
     },
-    pause() { playWhenReady = false; video.pause() },
+    pause() {
+      playWhenReady = false
+      clearStallTimer()
+      video.pause()
+    },
     retry() {
       if (closed) return Promise.resolve()
-      retried = false
       return open()
     },
     openDownload(taskId) {
       if (closed) return Promise.resolve()
       activeDownloadTaskId = taskId ? String(taskId) : null
-      retried = false
       return open()
     },
     changeView() {
@@ -310,6 +358,7 @@ export function connectVideo(video, raw, options) {
     },
     close() {
       closed = true
+      clearStallTimer()
       detach()
       request++
       for (const [name, handler] of Object.entries(handlers)) video.removeEventListener(name, handler)

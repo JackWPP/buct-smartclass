@@ -21,12 +21,14 @@ class FetchScheduler {
     concurrency = 4,
     maxConcurrency = 6,
     backgroundConcurrency = 3,
+    getFillConcurrency = null,
   } = {}) {
     this.fetch = typeof fetch === 'function' ? fetch : null;
     this.maxConcurrency = Math.max(1, Number(maxConcurrency) || 6);
     this.minConcurrency = 1;
     this.currentConcurrency = Math.max(1, Math.min(this.maxConcurrency, Number(concurrency) || 4));
     this.backgroundConcurrency = Math.max(1, Number(backgroundConcurrency) || 3);
+    this.getFillConcurrency = getFillConcurrency;
     this.tasks = new Map();
     this.queue = [];
     this.active = new Map();
@@ -77,14 +79,14 @@ class FetchScheduler {
     return task;
   }
 
-  _addWaiter(task) {
+  _addWaiter(task, priority) {
     let resolveWaiter;
     let rejectWaiter;
     const promise = new Promise((resolve, reject) => {
       resolveWaiter = resolve;
       rejectWaiter = reject;
     });
-    const waiter = { resolve: resolveWaiter, reject: rejectWaiter, settled: false };
+    const waiter = { resolve: resolveWaiter, reject: rejectWaiter, settled: false, priority };
     task.waiters.add(waiter);
     return {
       promise,
@@ -107,10 +109,10 @@ class FetchScheduler {
    * independently; the underlying fetch continues while another waiter needs it.
    */
   scheduleDemand(key, options = {}) {
-    const task = this._createTask(key, { ...options, priority: options.priority ?? 0 });
+    const priority = options.priority ?? 0;
+    const task = this._createTask(key, { ...options, priority });
     // A demand request can promote an earlier low-priority prefetch.
-    task.priority = Math.min(task.priority, options.priority ?? 0);
-    const waiter = this._addWaiter(task);
+    const waiter = this._addWaiter(task, priority);
     this._pump();
     return waiter;
   }
@@ -134,8 +136,12 @@ class FetchScheduler {
   setFocus(assetKey, keepKeys) {
     const keep = new Set(keepKeys);
     for (const task of [...this.tasks.values()]) {
-      if (task.assetKey !== assetKey || task.running || task.waiters.size > 0) continue;
-      if (task.priority < 1 || keep.has(task.key)) continue;
+      if (task.assetKey !== assetKey || task.running || task.priority < 1 || keep.has(task.key)) continue;
+      if (task.waiters.size > 0) {
+        // Drop the old playback boost while retaining the queued download.
+        if (task.priority === 1) task.priority = Math.min(...Array.from(task.waiters, (waiter) => waiter.priority));
+        continue;
+      }
       task.cancelled = true;
       this.tasks.delete(task.key);
       if (task.rejectTask) task.rejectTask(new TaskCancelledError());
@@ -165,26 +171,30 @@ class FetchScheduler {
   _activeCounts() {
     let demandActive = 0;
     let backgroundActive = 0;
+    let fillActive = 0;
     for (const task of this.active.values()) {
+      if (task.priority >= 2) fillActive += 1;
       if ((task.priority ?? 0) >= 1) backgroundActive += 1;
       else demandActive += 1;
     }
-    return { demandActive, backgroundActive };
+    return { demandActive, backgroundActive, fillActive };
   }
 
   _nextTask() {
-    const { demandActive, backgroundActive } = this._activeCounts();
+    const { demandActive, backgroundActive, fillActive } = this._activeCounts();
     const desiredDemandReserve = demandActive > 0 ? 2 : 1;
     const demandReserve = Math.min(desiredDemandReserve, Math.max(0, this.currentConcurrency - 1));
     const backgroundLimit = Math.min(
       this.backgroundConcurrency,
       Math.max(1, this.currentConcurrency - demandReserve),
     );
+    const fillLimit = this.getFillConcurrency?.() ?? backgroundLimit;
     let bestIndex = -1;
     for (let index = 0; index < this.queue.length; index += 1) {
       const task = this.queue[index];
       if (task.cancelled) continue;
       if ((task.priority ?? 0) >= 1 && backgroundActive >= backgroundLimit) continue;
+      if (task.priority >= 2 && fillActive >= fillLimit) continue;
       if (bestIndex < 0) {
         bestIndex = index;
         continue;

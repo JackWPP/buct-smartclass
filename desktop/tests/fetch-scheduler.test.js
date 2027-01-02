@@ -164,6 +164,54 @@ test('active playback limits new background work so a second track has a free sl
   scheduler.dispose();
 });
 
+test('relayed playback reserves the other fetch slots from whole-file downloads', async () => {
+  let streaming = true;
+  const scheduler = new FetchScheduler({ getFillConcurrency: () => streaming ? 1 : undefined });
+  const releases = new Map();
+  const addFill = (key) => scheduler.scheduleDemand(key, {
+    priority: 2,
+    run: () => new Promise((resolve) => releases.set(key, resolve)),
+  });
+  const first = addFill('first');
+  const upcoming = addFill('upcoming');
+  const distant = addFill('distant');
+  await tick();
+  assert.deepEqual([...releases.keys()], ['first']);
+
+  const lookahead = scheduler.prefetch('upcoming', { priority: 1, run: assert.fail });
+  await tick();
+  assert.deepEqual([...releases.keys()], ['first', 'upcoming']);
+  streaming = false;
+  releases.get('first')();
+  await first.promise;
+  await tick();
+  assert.deepEqual([...releases.keys()], ['first', 'upcoming', 'distant']);
+  releases.get('upcoming')();
+  releases.get('distant')();
+  await Promise.all([lookahead, upcoming.promise, distant.promise]);
+  scheduler.dispose();
+});
+
+test('seeking drops the playback boost from queued download chunks outside the new window', async () => {
+  const scheduler = new FetchScheduler({ concurrency: 1, maxConcurrency: 1 });
+  let release;
+  const playback = scheduler.scheduleDemand('playing', {
+    assetKey: 'video', run: () => new Promise((resolve) => { release = resolve; }),
+  });
+  const order = [];
+  const add = (key) => scheduler.scheduleDemand(key, { assetKey: 'video', priority: 2, run: () => order.push(key) });
+  const old = add('old');
+  const next = add('next');
+  scheduler.prefetch('old', { assetKey: 'video', priority: 1, run: assert.fail });
+  scheduler.setFocus('video', ['next']);
+  scheduler.prefetch('next', { assetKey: 'video', priority: 1, run: assert.fail });
+  await tick();
+  release();
+  await Promise.all([playback.promise, old.promise, next.promise]);
+  assert.deepEqual(order, ['next', 'old']);
+  scheduler.dispose();
+});
+
 test('a task failure retains adaptive slowdown and resets the success streak', async () => {
   const scheduler = new FetchScheduler({ concurrency: 4, maxConcurrency: 6 });
   scheduler.successStreak = 2;

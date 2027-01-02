@@ -160,3 +160,90 @@ test('dual video follows the primary clock across part boundaries and releases b
   playback.close();
   assert.equal(primary.src, undefined);
 });
+
+test('a silent playback stall refreshes the active stream once and keeps the playhead', async () => {
+  const model = require('../renderer/player-view-model');
+  const manifest = (url) => ({
+    viewSessionId: 'paired-stream',
+    tracks: [{ id: 'VGA', parts: [{ url, duration: 60 }] }],
+  });
+  let refreshes = 0;
+  const api = {
+    async startProgressive() { return { stream: manifest('original') }; },
+    async refreshProgressive(id) {
+      assert.equal(id, 'paired-stream');
+      refreshes += 1;
+      return manifest('refreshed');
+    },
+  };
+  const timers = new Map();
+  const context = {
+    api, apiErrorText: (error) => error.message, window: { PlayerViewModel: model },
+    setTimeout(fn, ms) {
+      assert.equal(ms, 12000);
+      const id = Symbol();
+      timers.set(id, fn);
+      return id;
+    },
+    clearTimeout: (id) => timers.delete(id),
+  };
+  const src = fs.readFileSync(path.join(__dirname, '../course-library/src/playback.js'), 'utf8');
+  vm.runInNewContext(src.replace(/^import .*$/m, '').replaceAll('export function ', 'function '), context);
+  class Video extends EventTarget {
+    paused = true;
+    readyState = 2;
+    currentTime = 0;
+    play() { this.paused = false; return Promise.resolve(); }
+    pause() { this.paused = true; }
+    load() {}
+    removeAttribute(key) { delete this[key]; }
+    emit(name) { this.dispatchEvent(new Event(name)); }
+  }
+  const video = new Video();
+  const errors = [];
+  const playback = context.connectVideo(video, catalog[0], {
+    auto: true, start: 12, settings: () => ({ speed: 1, volume: 0.6 }),
+    message: assert.fail, duration() {}, progress() {}, failed: (error) => errors.push(error), single: assert.fail,
+  });
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  function runStallTimer() {
+    assert.equal(timers.size, 1);
+    const [[id, fn]] = timers;
+    timers.delete(id);
+    fn();
+  }
+
+  try {
+    await settle();
+    video.emit('loadedmetadata');
+    video.emit('canplay');
+    video.currentTime = 29;
+    video.emit('waiting');
+    video.emit('stalled');
+    assert.equal(timers.size, 1);
+    playback.pause();
+    assert.equal(timers.size, 0);
+    assert.equal(refreshes, 0);
+
+    await playback.play();
+    video.emit('waiting');
+    video.currentTime = 30;
+    runStallTimer();
+    assert.equal(refreshes, 0, 'playhead progress extends the timeout');
+    runStallTimer();
+    await settle();
+    assert.equal(refreshes, 1);
+    assert.equal(video.src, 'refreshed');
+    video.emit('loadedmetadata');
+    assert.equal(video.currentTime, 30);
+    assert.equal(video.paused, false);
+
+    video.emit('waiting');
+    runStallTimer();
+    assert.equal(refreshes, 1);
+    assert.match(errors[0]?.message, /缓冲超时/);
+  } finally {
+    playback.close();
+  }
+  assert.equal(timers.size, 0);
+});

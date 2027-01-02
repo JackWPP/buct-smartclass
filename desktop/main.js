@@ -740,6 +740,7 @@ async function ensureMediaInfrastructure() {
         chunkSize: 2 * 1024 * 1024,
         concurrency: 4,
         maxConcurrency: 6,
+        getFillConcurrency: () => campusRelay.client ? 1 : undefined,
         lookaheadChunks: 6,
         getLookaheadChunks: (normal) => campusRelay.client && campusRelay.client.route !== 'direct' ? 2 : normal,
         onTransportFailure: recoverMediaRoute,

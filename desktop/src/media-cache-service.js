@@ -132,6 +132,7 @@ class UnifiedMediaCacheService extends EventEmitter {
     concurrency = 4,
     maxConcurrency = 6,
     backgroundConcurrency = 3,
+    getFillConcurrency = null,
     lookaheadChunks = 6,
     getLookaheadChunks = null,
     sessionTtlMs = DEFAULT_SESSION_TTL_MS,
@@ -155,6 +156,7 @@ class UnifiedMediaCacheService extends EventEmitter {
     this.concurrency = Math.max(1, Number(concurrency) || 4);
     this.maxConcurrency = Math.max(this.concurrency, Number(maxConcurrency) || 6);
     this.backgroundConcurrency = Math.max(1, Number(backgroundConcurrency) || 3);
+    this.getFillConcurrency = getFillConcurrency;
     this.store = null;
     this.scheduler = null;
     this.sources = new Map();
@@ -207,6 +209,7 @@ class UnifiedMediaCacheService extends EventEmitter {
       concurrency: this.concurrency,
       maxConcurrency: this.maxConcurrency,
       backgroundConcurrency: this.backgroundConcurrency,
+      getFillConcurrency: () => this.activeRequests.size ? this.getFillConcurrency?.() : undefined,
       fetch: (task) => this._fetchTask(task),
     });
     return this;
@@ -977,13 +980,13 @@ class UnifiedMediaCacheService extends EventEmitter {
     let resolvedAsset = asset;
     for (let index = currentChunk + 1; index <= to; index += 1) {
       const key = this._chunkKey(assetKey, partIndex, index);
-      if (this.scheduler.tasks.has(key)) continue;
       if (resolvedSize == null) {
         resolvedAsset = resolvedAsset || await this._asset(assetKey);
         resolvedSize = resolvedAsset.parts[partIndex].size;
       }
       const geometry = chunkGeometry(resolvedSize, this.chunkSize, index);
-      if (await this.store.hasChunk(assetKey, partIndex, index, geometry.bytes)) continue;
+      // Promote an existing download chunk when it enters the playback window.
+      if (!this.scheduler.tasks.has(key) && await this.store.hasChunk(assetKey, partIndex, index, geometry.bytes)) continue;
       this.scheduler.prefetch(key, {
         assetKey,
         priority: 1,
@@ -1087,11 +1090,14 @@ class UnifiedMediaCacheService extends EventEmitter {
       // Only start look-ahead after the first chunk has proven that Range
       // works. Advertising several speculative Range requests to a server
       // that ignores Range would otherwise launch multiple full-file GETs.
-      await this._prefetchWindow(assetKey, partIndex, geometry.chunkCount, firstChunk, size, asset);
       const firstStart = firstChunk * this.chunkSize;
       const initialFrom = range.start - firstStart;
       const initialTo = Math.min(range.end, firstStart + this.chunkSize - 1) - firstStart + 1;
-      if (!(await this._writeBuffer(res, firstBuffer.subarray(initialFrom, initialTo)))) return;
+      const [firstWritten] = await Promise.all([
+        this._writeBuffer(res, firstBuffer.subarray(initialFrom, initialTo)),
+        this._prefetchWindow(assetKey, partIndex, geometry.chunkCount, firstChunk, size, asset),
+      ]);
+      if (!firstWritten) return;
       for (let chunkIndex = firstChunk + 1; chunkIndex <= lastChunk; chunkIndex += 1) {
         if (abort.signal.aborted) return;
         let buffer;
@@ -1106,11 +1112,14 @@ class UnifiedMediaCacheService extends EventEmitter {
           if (!abort.signal.aborted) res.destroy();
           return;
         }
-        await this._prefetchWindow(assetKey, partIndex, geometry.chunkCount, chunkIndex, size, asset);
         const chunkStart = chunkIndex * this.chunkSize;
         const from = Math.max(range.start, chunkStart) - chunkStart;
         const to = Math.min(range.end, chunkStart + this.chunkSize - 1) - chunkStart + 1;
-        if (!(await this._writeBuffer(res, buffer.subarray(from, to)))) return;
+        const [written] = await Promise.all([
+          this._writeBuffer(res, buffer.subarray(from, to)),
+          this._prefetchWindow(assetKey, partIndex, geometry.chunkCount, chunkIndex, size, asset),
+        ]);
+        if (!written) return;
       }
       if (!res.writableEnded) res.end();
     } catch (error) {

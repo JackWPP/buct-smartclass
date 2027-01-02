@@ -170,6 +170,37 @@ test('serves a range from chunks and reuses cached bytes without another origin 
   }
 });
 
+test('ready playback bytes reach the client while the next chunk is still being scheduled', async () => {
+  const harness = await createHarness();
+  const chunkSize = harness.engine.chunkSize;
+  let releaseLookahead;
+  const lookahead = new Promise((resolve) => { releaseLookahead = resolve; });
+  try {
+    const manifest = await harness.engine.open({ lectureId: 'lecture-prefetch-order' });
+    await harness.engine._ensureChunk(manifest.assetKey, 0, 0);
+    const hasChunk = harness.engine.store.hasChunk.bind(harness.engine.store);
+    harness.engine.store.hasChunk = async (key, part, index, bytes) => {
+      if (index === 1) await lookahead;
+      return hasChunk(key, part, index, bytes);
+    };
+    const response = await fetch(manifest.parts[0].url, {
+      headers: { Range: 'bytes=0-' },
+      signal: AbortSignal.timeout(3000),
+    });
+    assert.equal(response.status, 206);
+    const reader = response.body.getReader();
+    const first = await reader.read();
+    assert.equal(first.done, false);
+    assert.ok(first.value.length > 0 && first.value.length <= chunkSize);
+    assert.deepEqual(Buffer.from(first.value), harness.upstream.fixture.payload.subarray(0, first.value.length));
+    releaseLookahead();
+    while (!(await reader.read()).done) { /* drain the requested recording */ }
+  } finally {
+    releaseLookahead();
+    await harness.close();
+  }
+});
+
 test('two concurrent full-range readers share one chunk fetch per chunk', async () => {
   const harness = await createHarness({ lookaheadChunks: 1 });
   try {
