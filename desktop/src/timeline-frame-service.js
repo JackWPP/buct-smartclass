@@ -104,6 +104,13 @@ function cancellationError(message) {
   return error;
 }
 
+function ffmpegCancelledError(message = '时间点预览已取消。') {
+  const error = new Error(message);
+  error.code = 'AI_CANCELLED';
+  error.name = 'AbortError';
+  return error;
+}
+
 class SerialQueue {
   constructor() {
     this.tail = Promise.resolve();
@@ -152,6 +159,7 @@ class TimelineFrameService {
     cachePrecisionMs = 1000,
     seekPrerollMs = 2000,
     endPaddingMs = 1,
+    killGraceMs = 2000,
     queue = new SerialQueue(),
   }) {
     if (!dataDir) throw new Error('时间点预览服务缺少数据目录。');
@@ -167,6 +175,7 @@ class TimelineFrameService {
     this.cachePrecisionMs = Math.max(0, Math.round(finiteNumber(cachePrecisionMs, 1000)));
     this.seekPrerollMs = Math.max(0, Math.round(finiteNumber(seekPrerollMs, 2000)));
     this.endPaddingMs = Math.max(0, Math.round(finiteNumber(endPaddingMs, 1)));
+    this.killGraceMs = Math.max(10, Math.round(finiteNumber(killGraceMs, 2000)));
     this.queue = queue;
     this.memory = new Map();
     this.inflight = new Map();
@@ -269,13 +278,14 @@ class TimelineFrameService {
     };
   }
 
-  dispose() {
+  async dispose() {
     this.disposed = true;
     for (const request of this.requests.values()) request.controller.abort();
     this.requests.clear();
     this.latest.clear();
     this.memory.clear();
     this.diskCounts.clear();
+    await this.queue.idle().catch(() => {});
   }
 
   async _awaitRequest(request, scope, active) {
@@ -562,7 +572,7 @@ class TimelineFrameService {
     const args = this.buildArgs({ input: request.mediaInput, partPositionMs: request.partPositionMs, outputPath });
     return new Promise((resolve, reject) => {
       if (signal.aborted) {
-        reject(cancellationError('时间点预览已取消。'));
+        reject(ffmpegCancelledError('时间点预览已取消。'));
         return;
       }
       let child;
@@ -577,32 +587,52 @@ class TimelineFrameService {
       }
       let stderr = '';
       let settled = false;
+      let exited = false;
       let stopError = null;
       let killTimer = null;
+      let forceSettleTimer = null;
       const finish = (error) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
         clearTimeout(killTimer);
+        clearTimeout(forceSettleTimer);
         signal.removeEventListener('abort', onAbort);
         if (error) reject(error);
         else resolve();
       };
-      const stop = (error) => {
-        if (settled) return;
-        stopError = error;
-        try { child.kill(); } catch { /* ignore */ }
-        clearTimeout(killTimer);
-        killTimer = setTimeout(() => finish(stopError), Math.min(1000, this.timeoutMs));
+      const handleChildExit = () => {
+        exited = true;
+        if (stopError && !settled) finish(stopError);
       };
-      const onAbort = () => stop(cancellationError('时间点预览已取消。'));
+      child.once('exit', handleChildExit);
+      const stop = (error) => {
+        if (settled || stopError) return;
+        stopError = error;
+        clearTimeout(timer);
+        if (exited) {
+          finish(stopError);
+          return;
+        }
+        try { child.kill('SIGTERM'); } catch { /* ignore */ }
+        killTimer = setTimeout(() => {
+          if (settled) return;
+          try { child.kill('SIGKILL'); } catch { /* ignore */ }
+          forceSettleTimer = setTimeout(() => finish(stopError), 250);
+          if (typeof forceSettleTimer.unref === 'function') forceSettleTimer.unref();
+        }, this.killGraceMs);
+        if (typeof killTimer.unref === 'function') killTimer.unref();
+      };
+      const onAbort = () => stop(ffmpegCancelledError('时间点预览已取消。'));
       const timer = setTimeout(() => stop(new Error('时间点预览超时，请稍后重试。')), this.timeoutMs);
+      if (typeof timer.unref === 'function') timer.unref();
       signal.addEventListener('abort', onAbort, { once: true });
       child.stderr?.on('data', (chunk) => {
         stderr = `${stderr}${chunk.toString('utf8')}`.slice(-4000);
       });
       child.once('error', (error) => finish(stopError || new Error(`无法启动 FFmpeg 时间点预览：${error.message}`)));
       child.once('close', (code) => {
+        exited = true;
         if (settled) return;
         if (stopError) {
           finish(stopError);

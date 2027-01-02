@@ -571,3 +571,52 @@ test('transport failures trigger one route switch, a fresh resolve and a success
     await fsp.rm(root, { recursive: true, force: true });
   }
 });
+
+test('fill honors AbortSignal, cancels queued asset chunks, throws AI_CANCELLED/AbortError, and allows later resume', async () => {
+  const harness = await createHarness({
+    fixtureOptions: { size: 512 * 1024, delay: 15, chunkSize: 16 * 1024 },
+  });
+  try {
+    const manifest = await harness.engine.open({ lectureId: 'lecture-fill-signal', mode: 'auto' });
+
+    // Pre-aborted signal fails immediately without fetching chunks
+    const preAborted = new AbortController();
+    preAborted.abort();
+    await assert.rejects(
+      harness.engine.fill(manifest.assetKey, { signal: preAborted.signal }),
+      (err) => err && err.code === 'AI_CANCELLED' && err.name === 'AbortError',
+    );
+    assert.equal(harness.upstream.fixture.requests.length, 0);
+
+    // Mid-flight abort cancels queued chunks via scheduler.cancelQueuedAsset and rejects with AI_CANCELLED
+    const controller = new AbortController();
+    let cancelQueuedCalls = 0;
+    const origCancelQueued = harness.engine.scheduler.cancelQueuedAsset.bind(harness.engine.scheduler);
+    harness.engine.scheduler.cancelQueuedAsset = (key) => {
+      if (key === manifest.assetKey) cancelQueuedCalls += 1;
+      return origCancelQueued(key);
+    };
+
+    const filling = harness.engine.fill(manifest.assetKey, { signal: controller.signal });
+    await waitFor(() => {
+      const { backgroundActive } = harness.engine.scheduler._activeCounts();
+      return backgroundActive >= 2 && harness.engine.scheduler.queue.some((task) => !task.cancelled);
+    });
+    controller.abort();
+    await assert.rejects(
+      filling,
+      (err) => err && err.code === 'AI_CANCELLED' && err.name === 'AbortError',
+    );
+    assert.ok(cancelQueuedCalls >= 1, 'aborting fill must call scheduler.cancelQueuedAsset(assetKey)');
+    await harness.engine.idle();
+
+    const completedAfterAbort = await harness.repository.listCompletedChunks(manifest.assetKey);
+    assert.ok(completedAfterAbort.length < 8, 'aborted fill must not fetch all queued chunks');
+
+    // Subsequent fill without abort completes cleanly
+    const finished = await harness.engine.fill(manifest.assetKey);
+    assert.equal(finished.totalBytes, 512 * 1024);
+  } finally {
+    await harness.close();
+  }
+});

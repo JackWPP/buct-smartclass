@@ -3,6 +3,7 @@
 const { workerData } = require('node:worker_threads');
 const fs = require('node:fs');
 const os = require('node:os');
+const path = require('node:path');
 const { readWavePcm16Chunks } = require('./wav');
 
 const SENSEVOICE_TAG_RE = /<\|[^|>]+\|>/g;
@@ -76,23 +77,97 @@ function cleanAndCoalesceSegments(segments = [], {
   return merged;
 }
 
+const CHECKPOINT_SEGMENT_INTERVAL = 20;
+const CHECKPOINT_AUDIO_INTERVAL_MS = 5 * 60 * 1000;
+
+function readCheckpoint(checkpointPath, inputStat) {
+  if (!checkpointPath || !fs.existsSync(checkpointPath)) {
+    return { segments: [], resumedUntilMs: 0, matched: false };
+  }
+  try {
+    const raw = fs.readFileSync(checkpointPath, 'utf8');
+    const lines = raw.split(/\r?\n/).filter((line) => line.trim());
+    const segments = [];
+    let resumedUntilMs = 0;
+    for (const line of lines) {
+      let entry;
+      try {
+        entry = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (!entry || typeof entry !== 'object') continue;
+      if (entry.type === 'meta') {
+        if (inputStat && entry.size != null && Number(entry.size) !== inputStat.size) {
+          return { segments: [], resumedUntilMs: 0, matched: false };
+        }
+        if (inputStat && entry.mtimeMs != null && Math.abs(Number(entry.mtimeMs) - inputStat.mtimeMs) > 1000) {
+          return { segments: [], resumedUntilMs: 0, matched: false };
+        }
+        continue;
+      }
+      const startMs = Math.max(0, Math.round(Number(entry.startMs) || 0));
+      const endMs = Math.max(startMs, Math.round(Number(entry.endMs) || startMs));
+      const text = cleanSenseVoiceText(entry.text);
+      if (!text) continue;
+      segments.push({ startMs, endMs, text });
+      if (endMs > resumedUntilMs) resumedUntilMs = endMs;
+    }
+    return { segments, resumedUntilMs, matched: segments.length > 0 };
+  } catch {
+    return { segments: [], resumedUntilMs: 0, matched: false };
+  }
+}
+
+function appendCheckpointLines(checkpointPath, inputStat, segments, { reset = false } = {}) {
+  if (!checkpointPath) return;
+  try {
+    fs.mkdirSync(path.dirname(checkpointPath), { recursive: true });
+    const lines = [];
+    const needsHeader = reset || !fs.existsSync(checkpointPath) || fs.statSync(checkpointPath).size === 0;
+    if (needsHeader) {
+      lines.push(JSON.stringify({
+        type: 'meta',
+        size: inputStat?.size ?? null,
+        mtimeMs: inputStat?.mtimeMs ?? null,
+      }));
+    }
+    for (const seg of segments || []) {
+      lines.push(JSON.stringify({
+        type: 'segment',
+        startMs: seg.startMs,
+        endMs: seg.endMs,
+        text: seg.text,
+      }));
+    }
+    if (!lines.length) return;
+    const payload = `${lines.join('\n')}\n`;
+    if (reset) fs.writeFileSync(checkpointPath, payload, { encoding: 'utf8', mode: 0o600 });
+    else fs.appendFileSync(checkpointPath, payload, { encoding: 'utf8', mode: 0o600 });
+  } catch {
+    // Checkpoint persistence is best-effort and must not abort decoding.
+  }
+}
+
 function emit(type, payload = {}) {
   process.send?.({ type, ...payload });
 }
 
-async function run(inputPath) {
+async function run(inputPath, { checkpointPath = null, sherpaModule = null, optionsOverride = null } = {}) {
   if (!inputPath || !fs.existsSync(inputPath)) throw new Error('找不到 SenseVoice 输入音频。');
-  const options = workerData || JSON.parse(process.argv[2] || '{}');
+  const options = optionsOverride || workerData || JSON.parse(process.argv[2] || '{}');
   const { modelPath, tokensPath, vadPath, numThreads } = options;
   const cpuCount = Math.max(1, os.cpus().length || 1);
   const defaultThreads = Math.max(1, Math.min(4, cpuCount >= 4 ? Math.max(2, Math.floor(cpuCount / 2)) : cpuCount));
   const effectiveThreads = Number.isFinite(Number(numThreads)) && Number(numThreads) > 0
     ? Math.max(1, Math.min(8, Math.trunc(Number(numThreads))))
     : defaultThreads;
-  for (const [label, target] of [['识别模型', modelPath], ['词表', tokensPath], ['VAD 模型', vadPath]]) {
-    if (!target || !fs.existsSync(target)) throw new Error(`SenseVoice ${label}尚未安装。`);
+  if (!sherpaModule) {
+    for (const [label, target] of [['识别模型', modelPath], ['词表', tokensPath], ['VAD 模型', vadPath]]) {
+      if (!target || !fs.existsSync(target)) throw new Error(`SenseVoice ${label}尚未安装。`);
+    }
   }
-  const sherpa = require('sherpa-onnx-node');
+  const sherpa = sherpaModule || require('sherpa-onnx-node');
   const recognizer = new sherpa.OfflineRecognizer({
     featConfig: { sampleRate: 16000, featureDim: 80 },
     modelConfig: {
@@ -114,23 +189,59 @@ async function run(inputPath) {
     debug: false,
     numThreads: 1,
   }, 60);
-  const rawSegments = [];
+  const inputStat = fs.statSync(inputPath);
+  const effectiveCheckpoint = checkpointPath || options.checkpointPath || null;
+  const restored = readCheckpoint(effectiveCheckpoint, inputStat);
+  const rawSegments = [...restored.segments];
+  const resumedUntilMs = restored.resumedUntilMs;
+  let checkpointInitialized = restored.matched;
+  let pendingCheckpoint = [];
+  let lastCheckpointAudioMs = resumedUntilMs;
+  const flushCheckpoint = (force = false, currentAudioMs = lastCheckpointAudioMs) => {
+    if (!effectiveCheckpoint || !pendingCheckpoint.length) return;
+    const dueByCount = pendingCheckpoint.length >= CHECKPOINT_SEGMENT_INTERVAL;
+    const dueByAudio = (currentAudioMs - lastCheckpointAudioMs) >= CHECKPOINT_AUDIO_INTERVAL_MS;
+    if (!force && !dueByCount && !dueByAudio) return;
+    appendCheckpointLines(effectiveCheckpoint, inputStat, pendingCheckpoint, { reset: !checkpointInitialized });
+    checkpointInitialized = true;
+    pendingCheckpoint = [];
+    lastCheckpointAudioMs = Math.max(lastCheckpointAudioMs, currentAudioMs);
+  };
+
   let durationMs = 0;
   let totalSamples = 0;
   let processedSamples = 0;
   let lastProgress = -1;
+  let lastHeartbeatAt = Date.now();
+  let vadSampleOffset = 0;
+  let vadStarted = false;
+  const maybeHeartbeat = () => {
+    const now = Date.now();
+    if (now - lastHeartbeatAt >= 10000) {
+      lastHeartbeatAt = now;
+      emit('heartbeat', { segmentCount: rawSegments.length });
+    }
+  };
   const processReady = async () => {
     while (!vad.isEmpty()) {
       const segment = vad.front(false);
       vad.pop();
-      const startMs = Math.max(0, Math.round(segment.start / 16000 * 1000));
-      const endMs = Math.max(startMs, Math.round((segment.start + segment.samples.length) / 16000 * 1000));
+      const absoluteStart = vadSampleOffset + segment.start;
+      const startMs = Math.max(0, Math.round(absoluteStart / 16000 * 1000));
+      const endMs = Math.max(startMs, Math.round((absoluteStart + segment.samples.length) / 16000 * 1000));
+      if (endMs <= resumedUntilMs) continue;
       const stream = recognizer.createStream();
       stream.acceptWaveform({ samples: segment.samples, sampleRate: 16000 });
       recognizer.decode(stream);
       const result = recognizer.getResult(stream);
       const text = cleanSenseVoiceText(result?.text);
-      if (text) rawSegments.push({ startMs, endMs, text });
+      if (text) {
+        const entry = { startMs, endMs, text };
+        rawSegments.push(entry);
+        pendingCheckpoint.push(entry);
+        flushCheckpoint(false, endMs);
+      }
+      maybeHeartbeat();
       await new Promise((resolve) => setImmediate(resolve));
     }
   };
@@ -138,8 +249,27 @@ async function run(inputPath) {
     const sampleRate = Number(chunk.sampleRate) || 16000;
     durationMs = chunk.durationMs || durationMs;
     totalSamples = chunk.totalSamples || totalSamples;
+    if (!vadStarted && chunk.endMs <= resumedUntilMs) {
+      vadSampleOffset = chunk.sampleOffset + chunk.samples.length;
+      processedSamples = vadSampleOffset;
+      const progress = totalSamples > 0 ? Math.min(0.99, processedSamples / totalSamples) : 0.99;
+      if (progress - lastProgress >= 0.02) {
+        lastProgress = progress;
+        lastHeartbeatAt = Date.now();
+        emit('progress', { progress, segmentCount: rawSegments.length });
+      }
+      continue;
+    }
+    let startOffset = 0;
+    if (!vadStarted) {
+      if (resumedUntilMs > chunk.startMs) {
+        startOffset = Math.max(0, Math.min(chunk.samples.length, Math.floor((resumedUntilMs - chunk.startMs) * sampleRate / 1000)));
+      }
+      vadSampleOffset = chunk.sampleOffset + startOffset;
+      vadStarted = true;
+    }
     const subChunkSize = Math.max(1, Math.floor(sampleRate * 0.2));
-    for (let offset = 0; offset < chunk.samples.length; offset += subChunkSize) {
+    for (let offset = startOffset; offset < chunk.samples.length; offset += subChunkSize) {
       const end = Math.min(offset + subChunkSize, chunk.samples.length);
       vad.acceptWaveform(chunk.samples.subarray(offset, end));
       processedSamples = chunk.sampleOffset + end;
@@ -147,13 +277,19 @@ async function run(inputPath) {
       const progress = totalSamples > 0 ? Math.min(0.99, processedSamples / totalSamples) : 0.99;
       if (progress - lastProgress >= 0.02) {
         lastProgress = progress;
+        lastHeartbeatAt = Date.now();
         emit('progress', { progress, segmentCount: rawSegments.length });
+      } else {
+        maybeHeartbeat();
       }
       await new Promise((resolve) => setImmediate(resolve));
     }
   }
-  vad.flush();
-  await processReady();
+  if (vadStarted) {
+    vad.flush();
+    await processReady();
+  }
+  flushCheckpoint(true, durationMs);
   const segments = cleanAndCoalesceSegments(rawSegments);
   emit('progress', { progress: 0.99, segmentCount: segments.length });
   return { segments, durationMs, threads: effectiveThreads };
@@ -161,12 +297,23 @@ async function run(inputPath) {
 
 if (require.main === module) {
   try { os.setPriority(os.constants.priority.PRIORITY_BELOW_NORMAL); } catch { /* optional on unsupported platforms */ }
+  process.on('disconnect', () => process.exit(0));
+  process.on('SIGTERM', () => process.exit(0));
+  process.on('SIGINT', () => process.exit(0));
   process.on('message', (message) => {
     if (message?.type !== 'transcribe') return;
-    run(message.inputPath)
+    run(message.inputPath, { checkpointPath: message.checkpointPath || null })
       .then((result) => emit('result', { result }))
       .catch((error) => emit('error', { error: error.message || String(error), stack: error.stack || '' }));
   });
 }
 
-module.exports = { run, cleanSenseVoiceText, cleanAndCoalesceSegments };
+module.exports = {
+  run,
+  cleanSenseVoiceText,
+  cleanAndCoalesceSegments,
+  readCheckpoint,
+  appendCheckpointLines,
+  CHECKPOINT_SEGMENT_INTERVAL,
+  CHECKPOINT_AUDIO_INTERVAL_MS,
+};

@@ -22,7 +22,7 @@ const {
 } = require('./multi-view-stream');
 
 const DEFAULT_SESSION_TTL_MS = 6 * 60 * 60 * 1000;
-const CANCELLED_CODES = new Set(['TASK_CANCELLED']);
+const CANCELLED_CODES = new Set(['TASK_CANCELLED', 'AI_CANCELLED']);
 const SIGNED_URL_CODES = new Set([401, 403, 404, 410]);
 
 function sha256(value) {
@@ -1711,60 +1711,97 @@ class UnifiedMediaCacheService extends EventEmitter {
     }
   }
 
-  async fill(assetKey, { priority = 2 } = {}) {
+  async fill(assetKey, { priority = 2, signal = null } = {}) {
     this._requireReady();
-    const asset = await this._asset(assetKey);
-    if (!asset.parts.length) throw new Error('媒体资源没有分段。');
-    await this._ensureSource(assetKey);
-    const candidates = [];
-    for (const part of asset.parts) {
-      const geometry = chunkGeometry(part.size, this.chunkSize, 0);
-      for (let chunkIndex = 0; chunkIndex < geometry.chunkCount; chunkIndex += 1) {
-        const chunk = chunkGeometry(part.size, this.chunkSize, chunkIndex);
-        candidates.push({ partIndex: part.index, chunkIndex, bytes: chunk.bytes });
-      }
-    }
-    const missing = [];
-    const CHECK_BATCH = 32;
-    for (let offset = 0; offset < candidates.length; offset += CHECK_BATCH) {
-      const slice = candidates.slice(offset, offset + CHECK_BATCH);
-      const exists = await Promise.all(
-        slice.map((item) => this.store.hasChunk(assetKey, item.partIndex, item.chunkIndex, item.bytes)),
-      );
-      for (let i = 0; i < slice.length; i += 1) {
-        if (!exists[i]) missing.push({ partIndex: slice[i].partIndex, chunkIndex: slice[i].chunkIndex });
-      }
-    }
-    if (missing.length) {
-      // Probe with one chunk first. For a range-capable origin the remaining
-      // chunks can then be fetched concurrently; for a 200-only origin the
-      // probe has started the single sequential filler and the rest are just
-      // waiters on that response.
-      const first = missing.shift();
-      await this._ensureChunk(assetKey, first.partIndex, first.chunkIndex, { priority, demand: true, asset });
-      if (this.rangeUnsupported.has(assetKey) || [...this.sequential.keys()].some((key) => key.startsWith(`${assetKey}:`))) {
-        for (const item of missing) {
-          await this._ensureChunk(assetKey, item.partIndex, item.chunkIndex, { priority, demand: true, asset });
-        }
-      } else {
-        await Promise.all(missing.map((item) => this._ensureChunk(assetKey, item.partIndex, item.chunkIndex, {
-          priority,
-          demand: true,
-          asset,
-        })));
-      }
-    }
-    const rows = await this.repository.listCompletedChunks(assetKey);
-    const digest = this._contentDigest(asset, rows);
-    await this.repository.setMediaAssetState(assetKey, 'complete', {
-      contentDigest: digest,
-      updatedAt: new Date().toISOString(),
-    });
-    return {
-      assetKey,
-      contentDigest: digest,
-      totalBytes: asset.totalBytes || asset.parts.reduce((sum, part) => sum + part.size, 0),
+    const buildAbortError = () => {
+      const error = mediaError('媒体缓存已取消。', 'AI_CANCELLED');
+      error.name = 'AbortError';
+      return error;
     };
+    const onAbort = () => {
+      this.scheduler?.cancelQueuedAsset?.(assetKey);
+    };
+    if (signal) {
+      if (signal.aborted) {
+        onAbort();
+        throw buildAbortError();
+      }
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+    try {
+      signal?.throwIfAborted();
+      const asset = await this._asset(assetKey);
+      if (!asset.parts.length) throw new Error('媒体资源没有分段。');
+      signal?.throwIfAborted();
+      await this._ensureSource(assetKey);
+      signal?.throwIfAborted();
+      const candidates = [];
+      for (const part of asset.parts) {
+        const geometry = chunkGeometry(part.size, this.chunkSize, 0);
+        for (let chunkIndex = 0; chunkIndex < geometry.chunkCount; chunkIndex += 1) {
+          const chunk = chunkGeometry(part.size, this.chunkSize, chunkIndex);
+          candidates.push({ partIndex: part.index, chunkIndex, bytes: chunk.bytes });
+        }
+      }
+      const missing = [];
+      const CHECK_BATCH = 32;
+      for (let offset = 0; offset < candidates.length; offset += CHECK_BATCH) {
+        signal?.throwIfAborted();
+        const slice = candidates.slice(offset, offset + CHECK_BATCH);
+        const exists = await Promise.all(
+          slice.map((item) => this.store.hasChunk(assetKey, item.partIndex, item.chunkIndex, item.bytes)),
+        );
+        for (let i = 0; i < slice.length; i += 1) {
+          if (!exists[i]) missing.push({ partIndex: slice[i].partIndex, chunkIndex: slice[i].chunkIndex });
+        }
+      }
+      if (missing.length) {
+        signal?.throwIfAborted();
+        // Probe with one chunk first. For a range-capable origin the remaining
+        // chunks can then be fetched concurrently; for a 200-only origin the
+        // probe has started the single sequential filler and the rest are just
+        // waiters on that response.
+        const first = missing.shift();
+        await this._ensureChunk(assetKey, first.partIndex, first.chunkIndex, { priority, demand: true, signal, asset });
+        signal?.throwIfAborted();
+        if (this.rangeUnsupported.has(assetKey) || [...this.sequential.keys()].some((key) => key.startsWith(`${assetKey}:`))) {
+          for (const item of missing) {
+            signal?.throwIfAborted();
+            await this._ensureChunk(assetKey, item.partIndex, item.chunkIndex, { priority, demand: true, signal, asset });
+          }
+        } else {
+          await Promise.all(missing.map((item) => {
+            signal?.throwIfAborted();
+            return this._ensureChunk(assetKey, item.partIndex, item.chunkIndex, {
+              priority,
+              demand: true,
+              signal,
+              asset,
+            });
+          }));
+        }
+      }
+      signal?.throwIfAborted();
+      const rows = await this.repository.listCompletedChunks(assetKey);
+      const digest = this._contentDigest(asset, rows);
+      await this.repository.setMediaAssetState(assetKey, 'complete', {
+        contentDigest: digest,
+        updatedAt: new Date().toISOString(),
+      });
+      return {
+        assetKey,
+        contentDigest: digest,
+        totalBytes: asset.totalBytes || asset.parts.reduce((sum, part) => sum + part.size, 0),
+      };
+    } catch (error) {
+      if (signal?.aborted) {
+        this.scheduler?.cancelQueuedAsset?.(assetKey);
+        throw buildAbortError();
+      }
+      throw error;
+    } finally {
+      signal?.removeEventListener('abort', onAbort);
+    }
   }
 
   _contentDigest(asset, rows) {
