@@ -24,6 +24,30 @@ const CANCEL_ERROR_CODES = new Set([
   'AI_CANCELLED',
 ]);
 
+const NON_RETRYABLE_HTTP_STATUSES = new Set([
+  400,
+  401,
+  403,
+  404,
+  422,
+]);
+
+const NON_RETRYABLE_ERROR_CODES = new Set([
+  'NON_RETRYABLE',
+  'INVALID_INPUT',
+  'AI_MODEL_REQUIRED',
+  'ASR_MODEL_MISSING',
+  'AI_PROVIDER_INVALID',
+  'AI_ENDPOINT_INVALID',
+  'AI_ENDPOINT_UNSAFE',
+  'ASR_INPUT_MISSING',
+  'MEDIA_DURATION_UNKNOWN',
+  'CAMPUS_AI_INPUT',
+  'CAMPUS_AI_CONFLICT',
+  'CAMPUS_AI_NOT_FOUND',
+  'CHECKPOINT_CORRUPT',
+]);
+
 function nowIso() {
   return new Date().toISOString();
 }
@@ -42,7 +66,9 @@ function isRetryableError(error) {
   if (!error) return false;
   if (isAuthError(error) || isCancelError(error)) return false;
   if (error.retryable === false) return false;
-  if (error.code === 'NON_RETRYABLE' || error.code === 'INVALID_INPUT') return false;
+  const httpStatus = Number(error.httpStatus ?? error.status);
+  if (NON_RETRYABLE_HTTP_STATUSES.has(httpStatus)) return false;
+  if (NON_RETRYABLE_ERROR_CODES.has(error.code)) return false;
   return true;
 }
 
@@ -94,6 +120,7 @@ class PipelineService extends EventEmitter {
     retryBaseMs = 1500,
     retryMaxMs = 5 * 60 * 1000,
     maxAttempts = 3,
+    heartbeatThrottleMs = 15000,
   } = {}) {
     super();
     if (!contentRepository) throw new Error('PipelineService 缺少 contentRepository。');
@@ -111,10 +138,12 @@ class PipelineService extends EventEmitter {
     this.retryBaseMs = Math.max(10, Number(retryBaseMs) || 1500);
     this.retryMaxMs = Math.max(this.retryBaseMs, Number(retryMaxMs) || 5 * 60 * 1000);
     this.maxAttempts = Math.max(1, Number(maxAttempts) || 3);
+    this.heartbeatThrottleMs = Math.max(10, Number(heartbeatThrottleMs) || 15000);
 
     this.started = false;
     this.networkAuthBlocked = false;
-    this.activeRuns = new Map(); // itemId -> { jobId, itemId, step, pool, controller, promise }
+    this.activeRuns = new Map(); // itemId -> { jobId, itemId, step, pool, controller, runToken, promise }
+    this.deletingJobs = new Set();
     this._poolCounts = { network: 0, local: 0, llm: 0 };
     this._scheduling = false;
     this._rescheduleRequested = false;
@@ -250,6 +279,27 @@ class PipelineService extends EventEmitter {
     for (const step of normalizedSteps) {
       if (!STEP_POOLS[step]) throw new Error(`不支持的流水线步骤：${step}`);
     }
+    const requestedLectureIds = lectures
+      .map((lecture) => String(lecture?.NewID || lecture?.lectureId || lecture?.id || ''))
+      .filter(Boolean);
+    if (!options?.force && options?.allowDuplicate !== true && requestedLectureIds.length > 0) {
+      const targetLectureKey = JSON.stringify([...requestedLectureIds].sort());
+      const targetStepsKey = JSON.stringify(normalizedSteps);
+      const activeStatuses = new Set(['queued', 'running', 'paused']);
+      const existingJobs = await this.contentRepository.listPipelineJobs();
+      for (const existingJob of existingJobs) {
+        if (!activeStatuses.has(existingJob.status) || this.deletingJobs.has(existingJob.id)) continue;
+        const existingSteps = Array.isArray(existingJob.steps) ? existingJob.steps : [];
+        if (JSON.stringify(existingSteps) !== targetStepsKey) continue;
+        const existingItems = await this.contentRepository.listPipelineJobItems(existingJob.id);
+        const existingLectureKey = JSON.stringify(
+          existingItems.map((it) => String(it.lectureId || '')).filter(Boolean).sort(),
+        );
+        if (existingLectureKey === targetLectureKey) {
+          return { ...existingJob, items: existingItems, summary: computeSummary(existingItems), deduplicated: true };
+        }
+      }
+    }
     if (this.onDiskPreflight) {
       const check = await this.onDiskPreflight({ name, scope, scopeMeta, lectures, steps: normalizedSteps, options });
       if (check && check.ok === false) {
@@ -340,6 +390,25 @@ class PipelineService extends EventEmitter {
     return aborted;
   }
 
+  _isRunCurrent(jobId, itemId, runToken) {
+    if (this.deletingJobs.has(jobId)) return false;
+    const active = this.activeRuns.get(itemId);
+    return Boolean(active && active.runToken === runToken);
+  }
+
+  async _waitForAbortedRuns(abortedRuns, timeoutMs = 3000) {
+    if (!abortedRuns.length) return;
+    let guardTimer = null;
+    await Promise.race([
+      Promise.allSettled(abortedRuns.map((run) => run.promise)),
+      new Promise((resolve) => {
+        guardTimer = setTimeout(resolve, timeoutMs);
+        if (typeof guardTimer.unref === 'function') guardTimer.unref();
+      }),
+    ]);
+    if (guardTimer) clearTimeout(guardTimer);
+  }
+
   async pauseJob(id) {
     const jobId = String(id || '');
     const job = await this.contentRepository.getPipelineJob(jobId);
@@ -347,17 +416,7 @@ class PipelineService extends EventEmitter {
     if (['completed', 'cancelled'].includes(job.status)) return this._hydrateJob(job);
     await this.contentRepository.updatePipelineJob(jobId, { status: 'paused' });
     const abortedRuns = this._abortJobRuns(jobId);
-    if (abortedRuns.length) {
-      let guardTimer = null;
-      await Promise.race([
-        Promise.allSettled(abortedRuns.map((run) => run.promise)),
-        new Promise((resolve) => {
-          guardTimer = setTimeout(resolve, 3000);
-          if (typeof guardTimer.unref === 'function') guardTimer.unref();
-        }),
-      ]);
-      if (guardTimer) clearTimeout(guardTimer);
-    }
+    await this._waitForAbortedRuns(abortedRuns, 3000);
     const items = await this.contentRepository.listPipelineJobItems(jobId);
     for (const item of items) {
       if (item.status === 'running') {
@@ -425,7 +484,8 @@ class PipelineService extends EventEmitter {
       status: 'cancelled',
       finishedAt: nowIso(),
     });
-    this._abortJobRuns(jobId);
+    const abortedRuns = this._abortJobRuns(jobId);
+    await this._waitForAbortedRuns(abortedRuns, 3000);
     const items = await this.contentRepository.listPipelineJobItems(jobId);
     for (const item of items) {
       if (item.status !== 'completed' && item.status !== 'cancelled') {
@@ -485,10 +545,16 @@ class PipelineService extends EventEmitter {
 
   async removeJob(id) {
     const jobId = String(id || '');
-    this._abortJobRuns(jobId);
-    const removed = await this.contentRepository.deletePipelineJob(jobId);
-    this._emitUpdate({ reason: 'removed', jobId });
-    return removed;
+    this.deletingJobs.add(jobId);
+    try {
+      const abortedRuns = this._abortJobRuns(jobId);
+      await this._waitForAbortedRuns(abortedRuns, 3000);
+      const removed = await this.contentRepository.deletePipelineJob(jobId);
+      this._emitUpdate({ reason: 'removed', jobId });
+      return removed;
+    } finally {
+      this.deletingJobs.delete(jobId);
+    }
   }
 
   async notifyAuthRestored() {
@@ -595,6 +661,7 @@ class PipelineService extends EventEmitter {
       let hasBlockedAuth = false;
       let hasFailed = false;
       let completedCount = 0;
+      let cancelledCount = 0;
 
       for (const item of items) {
         if (item.status === 'completed') {
@@ -605,7 +672,10 @@ class PipelineService extends EventEmitter {
           hasFailed = true;
           continue;
         }
-        if (item.status === 'cancelled') continue;
+        if (item.status === 'cancelled') {
+          cancelledCount += 1;
+          continue;
+        }
         if (this.activeRuns.has(item.id)) {
           hasActiveOrRunnable = true;
           continue;
@@ -673,6 +743,16 @@ class PipelineService extends EventEmitter {
             finishedAt: nowIso(),
           });
           this._emitUpdate({ reason: 'job_failed', jobId: job.id });
+        } else if (liveItems > 0 && completedCount + cancelledCount === liveItems) {
+          const finalStatus = completedCount > 0 ? 'completed' : 'cancelled';
+          await this.contentRepository.updatePipelineJob(job.id, {
+            status: finalStatus,
+            finishedAt: nowIso(),
+          });
+          this._emitUpdate({
+            reason: finalStatus === 'completed' ? 'job_completed' : 'job_cancelled',
+            jobId: job.id,
+          });
         }
       }
     }
@@ -682,6 +762,7 @@ class PipelineService extends EventEmitter {
 
   _dispatchItemStep(job, item, step, pool) {
     const controller = new AbortController();
+    const runToken = Symbol('pipeline-run');
     this._poolCounts[pool] += 1;
     const run = {
       jobId: job.id,
@@ -689,26 +770,33 @@ class PipelineService extends EventEmitter {
       step,
       pool,
       controller,
+      runToken,
       promise: null,
     };
     this.activeRuns.set(item.id, run);
     this._syncActiveFlag();
 
-    run.promise = this._executeStep(job, item, step, controller)
+    run.promise = this._executeStep(job, item, step, controller, runToken)
       .catch(() => {})
       .finally(() => {
-        this.activeRuns.delete(item.id);
+        if (this.activeRuns.get(item.id)?.runToken === runToken) {
+          this.activeRuns.delete(item.id);
+        }
         this._poolCounts[pool] = Math.max(0, this._poolCounts[pool] - 1);
         if (this.started) this._schedule();
         this._emitUpdate({ reason: 'step_settled', jobId: job.id, itemId: item.id, step });
       });
   }
 
-  async _executeStep(job, item, step, controller) {
+  async _executeStep(job, item, step, controller, runToken) {
+    if (controller.signal.aborted || !this._isRunCurrent(job.id, item.id, runToken)) return;
+    const liveJob = await this.contentRepository.getPipelineJob(job.id);
+    if (!liveJob || !this._isRunCurrent(job.id, item.id, runToken)) return;
     const runner = this.runners[step];
     const now = nowIso();
     let stepStates = { ...(item.stepStates || {}) };
     let checkpoint = { ...(item.checkpoint || {}) };
+    let lastHeartbeatMs = 0;
     const stepState = {
       ...(stepStates[step] || {}),
       status: 'running',
@@ -718,12 +806,13 @@ class PipelineService extends EventEmitter {
     };
     stepStates[step] = stepState;
 
-    if (job.status !== 'running') {
+    if (liveJob.status !== 'running') {
       await this.contentRepository.updatePipelineJob(job.id, {
         status: 'running',
-        startedAt: job.startedAt || now,
+        startedAt: liveJob.startedAt || now,
       });
     }
+    if (controller.signal.aborted || !this._isRunCurrent(job.id, item.id, runToken)) return;
     await this.contentRepository.updatePipelineJobItem(item.id, {
       status: 'running',
       currentStep: step,
@@ -738,7 +827,7 @@ class PipelineService extends EventEmitter {
       const error = new Error(`未配置步骤执行器：${step}`);
       error.code = 'NON_RETRYABLE';
       error.retryable = false;
-      await this._handleStepError(job, item, step, stepStates, checkpoint, error, controller);
+      await this._handleStepError(job, item, step, stepStates, checkpoint, error, controller, runToken);
       return;
     }
 
@@ -749,21 +838,46 @@ class PipelineService extends EventEmitter {
       }
     }
 
+    const heartbeat = async ({ force = false } = {}) => {
+      if (controller.signal.aborted || !this._isRunCurrent(job.id, item.id, runToken)) return false;
+      const nowMs = Date.now();
+      if (!force && lastHeartbeatMs > 0 && (nowMs - lastHeartbeatMs) < this.heartbeatThrottleMs) return false;
+      const latestJob = await this.contentRepository.getPipelineJob(job.id);
+      if (!latestJob || controller.signal.aborted || !this._isRunCurrent(job.id, item.id, runToken)) return false;
+      lastHeartbeatMs = nowMs;
+      checkpoint = { ...checkpoint, lastHeartbeatAt: new Date(nowMs).toISOString() };
+      await this.contentRepository.updatePipelineJobItem(item.id, { checkpoint });
+      return true;
+    };
+
     const updateProgress = async (fraction) => {
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || !this._isRunCurrent(job.id, item.id, runToken)) return;
+      const latestJob = await this.contentRepository.getPipelineJob(job.id);
+      if (!latestJob || controller.signal.aborted || !this._isRunCurrent(job.id, item.id, runToken)) return;
       const clamped = Math.max(0, Math.min(1, Number(fraction) || 0));
+      const nowMs = Date.now();
+      const iso = new Date(nowMs).toISOString();
       stepStates = {
         ...stepStates,
-        [step]: { ...stepStates[step], progress: clamped, updatedAt: nowIso() },
+        [step]: { ...stepStates[step], progress: clamped, updatedAt: iso },
       };
       const progress = this._computeItemProgress(job, stepStates);
-      if (controller.signal.aborted) return;
-      await this.contentRepository.updatePipelineJobItem(item.id, { stepStates, progress });
+      const patch = { stepStates, progress };
+      if (lastHeartbeatMs === 0 || (nowMs - lastHeartbeatMs) >= this.heartbeatThrottleMs) {
+        lastHeartbeatMs = nowMs;
+        checkpoint = { ...checkpoint, lastHeartbeatAt: iso };
+        patch.checkpoint = checkpoint;
+      }
+      if (controller.signal.aborted || !this._isRunCurrent(job.id, item.id, runToken)) return;
+      await this.contentRepository.updatePipelineJobItem(item.id, patch);
       this._emitUpdate({ reason: 'progress', jobId: job.id, itemId: item.id, step, progress });
     };
 
     const updateCheckpoint = async (patch) => {
       if (!patch || typeof patch !== 'object') return;
+      if (controller.signal.aborted || !this._isRunCurrent(job.id, item.id, runToken)) return;
+      const latestJob = await this.contentRepository.getPipelineJob(job.id);
+      if (!latestJob || controller.signal.aborted || !this._isRunCurrent(job.id, item.id, runToken)) return;
       checkpoint = { ...checkpoint, ...patch };
       await this.contentRepository.updatePipelineJobItem(item.id, { checkpoint });
     };
@@ -779,47 +893,58 @@ class PipelineService extends EventEmitter {
         signal: controller.signal,
         updateProgress,
         updateCheckpoint,
+        heartbeat,
       });
-      if (controller.signal.aborted) {
-        await this._handleAbort(job.id, item.id, step, stepStates, checkpoint);
-        return;
-      }
-      stepStates = {
-        ...stepStates,
-        [step]: {
-          ...stepStates[step],
-          status: 'completed',
-          progress: 1,
-          errorCode: null,
-          errorMessage: null,
-          result: result === undefined ? null : result,
-          updatedAt: nowIso(),
-        },
-      };
-      if (result && typeof result === 'object') {
-        checkpoint = { ...checkpoint, [step]: result };
-      }
-      const nextStep = this._nextStepForItem(job, { ...item, stepStates });
-      const progress = this._computeItemProgress(job, stepStates);
-      await this.contentRepository.updatePipelineJobItem(item.id, {
-        status: nextStep ? 'queued' : 'completed',
-        currentStep: nextStep,
-        stepStates,
-        checkpoint,
-        progress,
-        attempts: 0,
-        nextRetryAt: null,
-        errorCode: null,
-        errorMessage: null,
-      });
+      await this._handleStepComplete(job, item, step, stepStates, checkpoint, result, controller, runToken);
     } catch (error) {
-      await this._handleStepError(job, item, step, stepStates, checkpoint, error, controller);
+      await this._handleStepError(job, item, step, stepStates, checkpoint, error, controller, runToken);
     }
   }
 
-  async _handleAbort(jobId, itemId, step, stepStates, checkpoint) {
+  async _handleStepComplete(job, item, step, stepStates, checkpoint, result, controller, runToken) {
+    if (!this._isRunCurrent(job.id, item.id, runToken)) return;
+    if (controller.signal.aborted) {
+      await this._handleAbort(job.id, item.id, step, stepStates, checkpoint, runToken);
+      return;
+    }
+    const latestJob = await this.contentRepository.getPipelineJob(job.id);
+    if (!latestJob || !this._isRunCurrent(job.id, item.id, runToken)) return;
+    const nextStates = {
+      ...stepStates,
+      [step]: {
+        ...stepStates[step],
+        status: 'completed',
+        progress: 1,
+        errorCode: null,
+        errorMessage: null,
+        result: result === undefined ? null : result,
+        updatedAt: nowIso(),
+      },
+    };
+    const nextCheckpoint = result && typeof result === 'object'
+      ? { ...checkpoint, [step]: result }
+      : checkpoint;
+    const nextStep = this._nextStepForItem(latestJob, { ...item, stepStates: nextStates });
+    const progress = this._computeItemProgress(latestJob, nextStates);
+    await this.contentRepository.updatePipelineJobItem(item.id, {
+      status: nextStep ? 'queued' : 'completed',
+      currentStep: nextStep,
+      stepStates: nextStates,
+      checkpoint: nextCheckpoint,
+      progress,
+      attempts: 0,
+      nextRetryAt: null,
+      errorCode: null,
+      errorMessage: null,
+    });
+  }
+
+  async _handleAbort(jobId, itemId, step, stepStates, checkpoint, runToken = null) {
+    if (this.deletingJobs.has(jobId)) return;
+    if (runToken && this.activeRuns.get(itemId)?.runToken !== runToken) return;
     const latestJob = await this.contentRepository.getPipelineJob(jobId);
-    if (!latestJob) return;
+    if (!latestJob || this.deletingJobs.has(jobId)) return;
+    if (runToken && this.activeRuns.get(itemId)?.runToken !== runToken) return;
     const nextStates = {
       ...stepStates,
       [step]: {
@@ -840,11 +965,16 @@ class PipelineService extends EventEmitter {
     });
   }
 
-  async _handleStepError(job, item, step, stepStates, checkpoint, error, controller) {
+  async _handleStepError(job, item, step, stepStates, checkpoint, error, controller, runToken = null) {
+    if (runToken && !this._isRunCurrent(job.id, item.id, runToken)) return;
+    if (this.deletingJobs.has(job.id)) return;
     if (controller.signal.aborted || isCancelError(error)) {
-      await this._handleAbort(job.id, item.id, step, stepStates, checkpoint);
+      await this._handleAbort(job.id, item.id, step, stepStates, checkpoint, runToken);
       return;
     }
+    const latestJob = await this.contentRepository.getPipelineJob(job.id);
+    if (!latestJob || this.deletingJobs.has(job.id)) return;
+    if (runToken && !this._isRunCurrent(job.id, item.id, runToken)) return;
 
     const code = String(error?.code || error?.name || 'STEP_FAILED');
     const message = String(error?.message || error || '步骤执行失败。');
@@ -878,9 +1008,15 @@ class PipelineService extends EventEmitter {
     const attempts = (Number(stepStates[step]?.attempts) || 0) + 1;
 
     if (isRetryableError(error) && attempts < maxAttempts) {
-      const exp = Math.min(this.retryMaxMs, this.retryBaseMs * (2 ** Math.max(0, attempts - 1)));
-      const jitter = Math.random() * Math.min(exp * 0.25, 1000);
-      const delayMs = Math.round(exp + jitter);
+      const retryAfterRaw = Number(error?.retryAfterMs);
+      let delayMs;
+      if (Number.isFinite(retryAfterRaw) && retryAfterRaw > 0) {
+        delayMs = Math.min(this.retryMaxMs, Math.max(500, Math.round(retryAfterRaw)));
+      } else {
+        const exp = Math.min(this.retryMaxMs, this.retryBaseMs * (2 ** Math.max(0, attempts - 1)));
+        const jitter = Math.random() * Math.min(exp * 0.25, 1000);
+        delayMs = Math.round(exp + jitter);
+      }
       const nextRetryAt = new Date(Date.now() + delayMs).toISOString();
       const nextStates = {
         ...stepStates,
@@ -904,6 +1040,18 @@ class PipelineService extends EventEmitter {
         errorMessage: message,
       });
       this._armRetryTimer(Date.now() + delayMs);
+      this._emitUpdate({
+        reason: 'step_retry_wait',
+        jobId: job.id,
+        itemId: item.id,
+        step,
+        status: 'retry_wait',
+        errorCode: code,
+        errorMessage: message,
+        attempt: attempts,
+        maxAttempts,
+        nextRetryAt,
+      });
       return;
     }
 
@@ -927,6 +1075,17 @@ class PipelineService extends EventEmitter {
       nextRetryAt: null,
       errorCode: code,
       errorMessage: message,
+    });
+    this._emitUpdate({
+      reason: 'step_failed',
+      jobId: job.id,
+      itemId: item.id,
+      step,
+      status: 'failed',
+      errorCode: code,
+      errorMessage: message,
+      attempt: attempts,
+      maxAttempts,
     });
   }
 }

@@ -471,9 +471,14 @@ function ModelCard({ title, hint, status, onDownload, onCancel, onRefresh }) {
             取消下载
           </button>
         ) : (
-          <button type="button" className={'pillBtn ' + (!ready ? 'accent' : '')} onClick={onDownload}>
+          <button
+            type="button"
+            className={'pillBtn ' + (!ready ? 'accent' : '')}
+            onClick={onDownload}
+            title={ready ? '重新校验本地模型文件完整性与可用性' : undefined}
+          >
             {ready ? <RefreshCw /> : <Download />}
-            {ready ? '重新检查' : status?.partial ? '继续下载' : '下载本地模型'}
+            {ready ? '重新校验' : status?.partial ? '继续下载' : '下载本地模型'}
           </button>
         )}
         {!downloading && !ready && (
@@ -619,12 +624,13 @@ function CampusRelaySettings() {
 }
 
 export function SettingsModal({ close, back, initialTab = 'general' }) {
-  const { state: s, update, setTheme, storage, refreshStorage, notify } = useApp()
+  const { state: s, update, setTheme, storage, refreshStorage, notify, relayState, setAiExecution } = useApp()
   const [tab, setTab] = useState(initialTab)
 
   // General & Storage
   const [appSettings, setAppSettings] = useState(null)
   const [cleaning, setCleaning] = useState(false)
+  const [relayInfo, setRelayInfo] = useState(relayState || null)
 
   // AI & ASR
   const [ai, setAi] = useState({
@@ -632,6 +638,7 @@ export function SettingsModal({ close, back, initialTab = 'general' }) {
     textBaseUrl: 'http://127.0.0.1:3425/v1',
     textModel: '',
     textApiKey: '',
+    timeoutSec: 180,
     visionEnabled: true,
     sceneDetect: true,
     visionProvider: 'magpie',
@@ -679,6 +686,7 @@ export function SettingsModal({ close, back, initialTab = 'general' }) {
         textBaseUrl: d.textBaseUrl || '',
         textModel: d.textModel || '',
         textApiKey: '',
+        timeoutSec: Math.round((Number(d.timeoutMs) || 180000) / 1000),
         visionEnabled: d.visionEnabled !== false,
         sceneDetect: d.sceneDetect !== false,
         visionProvider: d.visionProvider || 'magpie',
@@ -725,12 +733,16 @@ export function SettingsModal({ close, back, initialTab = 'general' }) {
     loadGeneral()
     loadAi()
     loadModelsStatus()
+    api?.campusRelayStatus?.().then((st) => st && setRelayInfo(st)).catch(() => {})
     const unsubs = []
     if (api?.onSenseVoiceModelUpdate) {
       unsubs.push(api.onSenseVoiceModelUpdate((p) => setSvStatus((old) => ({ ...(old || {}), ...p }))))
     }
     if (api?.onTinyAsrModelUpdate) {
       unsubs.push(api.onTinyAsrModelUpdate((p) => setTinyStatus((old) => ({ ...(old || {}), ...p }))))
+    }
+    if (api?.onCampusRelayState) {
+      unsubs.push(api.onCampusRelayState((next) => setRelayInfo((old) => ({ ...(old || {}), ...(next || {}) }))))
     }
     return () => {
       for (const off of unsubs) try { off?.() } catch {}
@@ -794,19 +806,36 @@ export function SettingsModal({ close, back, initialTab = 'general' }) {
     }))
   }
 
+  function validateAiForm() {
+    const timeoutSec = Number(ai.timeoutSec)
+    if (!Number.isFinite(timeoutSec) || timeoutSec < 30 || timeoutSec > 600) {
+      return '单次模型请求超时必须在 30–600 秒之间。'
+    }
+    const maxFrames = Number(ai.maxFrames)
+    if (!Number.isFinite(maxFrames) || maxFrames < 6 || maxFrames > 240) {
+      return '最大关键帧数必须在 6–240 帧之间。'
+    }
+    const frameIntervalSec = Number(ai.frameIntervalSec)
+    if (!Number.isFinite(frameIntervalSec) || frameIntervalSec < 0 || frameIntervalSec > 1800 || (frameIntervalSec > 0 && frameIntervalSec < 5)) {
+      return '抽帧间隔必须为 0（自动）或在 5–1800 秒之间。'
+    }
+    return ''
+  }
+
   function buildAiPatch() {
     const clear = ai.clearApiKey
     const patch = {
       textProvider: ai.textProvider,
       textBaseUrl: ai.textBaseUrl.trim(),
       textModel: ai.textModel.trim(),
+      timeoutMs: Math.round(Number(ai.timeoutSec) * 1000),
       visionEnabled: ai.visionEnabled,
       sceneDetect: ai.sceneDetect,
       visionProvider: ai.visionProvider,
       visionBaseUrl: ai.visionBaseUrl.trim(),
       visionModel: ai.visionModel.trim(),
-      maxFrames: Number(ai.maxFrames) || 36,
-      frameIntervalSec: Number(ai.frameIntervalSec) || 0,
+      maxFrames: Math.round(Number(ai.maxFrames)),
+      frameIntervalSec: Math.round(Number(ai.frameIntervalSec)),
       asrProvider: ai.asrProvider,
       asrBaseUrl: ai.asrBaseUrl.trim(),
       asrModel: ai.asrModel.trim(),
@@ -824,6 +853,11 @@ export function SettingsModal({ close, back, initialTab = 'general' }) {
   }
 
   async function saveAi(silent = false) {
+    const validationErr = validateAiForm()
+    if (validationErr) {
+      setAiStatus({ text: validationErr, type: 'error' })
+      throw new Error(validationErr)
+    }
     setAiBusy(true)
     try {
       const saved = await api.saveSummarySettings(buildAiPatch())
@@ -905,6 +939,27 @@ export function SettingsModal({ close, back, initialTab = 'general' }) {
   const remoteAsr = ['deepseek', 'deepseek-aligned', 'tinyasr-aligned', 'magpie', 'openai-compatible'].includes(ai.asrProvider)
   const asrModelDisabled = !remoteAsr || ['deepseek-aligned', 'tinyasr-aligned'].includes(ai.asrProvider)
   const cache = storage?.cache || {}
+
+  const effectiveRelay = relayInfo || relayState
+  const relayConnected = effectiveRelay?.mode === 'client' && Boolean(effectiveRelay?.connected) && !effectiveRelay?.reconnecting
+  const relayReconnecting = effectiveRelay?.mode === 'client' && Boolean(effectiveRelay?.reconnecting)
+  const relayIsHost = effectiveRelay?.mode === 'host'
+  const relayBadge = relayConnected
+    ? { cls: 'completed', label: '已连接校园主机' }
+    : relayReconnecting
+      ? { cls: 'warn', label: '校园主机重连中' }
+      : relayIsHost
+        ? { cls: 'completed', label: '当前为校园主机端' }
+        : { cls: '', label: '未配对校园主机' }
+
+  const needsSenseVoice = ['sensevoice', 'deepseek-aligned'].includes(ai.asrProvider)
+  const needsTinyAsr = ['tinyasr', 'tinyasr-aligned'].includes(ai.asrProvider)
+  const requiredOfflineModel = needsSenseVoice
+    ? { label: 'SenseVoice Small', status: svStatus }
+    : needsTinyAsr
+      ? { label: 'TinyASR', status: tinyStatus }
+      : null
+  const requiredOfflinePct = Math.round(Math.max(0, Math.min(1, Number(requiredOfflineModel?.status?.progress) || 0)) * 100)
 
   return (
     <Modal title="偏好与设置" close={close} back={back} cls="inkModal settingsModal">
@@ -1059,17 +1114,42 @@ export function SettingsModal({ close, back, initialTab = 'general' }) {
             }}
           >
             <div className="settingGroup">
+              <div className="execModeRow">
+                <h4>AI 执行位置</h4>
+                <span className={'stateChip ' + relayBadge.cls}>{relayBadge.label}</span>
+              </div>
               <label className="fieldCol">
-                AI 执行位置
-                <select className="fieldInput" value={appSettings?.aiExecution || 'local'} onChange={async (e) => {
-                  try { setAppSettings(await api.updateSettings({ aiExecution: e.target.value })) }
-                  catch (error) { notify(apiErrorText(error, '更改 AI 执行位置失败')) }
-                }}>
+                <select
+                  className="fieldSelect"
+                  aria-label="AI 执行位置"
+                  value={appSettings?.aiExecution || 'local'}
+                  onChange={async (e) => {
+                    const nextVal = e.target.value
+                    try {
+                      const next = await api.updateSettings({ aiExecution: nextVal })
+                      setAppSettings(next)
+                      setAiExecution?.(next?.aiExecution || nextVal)
+                    } catch (error) {
+                      notify(apiErrorText(error, '更改 AI 执行位置失败'))
+                    }
+                  }}
+                >
                   <option value="local">本机</option>
                   <option value="campus">校园主机</option>
                 </select>
               </label>
-              <p className="fieldTip">影响新建的转写、摘要和知识库任务。本机独有的资料在本机处理。</p>
+              {(appSettings?.aiExecution || 'local') === 'campus' && !relayConnected && !relayIsHost && (
+                <div className="visionWarnHint" role="status">
+                  <AlertCircle />
+                  <span>当前未连接到校园主机，新建任务可能无法提交。请先前往「双机绑定」检查连接或切回本机。</span>
+                  <button type="button" className="pillBtn mini push" onClick={() => setTab('relay')}>
+                    前往双机绑定
+                  </button>
+                </div>
+              )}
+              <p className="fieldTip">
+                影响新建的转写、摘要和知识库任务。单次最多 300 讲；含本机专属笔记或截图的知识库任务将自动在本机整理。
+              </p>
             </div>
             <div className="settingGroup">
               <div className="groupHead">
@@ -1109,6 +1189,7 @@ export function SettingsModal({ close, back, initialTab = 'general' }) {
                     onChange={(e) => setAi((old) => ({ ...old, textBaseUrl: e.target.value }))}
                     placeholder="https://api.deepseek.com"
                   />
+                  <small className="fieldHint">仅允许 https:// 或本机 http://localhost / 127.0.0.1</small>
                 </label>
                 <label className="fieldCol">
                   <span>模型名</span>
@@ -1134,6 +1215,18 @@ export function SettingsModal({ close, back, initialTab = 'general' }) {
                     onChange={(e) => setAi((old) => ({ ...old, textApiKey: e.target.value }))}
                     placeholder={ai.hasTextApiKey ? '留空保留原 Key' : '可选，本机网关无需填写'}
                   />
+                </label>
+                <label className="fieldCol span2">
+                  <span>单次模型请求超时（秒）</span>
+                  <input
+                    className="fieldInput num"
+                    type="number"
+                    min="30"
+                    max="600"
+                    value={ai.timeoutSec}
+                    onChange={(e) => setAi((old) => ({ ...old, timeoutSec: e.target.value }))}
+                  />
+                  <small className="fieldHint">单次模型请求超时 30–600 秒（默认 180 秒）</small>
                 </label>
               </div>
               <div className="inlineBtns">
@@ -1191,6 +1284,7 @@ export function SettingsModal({ close, back, initialTab = 'general' }) {
                         value={ai.visionBaseUrl}
                         onChange={(e) => setAi((old) => ({ ...old, visionBaseUrl: e.target.value }))}
                       />
+                      <small className="fieldHint">仅允许 https:// 或本机 http://localhost / 127.0.0.1</small>
                     </label>
                     <label className="fieldCol">
                       <span>视觉模型</span>
@@ -1217,27 +1311,35 @@ export function SettingsModal({ close, back, initialTab = 'general' }) {
                         placeholder={ai.hasVisionApiKey ? '留空保留原 Key' : '可选'}
                       />
                     </label>
+                    {ai.visionProvider === 'deepseek' && (
+                      <div className="visionWarnHint span2" role="status">
+                        <AlertCircle />
+                        <span>DeepSeek 官方接口暂不支持图片输入，建议使用支持视觉的模型或关闭画面理解。</span>
+                      </div>
+                    )}
                     <label className="fieldCol">
                       <span>最大关键帧数</span>
                       <input
                         className="fieldInput num"
                         type="number"
-                        min="4"
-                        max="120"
+                        min="6"
+                        max="240"
                         value={ai.maxFrames}
                         onChange={(e) => setAi((old) => ({ ...old, maxFrames: e.target.value }))}
                       />
+                      <small className="fieldHint">范围 6–240 帧</small>
                     </label>
                     <label className="fieldCol">
-                      <span>抽帧间隔（秒，0 为智能）</span>
+                      <span>抽帧间隔（秒）</span>
                       <input
                         className="fieldInput num"
                         type="number"
                         min="0"
-                        max="300"
+                        max="1800"
                         value={ai.frameIntervalSec}
                         onChange={(e) => setAi((old) => ({ ...old, frameIntervalSec: e.target.value }))}
                       />
+                      <small className="fieldHint">0 为自动，否则 5–1800 秒</small>
                     </label>
                   </div>
                   <div className="switchRow compact">
@@ -1276,6 +1378,31 @@ export function SettingsModal({ close, back, initialTab = 'general' }) {
                     ))}
                   </select>
                 </label>
+                {requiredOfflineModel && (
+                  <div className="asrReadinessRow span2">
+                    <span className={'stateChip ' + (requiredOfflineModel.status?.ready ? 'completed' : requiredOfflineModel.status?.status === 'downloading' ? 'running' : 'failed')}>
+                      {requiredOfflineModel.status?.ready
+                        ? '离线模型已就绪'
+                        : requiredOfflineModel.status?.status === 'downloading'
+                          ? `离线模型下载中 ${requiredOfflinePct}%`
+                          : '离线模型未下载'}
+                    </span>
+                    <span>
+                      {requiredOfflineModel.status?.ready
+                        ? `${requiredOfflineModel.label} 已保存在本机，可直接离线转写`
+                        : `${requiredOfflineModel.label} 尚未就绪，开始转写前请先下载`}
+                    </span>
+                    {!requiredOfflineModel.status?.ready && (
+                      <button
+                        type="button"
+                        className="pillBtn mini accent push"
+                        onClick={() => setTab('models')}
+                      >
+                        前往离线模型管理
+                      </button>
+                    )}
+                  </div>
+                )}
                 {remoteAsr && (
                   <>
                     <label className="fieldCol">
@@ -1287,6 +1414,7 @@ export function SettingsModal({ close, back, initialTab = 'general' }) {
                         onChange={(e) => setAi((old) => ({ ...old, asrBaseUrl: e.target.value }))}
                         placeholder="https://dashscope.aliyuncs.com/compatible-mode/v1"
                       />
+                      <small className="fieldHint">仅允许 https:// 或本机 http://localhost / 127.0.0.1</small>
                     </label>
                     <label className="fieldCol">
                       <span>ASR 模型</span>

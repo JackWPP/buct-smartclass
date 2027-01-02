@@ -7,7 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 
 const { createContentRepository } = require('../src/content-repository');
-const { PipelineService } = require('../src/pipeline-service');
+const { PipelineService, isRetryableError } = require('../src/pipeline-service');
 
 function tempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -377,7 +377,7 @@ test('SummaryService.transcribeOnly shares cache workDir with generate, and sing
       assert.ok(ssIdx >= 0 && iIdx > ssIdx, `expected -ss before -i for HTTP Range seek, got: ${args.join(' ')}`);
     }
 
-    // Verify cacheFree cleans up temp WAV even on error
+    // Verify cacheFree retains temp WAV on transient error (default keepChunksOnError !== false) for resume
     summary.transcription.tinyAsr = {
       async transcribe(wavPath) {
         assert.ok(fs.existsSync(wavPath));
@@ -399,8 +399,37 @@ test('SummaryService.transcribeOnly shares cache workDir with generate, and sing
     assert.equal(failDirs.length, 1);
     assert.equal(
       fs.existsSync(path.join(dir, 'data', 'summary-work', failDirs[0], 'shared-audio')),
+      true,
+      'shared-audio should be retained on transient error so retry skips re-extraction',
+    );
+
+    // Verify cancellation still cleans up temp WAV even in cacheFree mode
+    const cancelCtrl = new AbortController();
+    summary.transcription.tinyAsr = {
+      async transcribe(wavPath) {
+        assert.ok(fs.existsSync(wavPath));
+        cancelCtrl.abort();
+        const err = new Error('cancelled');
+        err.code = 'AI_CANCELLED';
+        throw err;
+      },
+    };
+    await assert.rejects(
+      () => summary.transcribeOnly({
+        newId: 'lec-fail',
+        filePath: audioInput.filePath,
+        duration: 120,
+        inputFingerprint: audioInput.inputFingerprint,
+        signal: cancelCtrl.signal,
+        cacheFree: true,
+        force: true,
+      }),
+      (err) => err && err.code === 'AI_CANCELLED',
+    );
+    assert.equal(
+      fs.existsSync(path.join(dir, 'data', 'summary-work', failDirs[0], 'shared-audio')),
       false,
-      'shared-audio must be deleted even on error when cacheFree is true',
+      'shared-audio must be deleted on cancellation when cacheFree is true',
     );
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -690,6 +719,337 @@ test('SummaryService.transcribeOnly persists completed transcript to repository 
     assert.equal(state.data.transcript.segments[0].text, '持久化转写验证');
   } finally {
     await repo.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('isRetryableError classifies non-retryable HTTP statuses and domain error codes accurately', () => {
+  for (const status of [400, 401, 403, 404, 422]) {
+    assert.equal(isRetryableError(Object.assign(new Error(`HTTP ${status}`), { httpStatus: status })), false);
+    assert.equal(isRetryableError(Object.assign(new Error(`HTTP ${status}`), { status })), false);
+  }
+  for (const status of [429, 500, 502, 503, 504]) {
+    assert.equal(isRetryableError(Object.assign(new Error(`HTTP ${status}`), { httpStatus: status })), true);
+  }
+  const nonRetryableCodes = [
+    'AI_MODEL_REQUIRED',
+    'ASR_MODEL_MISSING',
+    'AI_PROVIDER_INVALID',
+    'AI_ENDPOINT_INVALID',
+    'AI_ENDPOINT_UNSAFE',
+    'ASR_INPUT_MISSING',
+    'MEDIA_DURATION_UNKNOWN',
+    'CAMPUS_AI_INPUT',
+    'CAMPUS_AI_CONFLICT',
+    'CAMPUS_AI_NOT_FOUND',
+    'CHECKPOINT_CORRUPT',
+  ];
+  for (const code of nonRetryableCodes) {
+    assert.equal(isRetryableError(Object.assign(new Error(code), { code })), false, `expected ${code} to be non-retryable`);
+  }
+  assert.equal(isRetryableError(Object.assign(new Error('transient'), { code: 'ECONNRESET' })), true);
+});
+
+test('PipelineService honors retryAfterMs clamping, emits structured step_retry_wait/step_failed events, and skips retry for non-retryable errors', async () => {
+  const dir = tempDir('buct-pipe-taxonomy-');
+  const repo = await createContentRepository({ dataDir: dir });
+  const events = [];
+  let rateLimitAttempts = 0;
+  let nonRetryAttempts = 0;
+
+  const pipeline = new PipelineService({
+    contentRepository: repo,
+    retryBaseMs: 20,
+    retryMaxMs: 900,
+    maxAttempts: 2,
+    runners: {
+      summarize: async ({ item }) => {
+        if (item.lectureId === 'rl-1') {
+          rateLimitAttempts += 1;
+          const err = new Error('rate limited');
+          err.httpStatus = 429;
+          err.code = 'RATE_LIMITED';
+          err.retryAfterMs = 100; // clamped up to 500ms
+          throw err;
+        }
+        nonRetryAttempts += 1;
+        const err = new Error('model missing');
+        err.code = 'AI_MODEL_REQUIRED';
+        throw err;
+      },
+    },
+  });
+  pipeline.on('update', (ev) => events.push(ev));
+
+  try {
+    await pipeline.start();
+    const nonRetryJob = await pipeline.enqueueJob({
+      name: '不可重试失败测试',
+      scope: 'lecture',
+      lectures: [{ NewID: 'nr-1', Title: '缺模型' }],
+      steps: ['summarize'],
+    });
+    await waitFor(async () => (await pipeline.getJob(nonRetryJob.id))?.status === 'failed');
+    assert.equal(nonRetryAttempts, 1, 'non-retryable error must fail on first attempt');
+    const nrFailed = events.find((e) => e.reason === 'step_failed' && e.jobId === nonRetryJob.id);
+    assert.ok(nrFailed);
+    assert.equal(nrFailed.status, 'failed');
+    assert.equal(nrFailed.errorCode, 'AI_MODEL_REQUIRED');
+    assert.equal(nrFailed.attempt, 1);
+    assert.equal(nrFailed.maxAttempts, 2);
+
+    const beforeRl = Date.now();
+    const rlJob = await pipeline.enqueueJob({
+      name: '429 Retry-After 测试',
+      scope: 'lecture',
+      lectures: [{ NewID: 'rl-1', Title: '限流课时' }],
+      steps: ['summarize'],
+    });
+    await waitFor(() => events.some((e) => e.reason === 'step_retry_wait' && e.jobId === rlJob.id));
+    const retryWaitEv = events.find((e) => e.reason === 'step_retry_wait' && e.jobId === rlJob.id);
+    assert.equal(retryWaitEv.status, 'retry_wait');
+    assert.equal(retryWaitEv.errorCode, 'RATE_LIMITED');
+    assert.equal(retryWaitEv.attempt, 1);
+    assert.equal(retryWaitEv.maxAttempts, 2);
+    const scheduledDelayMs = Date.parse(retryWaitEv.nextRetryAt) - beforeRl;
+    assert.ok(scheduledDelayMs >= 450 && scheduledDelayMs <= 1200, `expected retryAfterMs clamped to [500, 900], got ~${scheduledDelayMs}ms`);
+
+    await waitFor(async () => (await pipeline.getJob(rlJob.id))?.status === 'failed', { timeoutMs: 4000 });
+    assert.equal(rateLimitAttempts, 2);
+    const rlFailed = events.find((e) => e.reason === 'step_failed' && e.jobId === rlJob.id);
+    assert.ok(rlFailed);
+    assert.equal(rlFailed.attempt, 2);
+  } finally {
+    await pipeline.stop();
+    await repo.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('PipelineService deduplicates active jobs with same sorted lectureIds and steps, and reconciles terminal cancelled jobs', async () => {
+  const dir = tempDir('buct-pipe-dedup-');
+  const repo = await createContentRepository({ dataDir: dir });
+  let releaseFirst = null;
+  let released = false;
+  let started = false;
+  const pipeline = new PipelineService({
+    contentRepository: repo,
+    runners: {
+      cache: async ({ signal }) => {
+        started = true;
+        if (released) return { ok: true };
+        await new Promise((resolve, reject) => {
+          releaseFirst = () => { released = true; resolve(); };
+          signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { code: 'AI_CANCELLED' })), { once: true });
+        });
+        return { ok: true };
+      },
+    },
+  });
+
+  try {
+    await pipeline.start();
+    const first = await pipeline.enqueueJob({
+      name: '批处理A',
+      scope: 'course',
+      lectures: [{ NewID: 'L2', Title: '第2节' }, { NewID: 'L1', Title: '第1节' }],
+      steps: ['cache'],
+    });
+    await waitFor(() => started);
+
+    // Same lectures in different order + same steps => deduplicated
+    const dup = await pipeline.enqueueJob({
+      name: '批处理A重复',
+      scope: 'course',
+      lectures: [{ NewID: 'L1', Title: '第1节' }, { NewID: 'L2', Title: '第2节' }],
+      steps: ['cache'],
+    });
+    assert.equal(dup.id, first.id);
+    assert.equal(dup.deduplicated, true);
+
+    // Explicit allowDuplicate or force creates a new job
+    const forced = await pipeline.enqueueJob({
+      name: '强制重复',
+      scope: 'course',
+      lectures: [{ NewID: 'L1', Title: '第1节' }, { NewID: 'L2', Title: '第2节' }],
+      steps: ['cache'],
+      options: { force: true },
+    });
+    assert.notEqual(forced.id, first.id);
+    assert.notEqual(forced.deduplicated, true);
+
+    // Cancel forced job while running/queued -> awaits clean abort
+    const cancelledForced = await pipeline.cancelJob(forced.id);
+    assert.equal(cancelledForced.status, 'cancelled');
+    releaseFirst?.();
+    await waitFor(async () => (await pipeline.getJob(first.id))?.status === 'completed');
+
+    // Terminal state reconciliation: all-cancelled job becomes 'cancelled'
+    const allCancelJob = await repo.createPipelineJob({ name: '全取消对账', scope: 'lecture', steps: ['cache'], status: 'running' });
+    await repo.upsertPipelineJobItem({ jobId: allCancelJob.id, lectureId: 'c1', status: 'cancelled', stepStates: {} });
+    // Partial completed + cancelled job becomes 'completed'
+    const mixedJob = await repo.createPipelineJob({ name: '混合终态对账', scope: 'course', steps: ['cache'], status: 'running' });
+    await repo.upsertPipelineJobItem({ jobId: mixedJob.id, lectureId: 'm1', status: 'completed', stepStates: {} });
+    await repo.upsertPipelineJobItem({ jobId: mixedJob.id, lectureId: 'm2', status: 'cancelled', stepStates: {} });
+
+    await pipeline._runSchedulePass();
+    assert.equal((await pipeline.getJob(allCancelJob.id)).status, 'cancelled');
+    assert.equal((await pipeline.getJob(mixedJob.id)).status, 'completed');
+  } finally {
+    await pipeline.stop();
+    await repo.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('PipelineService guards updateCheckpoint/heartbeat against stale runs and removeJob races cleanly', async () => {
+  const dir = tempDir('buct-pipe-race-');
+  const repo = await createContentRepository({ dataDir: dir });
+  let savedUpdateCheckpoint = null;
+  let savedHeartbeat = null;
+  let runnerStarted = false;
+  let cleanupFinished = false;
+
+  const pipeline = new PipelineService({
+    contentRepository: repo,
+    heartbeatThrottleMs: 25,
+    runners: {
+      transcribe: async ({ signal, updateProgress, updateCheckpoint, heartbeat }) => {
+        runnerStarted = true;
+        savedUpdateCheckpoint = updateCheckpoint;
+        savedHeartbeat = heartbeat;
+        await updateProgress(0.3);
+        await new Promise((r) => setTimeout(r, 35));
+        await heartbeat();
+        await new Promise((resolve, reject) => {
+          const onAbort = () => {
+            setTimeout(() => {
+              cleanupFinished = true;
+              reject(Object.assign(new Error('aborted'), { code: 'AI_CANCELLED' }));
+            }, 40);
+          };
+          if (signal.aborted) {
+            onAbort();
+            return;
+          }
+          signal.addEventListener('abort', onAbort, { once: true });
+        });
+        return { ok: true };
+      },
+    },
+  });
+
+  try {
+    await pipeline.start();
+    const job = await pipeline.enqueueJob({
+      name: '心跳与删除竞态测试',
+      scope: 'lecture',
+      lectures: [{ NewID: 'hb-1', Title: '长课时' }],
+      steps: ['transcribe'],
+    });
+    await waitFor(() => runnerStarted);
+    await waitFor(async () => {
+      const current = await pipeline.getJob(job.id);
+      return Boolean(current?.items?.[0]?.checkpoint?.lastHeartbeatAt);
+    });
+    const firstHb = (await pipeline.getJob(job.id)).items[0].checkpoint.lastHeartbeatAt;
+    assert.ok(typeof firstHb === 'string' && !Number.isNaN(Date.parse(firstHb)));
+
+    // Pause, then verify late updateCheckpoint & heartbeat are ignored
+    await pipeline.pauseJob(job.id);
+    assert.equal(cleanupFinished, true);
+    await savedUpdateCheckpoint({ staleKey: 'must-not-write' });
+    const hbResult = await savedHeartbeat({ force: true });
+    assert.equal(hbResult, false);
+    const pausedJob = await pipeline.getJob(job.id);
+    assert.equal(pausedJob.items[0].checkpoint.staleKey, undefined);
+
+    // Resume and immediately removeJob while active -> no crash and clean DB deletion
+    runnerStarted = false;
+    cleanupFinished = false;
+    await pipeline.resumeJob(job.id);
+    await waitFor(() => runnerStarted);
+    const removed = await pipeline.removeJob(job.id);
+    assert.equal(removed, true);
+    assert.equal(cleanupFinished, true);
+    assert.equal(await pipeline.getJob(job.id), null);
+    // Late writes after delete must silently no-op without throwing
+    await savedUpdateCheckpoint({ afterDelete: true });
+    await savedHeartbeat({ force: true });
+  } finally {
+    await pipeline.stop();
+    await repo.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('TimelineFrameService escalates SIGTERM to SIGKILL with AI_CANCELLED and dispose awaits queue idle; visual-evidence-collector reports sanitized warnings', async () => {
+  const { EventEmitter } = require('node:events');
+  const { TimelineFrameService } = require('../src/timeline-frame-service');
+  const { sampleFrames } = require('../src/visual-evidence-collector');
+  const dir = tempDir('buct-tl-vec-');
+  const input = path.join(dir, 'sample.mp4');
+  fs.writeFileSync(input, Buffer.alloc(64));
+
+  try {
+    const killSignals = [];
+    let childStarted = false;
+    const service = new TimelineFrameService({
+      dataDir: dir,
+      ffmpegPath: 'fake-ffmpeg',
+      killGraceMs: 40,
+      spawnImpl: () => {
+        childStarted = true;
+        const child = new EventEmitter();
+        child.stderr = new EventEmitter();
+        child.kill = (sig) => {
+          killSignals.push(sig);
+          if (sig === 'SIGKILL') {
+            setImmediate(() => child.emit('close', null));
+          }
+          // Intentionally ignore SIGTERM to verify SIGKILL escalation
+        };
+        return child;
+      },
+    });
+
+    const controller = new AbortController();
+    const request = service._request({ lectureId: 'l1', trackId: 'main', input, positionMs: 1000 });
+    const runPromise = service._runFfmpeg(request, path.join(dir, 'out.jpg'), controller.signal);
+    await waitFor(() => childStarted);
+    controller.abort();
+    await assert.rejects(runPromise, (err) => err && err.code === 'AI_CANCELLED');
+    assert.deepEqual(killSignals, ['SIGTERM', 'SIGKILL']);
+
+    // dispose() returns a Promise awaiting queue.idle()
+    let queueFinished = false;
+    const queued = service.queue.run(async () => {
+      await new Promise((r) => setTimeout(r, 40));
+      queueFinished = true;
+    });
+    await service.dispose();
+    await queued;
+    assert.equal(queueFinished, true);
+
+    // visual-evidence-collector sampleFrames records sanitized warning diagnostics instead of silently swallowing
+    const warnings = [];
+    const callbackWarnings = [];
+    const frames = await sampleFrames(input, 'VGA', {
+      cacheDir: path.join(dir, 'vec-cache'),
+      ffmpegPath: path.join(dir, 'nonexistent-ffmpeg-binary'),
+      lectureId: 'lec-warn',
+      warnings,
+      onWarning: (w) => callbackWarnings.push(w),
+    });
+    assert.deepEqual(frames, []);
+    assert.equal(warnings.length, 1);
+    assert.equal(callbackWarnings.length, 1);
+    assert.equal(warnings[0].stage, 'sampleFrames');
+    assert.equal(warnings[0].lectureId, 'lec-warn');
+    assert.equal(warnings[0].track, 'VGA');
+    assert.ok(warnings[0].code);
+    assert.ok(warnings[0].message);
+  } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

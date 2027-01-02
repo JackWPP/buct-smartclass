@@ -10,6 +10,7 @@ const { segmentsFromWords } = require('./tinyasr-sidecar');
 
 function createUpstreamRuntime({ threads, recognition, helper }, onMessage) {
   let receive;
+  const helpers = new Set();
   const api = { onReady: null, onLoaded: null, onDone: null };
   const dispatch = (message) => {
     onMessage(message);
@@ -26,19 +27,36 @@ function createUpstreamRuntime({ threads, recognition, helper }, onMessage) {
         parentPort.on('message', (data) => receive?.({ data }));
       `;
       this.worker = new Worker(bootstrap, { eval: true, workerData: { source: helper } });
+      helpers.add(this);
+      this.worker.once('exit', () => helpers.delete(this));
       this.worker.on('message', (data) => this.onmessage?.({ data }));
       this.worker.on('messageerror', (error) => this.onmessageerror?.(error));
       this.worker.on('error', (error) => this.onerror?.({ message: error.message, preventDefault() {} }));
     }
-    postMessage(value) { this.worker.postMessage(value); }
-    terminate() { return this.worker.terminate(); }
+    postMessage(value, transferList) {
+      if (Array.isArray(transferList) && transferList.length) {
+        this.worker.postMessage(value, transferList);
+      } else {
+        this.worker.postMessage(value);
+      }
+    }
+    terminate() {
+      helpers.delete(this);
+      return this.worker.terminate();
+    }
   }
   receive = new Function('self', 'postMessage', 'Worker', `${threads}\n${recognition}\nreturn onmessage;`)(
     { crossOriginIsolated: true },
     dispatch,
     HelperWorker,
   );
-  api.postMessage = (data) => receive?.({ data });
+  api.helpers = helpers;
+  api.terminateHelpers = async () => {
+    const active = [...helpers];
+    helpers.clear();
+    await Promise.allSettled(active.map((helperInstance) => Promise.resolve().then(() => helperInstance.terminate())));
+  };
+  api.postMessage = (data, transferList) => receive?.({ data }, transferList);
   return api;
 }
 
@@ -81,43 +99,48 @@ async function transcribe(options, inputPath) {
     if (message.type === 'events') {
       for (const event of message.ev) if (event.type === 'commit') words.push(...event.words);
     } else if (message.type === 'progress') {
-      parentPort.postMessage({ type: 'progress', progress: message.done, segmentCount: words.length });
+      parentPort?.postMessage({ type: 'progress', progress: message.done, segmentCount: words.length });
     }
   });
-  const readyPromise = new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('TinyASR 运行时初始化超时。')), 30000);
-    runtime.onReady = (message) => {
-      if (message.type === 'ready') { clearTimeout(timer); resolve(message); }
-      else if (message.type === 'error') { clearTimeout(timer); reject(new Error(message.text)); }
+  try {
+    const readyPromise = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('TinyASR 运行时初始化超时。')), 30000);
+      runtime.onReady = (message) => {
+        if (message.type === 'ready') { clearTimeout(timer); resolve(message); }
+        else if (message.type === 'error') { clearTimeout(timer); reject(new Error(message.text)); }
+      };
+    });
+    runtime.postMessage({ type: 'init', wasm: single, vad: fs.readFileSync(options.vadPath), para: null, mt: threaded, threads, helper: sources.helper });
+    const ready = await readyPromise;
+    const loadedPromise = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('TinyASR 模型加载超时。')), 60000);
+      runtime.onLoaded = (message) => {
+        if (message.type === 'loaded') { clearTimeout(timer); resolve(message); }
+        else if (message.type === 'error') { clearTimeout(timer); reject(new Error(message.text)); }
+      };
+    });
+    runtime.postMessage({ type: 'model', file: 'zh.tzf', buf: fs.readFileSync(options.modelPath) });
+    await loadedPromise;
+    const durationSec = wave.samples.length / wave.sampleRate;
+    const donePromise = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('TinyASR 音频识别超时。')), Math.max(240000, Math.round(durationSec * 5000)));
+      runtime.onDone = (message) => {
+        if (message.type === 'filedone') { clearTimeout(timer); resolve(message); }
+        else if (message.type === 'error') { clearTimeout(timer); reject(new Error(message.text)); }
+      };
+    });
+    const transferList = wave.samples?.buffer instanceof ArrayBuffer ? [wave.samples.buffer] : undefined;
+    runtime.postMessage({ type: 'file', file: 'zh.tzf', x: wave.samples, lang: 'zh-Hans' }, transferList);
+    const result = await donePromise;
+    return {
+      segments: segmentsFromWords(words),
+      durationMs: Math.round(durationSec * 1000),
+      elapsedMs: Math.round(result.rtf * durationSec * 1000),
+      threads: ready.threads,
     };
-  });
-  runtime.postMessage({ type: 'init', wasm: single, vad: fs.readFileSync(options.vadPath), para: null, mt: threaded, threads, helper: sources.helper });
-  const ready = await readyPromise;
-  const loadedPromise = new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('TinyASR 模型加载超时。')), 60000);
-    runtime.onLoaded = (message) => {
-      if (message.type === 'loaded') { clearTimeout(timer); resolve(message); }
-      else if (message.type === 'error') { clearTimeout(timer); reject(new Error(message.text)); }
-    };
-  });
-  runtime.postMessage({ type: 'model', file: 'zh.tzf', buf: fs.readFileSync(options.modelPath) });
-  await loadedPromise;
-  const durationSec = wave.samples.length / wave.sampleRate;
-  const donePromise = new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('TinyASR 音频识别超时。')), Math.max(240000, Math.round(durationSec * 5000)));
-    runtime.onDone = (message) => {
-      if (message.type === 'filedone') { clearTimeout(timer); resolve(message); }
-      else if (message.type === 'error') { clearTimeout(timer); reject(new Error(message.text)); }
-    };
-  });
-  runtime.postMessage({ type: 'file', file: 'zh.tzf', x: wave.samples, lang: 'zh-Hans' });
-  const result = await donePromise;
-  return {
-    segments: segmentsFromWords(words),
-    durationMs: Math.round(durationSec * 1000),
-    elapsedMs: Math.round(result.rtf * durationSec * 1000),
-    threads: ready.threads,
-  };
+  } finally {
+    await runtime.terminateHelpers();
+  }
 }
 
 if (require.main === module) {

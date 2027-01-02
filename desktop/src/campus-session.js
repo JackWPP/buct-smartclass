@@ -34,6 +34,8 @@ class CampusSession {
     this.mediaRefs = new Map();
     this.lastActivity = 0;
     this.checking = null;
+    this.lastExpiredEpoch = null;
+    this.lastExpiredIdentity = '';
   }
 
   state() {
@@ -101,8 +103,8 @@ class CampusSession {
     return this.accept(candidate);
   }
 
-  async accept(candidate) {
-    await this.save(candidate.cookie, candidate.user);
+  async accept(candidate, options = {}) {
+    await this.save(candidate.cookie, candidate.user, options);
     this.pendingAccount = null;
     candidate.challenge.done = { status: 'Success', user: displayUser(candidate.user) };
     candidate.challenge.doneUntil = Date.now() + 8000;
@@ -114,7 +116,7 @@ class CampusSession {
     const candidate = this.pendingAccount;
     if (!candidate) return this.state();
     if (allow) {
-      candidate.saving ||= this.accept(candidate).finally(() => { candidate.saving = null; });
+      candidate.saving ||= this.accept(candidate, { forceRotateEpoch: true }).finally(() => { candidate.saving = null; });
       await candidate.saving;
     }
     else {
@@ -126,18 +128,31 @@ class CampusSession {
     return this.state();
   }
 
-  async save(cookie, user) {
+  async save(cookie, user, { forceRotateEpoch = false } = {}) {
     const previous = this.credentials.load();
     const previousId = identity(previous?.user);
-    const preserveScope = previous && previousId && previousId === identity(user);
-    const epoch = preserveScope ? previous.accountEpoch : randomBytes(16).toString('hex');
+    const nextId = identity(user);
+    const sameActiveAccount = Boolean(!forceRotateEpoch && previous && previousId && previousId === nextId);
+    const sameExpiredAnonymous = Boolean(
+      !forceRotateEpoch && !previous && !nextId && this.lastExpiredEpoch && !this.lastExpiredIdentity,
+    );
+    const preserveScope = sameActiveAccount || sameExpiredAnonymous;
+    const epoch = sameActiveAccount
+      ? previous.accountEpoch
+      : sameExpiredAnonymous
+        ? this.lastExpiredEpoch
+        : randomBytes(16).toString('hex');
     await this.credentials.saveAsync(cookie, user, epoch);
+    this.lastExpiredEpoch = null;
+    this.lastExpiredIdentity = '';
     if (!preserveScope) this.mediaRefs.clear();
     this.lastActivity = Date.now();
   }
 
   invalidate(stored) {
     if (this.credentials.load()?.cookieHeader !== stored.cookieHeader) return;
+    this.lastExpiredEpoch = stored.accountEpoch || null;
+    this.lastExpiredIdentity = identity(stored.user);
     this.credentials.clear();
     this.mediaRefs.clear();
     this.onChange();
@@ -224,6 +239,8 @@ class CampusSession {
     this.challenge = null;
     this.pendingAccount = null;
     this.mediaRefs.clear();
+    this.lastExpiredEpoch = null;
+    this.lastExpiredIdentity = '';
   }
 }
 

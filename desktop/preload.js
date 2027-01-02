@@ -44,6 +44,8 @@ contextBridge.exposeInMainWorld('smartclass', {
   listCampusAiJobs: () => call('campusAi:list'),
   cancelCampusAiJob: (id) => call('campusAi:cancel', id),
   retryCampusAiImport: (id) => call('campusAi:retryImport', id),
+  syncCampusAiChanges: () => call('campusAi:syncChanges'),
+  getAiRuntimeStatus: () => call('ai:runtimeStatus'),
   onCampusAiUpdate: (callback) => {
     const listener = (_event, update) => callback(update || {});
     ipcRenderer.on('campusAi:update', listener);
@@ -94,6 +96,7 @@ contextBridge.exposeInMainWorld('smartclass', {
   deleteKnowledge: (id) => call('knowledge:delete', id),
   openVault: () => call('knowledge:openVault'),
   synthesizeKnowledge: (options) => call('knowledge:synthesize', options),
+  cancelKnowledgeSynthesis: (job) => call('knowledge:cancel', { job }),
   onKnowledgeUpdate: (callback) => {
     const listener = (_event, payload) => callback(payload);
     ipcRenderer.on('knowledge:update', listener);

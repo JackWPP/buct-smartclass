@@ -31,13 +31,20 @@ function segmentsFromWords(words) {
 class TinyAsrSidecar extends SenseVoiceSidecar {
   constructor(options = {}) {
     super({ ...options, numThreads: options.numThreads || 2 });
-    this.workerPath = path.join(__dirname, 'tinyasr-worker.js');
   }
 
   transcribe(inputPath, options = {}) {
-    this.options.runtimeDir = unpackedPath(path.join(__dirname, '..', 'vendor', 'tinyasr'));
-    this.workerPath = unpackedPath(path.join(__dirname, 'tinyasr-worker.js'));
-    return super.transcribe(inputPath, options);
+    const runtimeDir = unpackedPath(
+      options.runtimeDir || this.options.runtimeDir || path.join(__dirname, '..', 'vendor', 'tinyasr'),
+    );
+    const workerPath = unpackedPath(
+      options.workerPath || path.join(__dirname, 'tinyasr-worker.js'),
+    );
+    return super.transcribe(inputPath, {
+      ...options,
+      workerPath,
+      workerOptions: { ...this.options, runtimeDir },
+    });
   }
 }
 

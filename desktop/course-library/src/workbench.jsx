@@ -1,8 +1,9 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { api, apiErrorText, mutateLessonTags, isMac, revealFolderLabel } from './library.js'
-import { useApp, Modal, Pop, Choice, time } from './common.jsx'
+import { useApp, Modal, Pop, Choice, time, formatElapsed, formatShortTime } from './common.jsx'
 import { Stroke } from './drawings.jsx'
 import {
+  AlertCircle,
   Sparkles,
   NotebookPen,
   FileText,
@@ -28,6 +29,27 @@ import {
   Image as ImageIcon,
   Clock3,
 } from './icons.jsx'
+
+const SUMMARY_PHASE_LABELS = {
+  loading: '准备资料',
+  queued: '排队中',
+  running: '处理中',
+  frames: '抽取关键画面',
+  audio: '提取音频',
+  transcribe: '语音转写',
+  vision: '画面理解',
+  synthesize: '生成导读',
+  summarize: '生成导读',
+  syncing: '同步成果',
+}
+
+const FALLBACK_KIND_LABELS = {
+  extractive: '已回退原文摘录模式',
+  local_extractive: '已回退原文摘录模式',
+  transcript_only: '仅使用语音转写回退',
+  vision_only: '仅使用画面理解回退',
+  partial: '部分结果回退',
+}
 
 const EXPORT_FORMATS = [
   ['markdown', 'Markdown 复习笔记 (.md)'],
@@ -243,6 +265,7 @@ export function StudyWorkbench({
   summary,
   summaryBusy,
   summaryLive,
+  globalSummaryBusy: globalSummaryBusyProp,
   onGenerateSummary,
   onCancelSummary,
   onOpenSettings,
@@ -250,7 +273,8 @@ export function StudyWorkbench({
   onRequestEditNote,
   onTagsChanged,
 }) {
-  const { state: s, update, notify, remove } = useApp()
+  const { state: s, update, notify, remove, globalSummaryBusy: globalSummaryBusyCtx, aiExecution } = useApp()
+  const globalSummaryBusy = globalSummaryBusyProp ?? globalSummaryBusyCtx
   const [tab, setTab] = useState('guide')
   const [screenshots, setScreenshots] = useState([])
   const [capturing, setCapturing] = useState(false)
@@ -271,7 +295,12 @@ export function StudyWorkbench({
   const [tQuery, setTQuery] = useState('')
   const [tFollow, setTFollow] = useState(true)
   const [activeSegId, setActiveSegId] = useState('')
+  const [transcriptLimit, setTranscriptLimit] = useState(600)
   const activeSegRef = useRef(null)
+
+  // Elapsed timer for active generation
+  const [nowTick, setNowTick] = useState(() => Date.now())
+  const busyStartRef = useRef(Date.now())
 
   // Mindmap
   const [collapsed, setCollapsed] = useState(() => new Set())
@@ -310,8 +339,17 @@ export function StudyWorkbench({
     setQaError('')
     setQuestion('')
     setTQuery('')
+    setTranscriptLimit(600)
     setCollapsed(new Set())
   }, [lectureId, loadScreenshots])
+
+  useEffect(() => {
+    if (!summaryBusy) return
+    busyStartRef.current = summaryLive?.startedAt || Date.now()
+    setNowTick(Date.now())
+    const id = setInterval(() => setNowTick(Date.now()), 1000)
+    return () => clearInterval(id)
+  }, [summaryBusy, summaryLive?.startedAt])
 
   // Load persisted review statuses when summary loads
   const questionItems = useMemo(() => {
@@ -454,7 +492,7 @@ export function StudyWorkbench({
 
   async function handleExport(format) {
     if (!lectureId || !api?.exportStudy) return
-    if (!summary) {
+    if (!hasGuide) {
       notify('请先生成 AI 导读与总结后再导出')
       return
     }
@@ -567,15 +605,48 @@ export function StudyWorkbench({
     setCollapsed(keys)
   }
 
+  const hasGuide = Boolean(summary && (summary.overview || (summary.sections && summary.sections.length > 0)))
+  const transcriptCount = summary?.transcript?.segments?.length || summary?.transcript?.chunks?.length || 0
+  const hasTranscript = transcriptCount > 0
+
   const guideProgress = Number.isFinite(Number(summaryLive?.progress))
     ? Math.max(0, Math.min(100, Math.round(Number(summaryLive.progress) * 100)))
     : 0
+  const barWidth = guideProgress > 0 ? Math.max(2, guideProgress) : 0
+  const livePhaseLabel = summaryLive?.phase ? (SUMMARY_PHASE_LABELS[summaryLive.phase] || summaryLive.phase) : ''
+  const liveExecutionLabel = summaryLive?.execution === 'campus' ? '校园主机' : '本机'
+  const liveElapsedMs = summaryBusy ? Math.max(0, nowTick - (summaryLive?.startedAt || busyStartRef.current)) : 0
+  const otherSummaryLocked = Boolean(
+    globalSummaryBusy
+    && globalSummaryBusy.activeId
+    && globalSummaryBusy.activeId !== lectureId
+    && aiExecution !== 'campus',
+  )
+  const lockTooltip = globalSummaryBusy?.activeTitle
+    ? `正在生成「${globalSummaryBusy.activeTitle}」，本机同时仅支持 1 讲生成`
+    : '已有其他课时生成中，请等待完成或取消'
+  const hasPersistentError = !summaryBusy && summaryLive?.status === 'error' && Boolean(summaryLive?.error)
+  const persistentErrorText = hasPersistentError ? apiErrorText(summaryLive.error || summaryLive.message, '生成摘要失败') : ''
+
   const masteredCount = Object.values(reviewStatus).filter((v) => v === 'mastered').length
   const meta = summary?.meta || {}
+  const degradeReasons = []
+  if (meta.incompleteTranscript || summary?.transcript?.complete === false) degradeReasons.push('部分转写不完整')
+  if (meta.visionFailed) degradeReasons.push('画面理解失败，已回退纯转写')
+  if (meta.recoveredFromTruncation) degradeReasons.push('内容已从截断恢复')
+  if (meta.transcriptTimePrecision === 'chunk') degradeReasons.push('时间戳为分块级精度')
+  if (meta.fallbackKind) degradeReasons.push(FALLBACK_KIND_LABELS[meta.fallbackKind] || String(meta.fallbackKind))
+  if (meta.degraded && !degradeReasons.length) degradeReasons.push('部分内容已降级生成')
+
+  const generatedTimeText = formatShortTime(meta.generatedAt || meta.createdAt)
   const metaChips = [
     meta.model ? meta.model : '',
+    meta.asrModel ? `ASR: ${meta.asrModel}` : '',
+    meta.visionModel ? `视觉: ${meta.visionModel}` : '',
     meta.frameCount ? `${meta.frameCount} 帧` : '',
-    meta.transcriptUsed ? '含转写' : (meta.transcriptNote ? '仅画面' : ''),
+    meta.elapsedMs ? `耗时 ${formatElapsed(meta.elapsedMs)}` : '',
+    meta.cached != null ? (meta.cached ? '缓存命中' : '新生成') : '',
+    generatedTimeText,
   ].filter(Boolean)
 
   const TABS = [
@@ -585,6 +656,14 @@ export function StudyWorkbench({
     ['mindmap', '思维导图', GitBranch],
     ['review', '自测与问答', HelpCircle, questionItems.length || null],
   ]
+
+  const topTriggerLabel = otherSummaryLocked
+    ? '已有其他课时生成中…'
+    : hasGuide
+      ? '重新生成'
+      : hasTranscript
+        ? '生成导读'
+        : 'AI 转写/总结'
 
   return (
     <section className="workbench" aria-label="AI 学习工作台">
@@ -617,17 +696,19 @@ export function StudyWorkbench({
               <button
                 type="button"
                 className="pillBtn accent"
-                onClick={() => onGenerateSummary(Boolean(summary))}
-                title="免下载流式抽取音频与关键帧生成导读"
+                disabled={otherSummaryLocked}
+                onClick={() => onGenerateSummary(Boolean(hasGuide))}
+                title={otherSummaryLocked ? lockTooltip : '免下载流式抽取音频与关键帧生成导读'}
               >
                 <Sparkles />
-                {summary ? '重新生成' : 'AI 转写/总结'}
+                {topTriggerLabel}
               </button>
             )
           )}
           <Pop
-            label="导出学习包"
+            label={hasGuide ? '导出学习包' : '请先生成 AI 导读与总结后再导出'}
             kind="wbExportBtn"
+            disabled={!hasGuide}
             trigger={
               <>
                 <Download />
@@ -649,24 +730,74 @@ export function StudyWorkbench({
         <div className="guideState wbProgress">
           <div className="guideMeta">
             <Loader2 className="spin" />
+            <div className="wbProgressBadges">
+              <span className="stateChip mini running">{liveExecutionLabel}</span>
+              {livePhaseLabel && <span className="stepTag">{livePhaseLabel}</span>}
+            </div>
             <span>{summaryLive?.message || '正在免下载流式处理音视频…'}</span>
-            <span className="push num">{guideProgress}%</span>
+            <span className="push num">
+              {liveElapsedMs >= 1000 ? `已耗时 ${formatElapsed(liveElapsedMs)} · ` : ''}
+              {guideProgress}%
+            </span>
           </div>
           <div className="track">
-            <i style={{ width: Math.max(4, guideProgress) + '%' }} />
+            <i style={{ width: barWidth + '%' }} />
           </div>
         </div>
       )}
 
       <div className="wbBody">
         {tab === 'guide' && (
-          summary ? (
+          hasGuide ? (
             <div className="wbGuide">
+              {hasPersistentError && (
+                <div className="wbErrorCard" role="alert">
+                  <AlertCircle />
+                  <div className="wbErrorCopy">
+                    <b>重新生成失败（当前显示上次保存的导读）</b>
+                    <p>{persistentErrorText}</p>
+                  </div>
+                  <div className="wbErrorActions">
+                    <button
+                      type="button"
+                      className="pillBtn accent"
+                      disabled={otherSummaryLocked}
+                      onClick={() => onGenerateSummary(true)}
+                    >
+                      重试
+                    </button>
+                    <button type="button" className="pillBtn" onClick={onOpenSettings}>
+                      <Settings />
+                      打开 AI 设置
+                    </button>
+                  </div>
+                </div>
+              )}
+              {degradeReasons.length > 0 && (
+                <div className="statusBanner warn wbDegradeBanner" role="status">
+                  <AlertCircle className="bannerIcon" />
+                  <div className="bannerCopy">
+                    <b>本讲导读存在降级或信息不完整</b>
+                    <small>{degradeReasons.join('；')}</small>
+                  </div>
+                  <div className="bannerActions">
+                    <button
+                      type="button"
+                      className="pillBtn mini accent"
+                      disabled={summaryBusy || otherSummaryLocked}
+                      onClick={() => onGenerateSummary(true)}
+                      title={otherSummaryLocked ? lockTooltip : '重新生成完整导读'}
+                    >
+                      重新生成
+                    </button>
+                  </div>
+                </div>
+              )}
               <p className="wbOverview">{summary.overview}</p>
               {metaChips.length > 0 && (
                 <div className="wbChips">
-                  {metaChips.map((chip) => (
-                    <span className="stepTag" key={chip}>{chip}</span>
+                  {metaChips.map((chip, idx) => (
+                    <span className="stepTag" key={`${chip}-${idx}`}>{chip}</span>
                   ))}
                 </div>
               )}
@@ -742,6 +873,82 @@ export function StudyWorkbench({
               {summary.limitations && <p className="wbNote">说明：{summary.limitations}</p>}
               <p className="wbDisclaimer">AI 生成内容仅供复习参考，请核对关键公式、数字与课堂原文。</p>
             </div>
+          ) : hasTranscript ? (
+            <div className="wbEmpty">
+              {hasPersistentError && (
+                <div className="wbErrorCard" role="alert" style={{ width: '100%', textAlign: 'left' }}>
+                  <AlertCircle />
+                  <div className="wbErrorCopy">
+                    <b>AI 导读生成失败</b>
+                    <p>{persistentErrorText}</p>
+                  </div>
+                  <div className="wbErrorActions">
+                    <button
+                      type="button"
+                      className="pillBtn accent"
+                      disabled={otherSummaryLocked}
+                      onClick={() => onGenerateSummary(false)}
+                    >
+                      重试
+                    </button>
+                    <button type="button" className="pillBtn" onClick={onOpenSettings}>
+                      <Settings />
+                      打开 AI 设置
+                    </button>
+                  </div>
+                </div>
+              )}
+              <FileText />
+              <h4>已有语音转写（{transcriptCount} 句），尚未生成 AI 导读</h4>
+              <p>可直接复用已有逐字稿快速生成结构化导读、思维导图与自测卡片，无需重新转写音频。</p>
+              <div className="wbEmptyBtns">
+                {api?.generateSummary && !summaryBusy && (
+                  <button
+                    type="button"
+                    className="primary"
+                    disabled={otherSummaryLocked}
+                    title={otherSummaryLocked ? lockTooltip : undefined}
+                    onClick={() => onGenerateSummary(false)}
+                  >
+                    <Sparkles />
+                    {otherSummaryLocked ? '已有其他课时生成中…' : '基于现有转写生成 AI 导读'}
+                  </button>
+                )}
+                <button type="button" className="quiet" onClick={() => setTab('transcript')}>
+                  <FileText />
+                  查看逐字稿
+                </button>
+                <button type="button" className="quiet" onClick={onOpenSettings}>
+                  <Settings />
+                  配置 AI 服务
+                </button>
+              </div>
+            </div>
+          ) : hasPersistentError ? (
+            <div className="wbErrorCard" role="alert">
+              <AlertCircle />
+              <div className="wbErrorCopy">
+                <b>AI 导读生成失败</b>
+                <p>{persistentErrorText}</p>
+              </div>
+              <div className="wbErrorActions">
+                {api?.generateSummary && (
+                  <button
+                    type="button"
+                    className="pillBtn accent"
+                    disabled={otherSummaryLocked}
+                    title={otherSummaryLocked ? lockTooltip : undefined}
+                    onClick={() => onGenerateSummary(false)}
+                  >
+                    {otherSummaryLocked ? '已有其他课时生成中…' : '重试'}
+                  </button>
+                )}
+                <button type="button" className="pillBtn" onClick={onOpenSettings}>
+                  <Settings />
+                  打开 AI 设置
+                </button>
+              </div>
+            </div>
           ) : (
             <div className="wbEmpty">
               <Sparkles />
@@ -749,9 +956,15 @@ export function StudyWorkbench({
               <p>{lesson.summary}</p>
               <div className="wbEmptyBtns">
                 {api?.generateSummary && !summaryBusy && (
-                  <button type="button" className="primary" onClick={() => onGenerateSummary(false)}>
+                  <button
+                    type="button"
+                    className="primary"
+                    disabled={otherSummaryLocked}
+                    title={otherSummaryLocked ? lockTooltip : undefined}
+                    onClick={() => onGenerateSummary(false)}
+                  >
                     <Sparkles />
-                    开始免下载流式总结
+                    {otherSummaryLocked ? '已有其他课时生成中…' : '开始免下载流式总结'}
                   </button>
                 )}
                 <button type="button" className="quiet" onClick={onOpenSettings}>
@@ -964,25 +1177,48 @@ export function StudyWorkbench({
             ) : filteredSegments.length === 0 ? (
               <p className="wbMuted">没有找到匹配的句子，换个关键词试试。</p>
             ) : (
-              <div className="trList">
-                {filteredSegments.slice(0, 600).map((seg) => {
-                  const sec = (Number(seg.startMs) || 0) / 1000
-                  const active = seg.id === activeSegId
-                  return (
-                    <button
-                      type="button"
-                      key={seg.id}
-                      ref={active ? activeSegRef : null}
-                      className={'trRow ' + (active ? 'active' : '')}
-                      onClick={() => onSeek(sec)}
-                    >
-                      <span className="trTime num">{seg.start || time(sec)}</span>
-                      <span className="trText">{highlightMatch(seg.text, tQuery)}</span>
-                      <small className="trId">{seg.id}</small>
-                    </button>
-                  )
-                })}
-              </div>
+              <>
+                <div className="trList">
+                  {filteredSegments.slice(0, transcriptLimit).map((seg) => {
+                    const sec = (Number(seg.startMs) || 0) / 1000
+                    const active = seg.id === activeSegId
+                    return (
+                      <button
+                        type="button"
+                        key={seg.id}
+                        ref={active ? activeSegRef : null}
+                        className={'trRow ' + (active ? 'active' : '')}
+                        onClick={() => onSeek(sec)}
+                      >
+                        <span className="trTime num">{seg.start || time(sec)}</span>
+                        <span className="trText">{highlightMatch(seg.text, tQuery)}</span>
+                        <small className="trId">{seg.id}</small>
+                      </button>
+                    )
+                  })}
+                </div>
+                {filteredSegments.length > transcriptLimit && (
+                  <div className="trMoreBar">
+                    <span className="num">当前显示前 {transcriptLimit} / {filteredSegments.length} 条转写</span>
+                    <div className="trMoreBtns">
+                      <button
+                        type="button"
+                        className="pillBtn mini"
+                        onClick={() => setTranscriptLimit((n) => n + 600)}
+                      >
+                        再加载 600 条
+                      </button>
+                      <button
+                        type="button"
+                        className="pillBtn mini accent"
+                        onClick={() => setTranscriptLimit(filteredSegments.length)}
+                      >
+                        显示全部
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </>
             )}
           </div>
         )}
@@ -994,7 +1230,7 @@ export function StudyWorkbench({
               <div className="mmBtns">
                 <button type="button" className="pillBtn mini" onClick={() => setCollapsed(new Set())}>全部展开</button>
                 <button type="button" className="pillBtn mini" onClick={collapseLevel2}>收起细节</button>
-                <button type="button" className="pillBtn mini accent" disabled={!summary} onClick={() => handleExport('markmap')}>
+                <button type="button" className="pillBtn mini accent" disabled={!hasGuide} onClick={() => handleExport('markmap')}>
                   <Download />
                   Markmap MD
                 </button>
@@ -1041,6 +1277,9 @@ export function StudyWorkbench({
               {qaError && <p className="wbNote err">{qaError}</p>}
               {qaResult && (
                 <div className="qaAnswer">
+                  {qaResult.extractive && (
+                    <span className="stateChip mini warn qaExtractiveBadge">原文摘录回退（未调用模型生成）</span>
+                  )}
                   <p>{qaResult.answer}</p>
                   {qaResult.evidence?.length > 0 && (
                     <div className="evRow">

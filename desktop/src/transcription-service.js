@@ -194,21 +194,101 @@ function safeRmSync(target, options = {}) {
   }
 }
 
-function runProcess(binary, args, { signal = null, timeoutMs = 3600000, onStdout = null } = {}) {
+function inspectWavHeader(filePath) {
+  if (!filePath || !fs.existsSync(filePath)) return null;
+  let fd = null;
+  try {
+    fd = fs.openSync(filePath, 'r');
+    const stat = fs.fstatSync(fd);
+    const totalSize = stat.size;
+    if (totalSize <= 44) return null;
+    const readExact = (offset, length) => {
+      const target = Buffer.allocUnsafe(Math.max(0, length));
+      if (length <= 0) return target;
+      let filled = 0;
+      while (filled < length) {
+        const bytesRead = fs.readSync(fd, target, filled, length - filled, offset + filled);
+        if (bytesRead <= 0) break;
+        filled += bytesRead;
+      }
+      return filled === length ? target : target.subarray(0, filled);
+    };
+    const riff = readExact(0, 12);
+    if (riff.length < 12 || riff.toString('ascii', 0, 4) !== 'RIFF' || riff.toString('ascii', 8, 12) !== 'WAVE') {
+      return null;
+    }
+    let sampleRate = 0;
+    let channels = 0;
+    let bitsPerSample = 0;
+    let hasFmt = false;
+    let dataOffset = -1;
+    let dataLength = 0;
+    for (let offset = 12; offset + 8 <= totalSize;) {
+      const header = readExact(offset, 8);
+      if (header.length < 8) break;
+      const chunk = header.toString('ascii', 0, 4);
+      const size = header.readUInt32LE(4);
+      const body = offset + 8;
+      if (chunk === 'fmt ') {
+        if (size < 16 || body + size > totalSize) return null;
+        const fmt = readExact(body, 16);
+        const format = fmt.readUInt16LE(0);
+        channels = fmt.readUInt16LE(2);
+        sampleRate = fmt.readUInt32LE(4);
+        bitsPerSample = fmt.readUInt16LE(14);
+        if (format !== 1) return null;
+        hasFmt = true;
+      } else if (chunk === 'data') {
+        if (body + size > totalSize || size <= 0) return null;
+        dataOffset = body;
+        dataLength = size;
+        break;
+      } else if (body + size > totalSize) {
+        break;
+      }
+      offset = body + size + (size % 2);
+    }
+    if (!hasFmt || channels !== 1 || bitsPerSample !== 16 || sampleRate <= 0 || dataOffset < 0 || dataLength <= 0) {
+      return null;
+    }
+    return { sampleRate, channels, bitsPerSample, dataOffset, dataLength, fileSize: totalSize };
+  } catch {
+    return null;
+  } finally {
+    if (fd != null) {
+      try { fs.closeSync(fd); } catch { /* ignore */ }
+    }
+  }
+}
+
+function runProcess(binary, args, { signal = null, timeoutMs = 3600000, stallTimeoutMs = null, onStdout = null } = {}) {
   return new Promise((resolve, reject) => {
+    const hasProgressFlag = Array.isArray(args) && args.includes('-progress');
+    const effectiveStallMs = stallTimeoutMs != null
+      ? (Number.isFinite(Number(stallTimeoutMs)) && Number(stallTimeoutMs) > 0 ? Number(stallTimeoutMs) : 0)
+      : (hasProgressFlag ? 120000 : 0);
+    const pipeStdout = Boolean(onStdout || (effectiveStallMs > 0 && hasProgressFlag));
     const child = spawn(binary, args, {
       windowsHide: true,
-      stdio: ['ignore', onStdout ? 'pipe' : 'ignore', 'pipe'],
+      stdio: ['ignore', pipeStdout ? 'pipe' : 'ignore', 'pipe'],
     });
     let stderr = '';
     let settled = false;
     let exited = false;
+    let stallTimer = null;
     child.once('close', () => { exited = true; });
     child.once('exit', () => { exited = true; });
+    const clearStallTimer = () => {
+      if (stallTimer) {
+        clearTimeout(stallTimer);
+        stallTimer = null;
+      }
+    };
     const finish = (error, { waitForExit = false } = {}) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      clearStallTimer();
       signal?.removeEventListener('abort', onAbort);
       const settle = () => {
         if (error) reject(error);
@@ -232,11 +312,20 @@ function runProcess(binary, args, { signal = null, timeoutMs = 3600000, onStdout
       if (typeof killTimer.unref === 'function') killTimer.unref();
       child.once('close', done);
       child.once('exit', done);
-      try { child.kill(); } catch { /* ignore */ }
+      try { child.kill('SIGTERM'); } catch { /* ignore */ }
+    };
+    const resetStallTimer = () => {
+      if (!(effectiveStallMs > 0) || settled) return;
+      clearStallTimer();
+      stallTimer = setTimeout(() => {
+        finish(providerError('媒体处理长时间无进展，已中止。', 'FFMPEG_STALL_TIMEOUT'), { waitForExit: true });
+      }, effectiveStallMs);
+      if (typeof stallTimer.unref === 'function') stallTimer.unref();
     };
     const timer = setTimeout(() => {
       finish(providerError('媒体处理超时。', 'MEDIA_PROCESS_TIMEOUT'), { waitForExit: true });
     }, timeoutMs);
+    if (typeof timer.unref === 'function') timer.unref();
     const onAbort = () => {
       finish(providerError('已取消媒体处理。', 'AI_CANCELLED'), { waitForExit: true });
     };
@@ -247,12 +336,19 @@ function runProcess(binary, args, { signal = null, timeoutMs = 3600000, onStdout
       }
       signal.addEventListener('abort', onAbort, { once: true });
     }
-    if (onStdout && child.stdout) {
+    resetStallTimer();
+    if (child.stdout) {
       child.stdout.on('data', (chunk) => {
-        try { onStdout(chunk.toString('utf8')); } catch { /* ignore */ }
+        resetStallTimer();
+        if (onStdout) {
+          try { onStdout(chunk.toString('utf8')); } catch { /* ignore */ }
+        }
       });
     }
-    child.stderr.on('data', (chunk) => { stderr = `${stderr}${chunk.toString('utf8')}`.slice(-200000); });
+    child.stderr.on('data', (chunk) => {
+      resetStallTimer();
+      stderr = `${stderr}${chunk.toString('utf8')}`.slice(-200000);
+    });
     child.once('error', (error) => finish(new Error(`无法启动媒体处理工具：${error.message}`)));
     child.once('close', (code) => {
       if (code === 0) finish();
@@ -354,10 +450,34 @@ class TranscriptionService {
     return path.join(path.dirname(path.dirname(cacheDir)), 'shared-audio', 'pcm16-16k-mono.wav');
   }
 
-  async _extractWholeWav(inputPath, target, signal, { durationMs = 0, onProgress = null } = {}) {
-    if (fs.existsSync(target) && fs.statSync(target).size > 44) return target;
+  _isCachedWavComplete(target, durationMs = 0) {
+    const metaPath = `${target}.meta.json`;
+    if (!fs.existsSync(target) || !fs.existsSync(metaPath)) return false;
+    try {
+      const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+      const header = inspectWavHeader(target);
+      if (!header) return false;
+      const recordedBytes = Number(meta?.bytes);
+      if (!Number.isFinite(recordedBytes) || recordedBytes <= 44 || header.fileSize !== recordedBytes) return false;
+      const expectedDurationMs = durationMs > 0 ? durationMs : (Number(meta?.durationMs) || 0);
+      if (expectedDurationMs > 0) {
+        const bytesPerSecond = header.sampleRate * header.channels * (header.bitsPerSample / 8);
+        const expectedMinBytes = Math.floor((expectedDurationMs / 1000) * bytesPerSecond * 0.9);
+        if (header.dataLength < expectedMinBytes) return false;
+      }
+      const expectedDataFloor = Math.max(0, recordedBytes - header.dataOffset - 1024);
+      if (header.dataLength < expectedDataFloor) return false;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async _extractWholeWav(inputPath, target, signal, { durationMs = 0, onProgress = null, stallTimeoutMs = null } = {}) {
+    if (this._isCachedWavComplete(target, durationMs)) return target;
     fs.mkdirSync(path.dirname(target), { recursive: true });
     const partial = `${target}.${process.pid}.part.wav`;
+    const metaPath = `${target}.meta.json`;
     let stdoutBuffer = '';
     let lastRatio = -1;
     const handleStdout = (chunk) => {
@@ -386,9 +506,16 @@ class TranscriptionService {
         '-hide_banner', '-loglevel', 'error', '-nostats', '-progress', 'pipe:1',
         '-threads', '1', '-filter_threads', '1', '-y', ...mediaInputArguments(inputPath),
         '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', partial,
-      ], { signal, onStdout: onProgress ? handleStdout : null });
-      if (!fs.existsSync(partial) || fs.statSync(partial).size <= 44) throw providerError('音频提取结果为空。', 'ASR_INPUT_EMPTY');
+      ], { signal, stallTimeoutMs, onStdout: onProgress ? handleStdout : null });
+      const header = inspectWavHeader(partial);
+      if (!header || header.fileSize <= 44) throw providerError('音频提取结果为空。', 'ASR_INPUT_EMPTY');
       fs.renameSync(partial, target);
+      const actualDurationMs = Math.round((header.dataLength / (header.sampleRate * header.channels * (header.bitsPerSample / 8))) * 1000);
+      writeJsonAtomic(metaPath, {
+        bytes: header.fileSize,
+        durationMs: actualDurationMs || durationMs,
+        sourcePath: String(inputPath || ''),
+      });
       return target;
     } catch (error) {
       safeRmSync(partial);
@@ -470,6 +597,13 @@ class TranscriptionService {
         }
       }
       chunks.push({ ...group, path: target });
+      onProgress?.({
+        phase: 'audio',
+        progress: 0.14 + 0.02 * ((index + 1) / Math.max(1, groups.length)),
+        message: `正在切分课堂音频 ${index + 1}/${groups.length}…`,
+        chunkIndex: index + 1,
+        totalChunks: groups.length,
+      });
     }
     return chunks;
   }
@@ -479,8 +613,10 @@ class TranscriptionService {
     const sidecar = tiny ? this._tinyAsrSidecar(config) : this._senseVoiceSidecar(config);
     if (!sidecar) throw providerError(`本地 ${tiny ? 'TinyASR' : 'SenseVoice'} 模型尚未安装，请在 AI 设置中下载模型。`, 'ASR_MODEL_MISSING');
     const wavPath = await this._extractWholeWav(inputPath, this._sharedAudioPath(cacheDir), signal, { durationMs, onProgress });
+    const checkpointPath = tiny ? null : path.join(cacheDir, 'sensevoice-checkpoint.jsonl');
     const raw = await sidecar.transcribe(wavPath, {
       signal,
+      ...(checkpointPath ? { checkpointPath } : {}),
       onProgress: (event) => onProgress?.({ phase: 'audio', progress: 0.16 + 0.24 * (Number(event.progress) || 0), message: `本地 ${tiny ? 'TinyASR' : 'SenseVoice'} 转写中，已处理 ${event.segmentCount || 0} ${tiny ? '字' : '句'}…` }),
     });
     return normalizeTranscript({
@@ -571,11 +707,69 @@ class TranscriptionService {
     });
   }
 
-  async _transcribeDeepSeekAligned(inputPath, cacheDir, config, durationMs, signal, onProgress, force) {
-    onProgress?.({ phase: 'audio', progress: 0.16, message: `正在用本地 ${config.provider === 'tinyasr-aligned' ? 'TinyASR' : 'SenseVoice'} 建立课程时间轴…` });
-    const local = await (config.provider === 'tinyasr-aligned'
-      ? this._transcribeTinyAsr(inputPath, cacheDir, config, signal, onProgress, durationMs)
-      : this._transcribeSenseVoice(inputPath, cacheDir, config, signal, onProgress, durationMs));
+  _localInputFingerprint(inputPath, durationMs, config) {
+    if (config?.inputFingerprint) return String(config.inputFingerprint);
+    if (!isLoopbackHttpUrl(inputPath) && fs.existsSync(inputPath)) {
+      try {
+        const stat = fs.statSync(inputPath);
+        return `${path.resolve(inputPath)}|${stat.size}|${stat.mtimeMs}|${Math.round(Number(durationMs) || 0)}`;
+      } catch { /* fall through */ }
+    }
+    return `${String(inputPath || '')}|${Math.round(Number(durationMs) || 0)}`;
+  }
+
+  async _transcribeDeepSeekAligned(inputPath, cacheDir, config, durationMs, signal, onProgress, force, workDir = null) {
+    const effectiveWorkDir = workDir || path.dirname(path.dirname(cacheDir));
+    const isTiny = config.provider === 'tinyasr-aligned';
+    const localModel = config.model || (isTiny ? 'tinyasr-zh' : 'sensevoice-small-int8');
+    const localTranscriptPath = path.join(effectiveWorkDir, 'local-transcript.json');
+    const inputFingerprint = this._localInputFingerprint(inputPath, durationMs, config);
+
+    let local = null;
+    if (!force && fs.existsSync(localTranscriptPath)) {
+      try {
+        const saved = JSON.parse(fs.readFileSync(localTranscriptPath, 'utf8'));
+        if (
+          saved
+          && saved.inputFingerprint === inputFingerprint
+          && saved.model === localModel
+          && Array.isArray(saved.segments)
+          && saved.segments.length > 0
+        ) {
+          local = normalizeTranscript({
+            segments: saved.segments,
+            engine: saved.engine || (isTiny ? 'tinyasr-zh' : 'sensevoice-small'),
+            model: saved.model,
+            timePrecision: saved.timePrecision || 'segment',
+            complete: saved.complete !== false,
+            threads: saved.threads,
+          });
+        }
+      } catch {
+        local = null;
+      }
+    }
+    if (!local) {
+      onProgress?.({ phase: 'audio', progress: 0.16, message: `正在用本地 ${isTiny ? 'TinyASR' : 'SenseVoice'} 建立课程时间轴…` });
+      local = await (isTiny
+        ? this._transcribeTinyAsr(inputPath, cacheDir, config, signal, onProgress, durationMs)
+        : this._transcribeSenseVoice(inputPath, cacheDir, config, signal, onProgress, durationMs));
+      if (local?.used && Array.isArray(local.segments) && local.segments.length > 0) {
+        try {
+          writeJsonAtomic(localTranscriptPath, {
+            inputFingerprint,
+            model: localModel,
+            engine: local.engine,
+            timePrecision: local.timePrecision,
+            complete: local.complete,
+            threads: local.threads,
+            segments: local.segments,
+            chunks: local.chunks || local.segments,
+          });
+        } catch { /* best-effort checkpoint */ }
+      }
+    }
+
     const cloudProvider = cleanText(config.cloudProvider) || 'deepseek';
     const cloudConfig = {
       ...config,
@@ -585,6 +779,16 @@ class TranscriptionService {
       capability: 'asr',
     };
     const cloud = await this._transcribeCloud(inputPath, cacheDir, cloudConfig, durationMs, signal, onProgress, force);
+    if (cloud.complete === false) {
+      return normalizeTranscript({
+        segments: local.used ? local.segments : cloud.segments,
+        engine: local.used ? local.engine : cloud.engine,
+        model: local.used ? local.model : cloud.model,
+        timePrecision: local.used ? 'segment' : 'chunk',
+        complete: false,
+        reason: [cloud.reason, '云端转写未完整完成，已跳过校订并保留本地转写。'].filter(Boolean).join('；'),
+      });
+    }
     if (!local.used || !cloud.used) {
       return normalizeTranscript({
         segments: local.used ? local.segments : cloud.segments,
@@ -679,15 +883,38 @@ class TranscriptionService {
           for (const item of batch) fallbackIds.add(item.id);
           continue;
         }
-        const expected = new Set(batch.map((item) => item.id));
-        if (parsed.segments.some((item) => !expected.has(String(item.id)))) {
+        const batchById = new Map(batch.map((item) => [item.id, item]));
+        if (parsed.segments.some((item) => !batchById.has(String(item.id)))) {
           for (const item of batch) fallbackIds.add(item.id);
           continue;
         }
-        const batchEntries = parsed.segments.map((item) => ({ id: String(item.id), text: cleanText(item.text) }));
-        for (const item of batchEntries) aligned.set(item.id, item.text);
-        cachedBatches[batchKey] = batchEntries;
-        persistAlignment();
+        const validEntries = [];
+        const seenIds = new Set();
+        let hasRejected = false;
+        for (const item of parsed.segments) {
+          const id = String(item.id);
+          const text = cleanText(item.text);
+          const orig = batchById.get(id);
+          const ratio = text ? text.length / Math.max(1, orig.text.length) : 0;
+          seenIds.add(id);
+          if (!text || ratio < 0.35 || ratio > 3) {
+            hasRejected = true;
+            fallbackIds.add(id);
+            continue;
+          }
+          validEntries.push({ id, text });
+          aligned.set(id, text);
+        }
+        for (const orig of batch) {
+          if (!seenIds.has(orig.id)) {
+            hasRejected = true;
+            fallbackIds.add(orig.id);
+          }
+        }
+        if (!hasRejected && validEntries.length === batch.length) {
+          cachedBatches[batchKey] = validEntries;
+          persistAlignment();
+        }
       } catch (error) {
         if (signal?.aborted || error.code === 'AI_CANCELLED') throw error;
         if ([401, 403].includes(error.httpStatus)) return fallback(error.message);
@@ -705,7 +932,7 @@ class TranscriptionService {
     });
     return normalizeTranscript({
       segments,
-      engine: `${cloudProvider}+${config.provider === 'tinyasr-aligned' ? 'tinyasr' : 'sensevoice'}-aligned`,
+      engine: `${cloudProvider}+${isTiny ? 'tinyasr' : 'sensevoice'}-aligned`,
       model: `${local.model}+${alignModel}`,
       timePrecision: 'segment',
       complete: local.complete && cloud.complete,
@@ -724,6 +951,8 @@ class TranscriptionService {
     keepSharedAudio = false,
     onStreamExpired = null,
     cacheFree = false,
+    keepChunksOnError = true,
+    inputFingerprint = '',
   } = {}) {
     if (!inputPath || (!fs.existsSync(inputPath) && !isLoopbackHttpUrl(inputPath))) {
       throw providerError('找不到待转写的媒体文件。', 'ASR_INPUT_MISSING');
@@ -748,6 +977,7 @@ class TranscriptionService {
       prompt: config?.prompt,
       responseFormat: config?.responseFormat,
       keepSharedAudio: Boolean(keepSharedAudio || config?.keepSharedAudio),
+      inputFingerprint: inputFingerprint || config?.inputFingerprint || '',
     };
     if (normalized.provider === 'none') return normalizeTranscript({ segments: [], engine: 'none', complete: true, reason: '未启用语音转写。' });
     const cacheDir = this._cacheDir(workDir, normalized);
@@ -788,7 +1018,7 @@ class TranscriptionService {
             result = await this._transcribeTinyAsr(currentInputPath, cacheDir, normalized, signal, onProgress, durationMs);
           } else if (['deepseek-aligned', 'tinyasr-aligned'].includes(normalized.provider)) {
             if (!durationMs) throw providerError('无法确定音频时长，不能安全分块转写。', 'ASR_DURATION_UNKNOWN');
-            result = await this._transcribeDeepSeekAligned(currentInputPath, cacheDir, normalized, durationMs, signal, onProgress, force);
+            result = await this._transcribeDeepSeekAligned(currentInputPath, cacheDir, normalized, durationMs, signal, onProgress, force, workDir);
           } else if (normalized.provider === 'whisper.cpp') {
             result = await this._transcribeWhisper(currentInputPath, cacheDir, signal, onProgress, durationMs);
           } else {
@@ -814,12 +1044,15 @@ class TranscriptionService {
       if (signal?.aborted || error?.code === 'AI_CANCELLED') cancelled = true;
       throw error;
     } finally {
-      if (completed || cancelled || Boolean(cacheFree)) {
-        for (const name of ['audio', 'sensevoice-input.wav', 'tinyasr-input.wav', 'whisper-input.wav']) {
+      const shouldKeepOnError = keepChunksOnError !== false && config?.keepChunksOnError !== false;
+      const shouldCleanup = completed || cancelled || !shouldKeepOnError;
+      if (shouldCleanup) {
+        for (const name of ['audio', 'sensevoice-input.wav', 'tinyasr-input.wav', 'whisper-input.wav', 'sensevoice-checkpoint.jsonl']) {
           safeRmSync(path.join(cacheDir, name), { recursive: true });
         }
         if (completed) {
           safeRmSync(path.join(cacheDir, 'alignment-batches.json'), { recursive: true });
+          safeRmSync(path.join(workDir, 'local-transcript.json'), { recursive: true });
         }
         if (!normalized.keepSharedAudio) {
           safeRmSync(path.dirname(this._sharedAudioPath(cacheDir)), { recursive: true });
@@ -838,4 +1071,5 @@ module.exports = {
   runProcess,
   selectOverlappingCloudSegments,
   isLoopbackHttpUrl,
+  inspectWavHeader,
 };

@@ -1,31 +1,121 @@
 import React, { useEffect, useState } from 'react'
 import { api, apiErrorText, courses, findLectureLocation, isMac } from './library.js'
-import { useApp, Modal, time } from './common.jsx'
-import { ArrowLeft, FolderOpen, Sparkles, Trash2, Search } from './icons.jsx'
+import { useApp, Modal, time, FALLBACK_EXECUTION_REASONS, formatFallbackReason } from './common.jsx'
+import { AlertCircle, ArrowLeft, FolderOpen, Sparkles, Square, Trash2, Search, X } from './icons.jsx'
 
 const scopeNames = { meeting: '一次课', session: '一次课', week: '按周', course: '整门课', day: '按天', unit: '单元' }
 const labels = { course: '课程', note: '个人笔记', transcript: '逐字稿与摘要', summary: '逐字稿与摘要', knowledge: '本地知识库' }
 
-export function Synthesize({ meeting, semesterStartDate, compact = false, label, scopeType = 'meeting' }) {
-  const { jobs, notify, go } = useApp()
-  const lectureIds = meeting.lectureIds
-  const job = scopeType + ':' + [...lectureIds].sort().join(',')
-  const pending = jobs[job]
+function sameLectureIds(a, b) {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
+  const sa = [...a].map(String).sort()
+  const sb = [...b].map(String).sort()
+  return sa.every((id, idx) => id === sb[idx])
+}
+
+export function Synthesize({ meeting, semesterStartDate, compact = false, label, scopeType = 'meeting', showMode = false }) {
+  const { jobs, knowledgeErrors, clearKnowledgeError, campusJobs, aiExecution, notify, go } = useApp()
+  const lectureIds = meeting.lectureIds || []
+  const sortedIds = [...lectureIds].map(String).sort()
+  const job = scopeType + ':' + sortedIds.join(',')
+  const localPending = jobs?.[job]
+  const remoteJob = (campusJobs || []).find((j) =>
+    j && j.kind === 'knowledge'
+    && ['queued', 'running'].includes(j.state)
+    && sameLectureIds(j.lectureIds, sortedIds),
+  )
+  const remotePending = remoteJob ? (remoteJob.stage === 'cancelling' ? '正在取消…' : '校园主机整理中…') : ''
+  const pending = localPending || remotePending
+  const errInfo = knowledgeErrors?.[job] || null
+  const [cancelling, setCancelling] = useState(false)
+
   async function submit() {
+    clearKnowledgeError?.(job)
     try {
       const result = await api.synthesizeKnowledge({ scopeType, lectureIds, semesterStartDate })
-      if (result.queued) {
+      if (result?.queued || result?.execution === 'campus') {
         notify('已提交校园主机，进度可在「任务与缓存」查看')
         return
       }
-      if (location.hash === '#/vault' || location.hash.startsWith('#/vault/')) go('vault/' + result.id)
-    } catch (error) { notify(apiErrorText(error, '整理失败，请先生成转写或添加课堂笔记')) }
+      if (result?.fallbackReason) {
+        notify(FALLBACK_EXECUTION_REASONS[result.fallbackReason] || '已自动在本机整理讲义')
+      }
+      if (result?.id && (location.hash === '#/vault' || location.hash.startsWith('#/vault/'))) go('vault/' + result.id)
+    } catch (error) {
+      notify(apiErrorText(error, '整理失败，请先生成转写或添加课堂笔记'))
+    }
   }
+
+  async function cancel() {
+    if (cancelling) return
+    setCancelling(true)
+    try {
+      if (remoteJob && api?.cancelCampusAiJob) {
+        await api.cancelCampusAiJob(remoteJob.id)
+        notify('已请求取消校园主机整理')
+      } else if (localPending && api?.cancelKnowledgeSynthesis) {
+        await api.cancelKnowledgeSynthesis(job)
+        notify('已请求取消本机整理')
+      }
+    } catch (error) {
+      notify(apiErrorText(error, '取消失败'))
+    } finally {
+      setCancelling(false)
+    }
+  }
+
+  const canCancel = Boolean(
+    (remoteJob && remoteJob.stage !== 'cancelling' && api?.cancelCampusAiJob)
+    || (localPending && api?.cancelKnowledgeSynthesis),
+  )
+
   return (
-    <button className="inkPill" disabled={Boolean(pending)} onClick={submit}
-      title="PI 将使用已有转写、课件、板书与笔记整理讲义">
-      <Sparkles />{pending || label || (compact ? 'PI 总结' : 'PI 体系化总结')}
-    </button>
+    <span className="synthWrap">
+      <button
+        type="button"
+        className="inkPill"
+        disabled={Boolean(pending)}
+        onClick={submit}
+        title={errInfo ? `上次失败：${errInfo.message}` : 'PI 将使用已有转写、课件、板书与笔记整理讲义'}
+      >
+        <Sparkles />{pending || label || (compact ? 'PI 总结' : 'PI 体系化总结')}
+      </button>
+      {pending && canCancel && (
+        <button
+          type="button"
+          className="pillBtn mini"
+          disabled={cancelling}
+          onClick={cancel}
+          title="取消当前知识库整理任务"
+        >
+          <Square />
+          取消
+        </button>
+      )}
+      {showMode && !pending && (
+        <small className="synthExecBadge">
+          {aiExecution === 'campus' ? '将在校园主机整理' : '将在本机整理'}
+        </small>
+      )}
+      {!compact && errInfo && !pending && (
+        <div className="vaultErrorBanner" role="alert">
+          <b>整理失败：{errInfo.message}</b>
+          {errInfo.preservedExisting && (
+            <small>已保留原有完整 AI 讲义，未用摘录覆盖。</small>
+          )}
+          {errInfo.detail && errInfo.detail !== errInfo.message && (
+            <small>{errInfo.detail}</small>
+          )}
+          <div className="vaultErrorActions">
+            <button type="button" className="pillBtn mini accent" onClick={submit}>重试</button>
+            <button type="button" className="pillBtn mini" onClick={() => clearKnowledgeError?.(job)}>
+              <X />
+              忽略
+            </button>
+          </div>
+        </div>
+      )}
+    </span>
   )
 }
 
@@ -50,8 +140,13 @@ function CourseSynthesis({ course }) {
           {w.week ? '第 ' + w.week + ' 周 · ' : ''}{w.date} · {w.lectureIds.length} 节
         </option>)}
       </select>
-      <Synthesize semesterStartDate={startDate} scopeType={selected ? 'week' : 'course'} label={selected ? 'PI 按周总结' : 'PI 整门课总结'}
-        meeting={selected || { lectureIds: course.lessons.map(l => l.id) }} />
+      <Synthesize
+        showMode
+        semesterStartDate={startDate}
+        scopeType={selected ? 'week' : 'course'}
+        label={selected ? 'PI 按周总结' : 'PI 整门课总结'}
+        meeting={selected || { lectureIds: course.lessons.map(l => l.id) }}
+      />
     </div>
   )
 }
@@ -225,10 +320,28 @@ function Reader({ row }) {
     ['术语表', doc.glossary, item => item.term, item => item.definition],
     ['自测', doc.quiz, item => item.question, item => item.answer],
   ]
+  const isFallback = row.engine !== 'pi-agent'
+  const fallbackReasonLabel = formatFallbackReason(row.fallbackReason) || '模型未完成体系化整理，已自动保存本地摘录'
   return (
     <article className="inkReader">
-      <small>{row.courseName} · {scopeNames[row.scopeType]} · {row.engine === 'pi-agent' ? 'PI 总结' : '本地摘录'}</small>
-      <h2>{row.title}</h2><p className="leadText">{doc.overview}</p>
+      <small>
+        {row.courseName} · {scopeNames[row.scopeType]} ·{' '}
+        {isFallback ? <span className="stateChip mini warn">本地摘录回退</span> : 'PI 总结'}
+      </small>
+      <h2>{row.title}</h2>
+      {isFallback && (
+        <div className="statusBanner warn vaultFallbackBanner" role="status">
+          <AlertCircle className="bannerIcon" />
+          <div className="bannerCopy">
+            <b>本篇为本地摘录回退（未由 AI 模型完成体系化整理）</b>
+            <small>
+              原因：{fallbackReasonLabel}
+              {row.fallbackDetail ? `（${row.fallbackDetail}）` : ''}
+            </small>
+          </div>
+        </div>
+      )}
+      <p className="leadText">{doc.overview}</p>
       {chapters.map(([name, items, title, body]) => items?.length > 0 && (
         <section key={name}>
           <h3>{name}</h3>
@@ -243,7 +356,7 @@ function Reader({ row }) {
 }
 
 export function Vault({ docId }) {
-  const { go, back, notify, knowledgeVersion } = useApp()
+  const { go, back, notify, knowledgeVersion, knowledgeErrors, clearKnowledgeError } = useApp()
   const [q, query] = useState('')
   const [course, choose] = useState('')
   const [scope, filter] = useState('')
@@ -313,10 +426,31 @@ export function Vault({ docId }) {
             </select>
           </div>
           {selectedCourse && <CourseSynthesis key={course} course={selectedCourse} />}
+          {!selectedCourse && Object.entries(knowledgeErrors || {}).length > 0 && (
+            Object.entries(knowledgeErrors).map(([jobKey, errInfo]) => (
+              <div className="vaultErrorBanner" key={jobKey} role="alert">
+                <b>最近一次整理失败：{errInfo.message}</b>
+                {errInfo.preservedExisting && <small>已保留原有完整 AI 讲义，未用摘录覆盖。</small>}
+                {errInfo.detail && errInfo.detail !== errInfo.message && <small>{errInfo.detail}</small>}
+                <div className="vaultErrorActions">
+                  <button type="button" className="pillBtn mini" onClick={() => clearKnowledgeError?.(jobKey)}>
+                    <X />
+                    知道了
+                  </button>
+                </div>
+              </div>
+            ))
+          )}
           <div className="vaultDocuments">
           {matches.map(item => <button key={item.id} aria-current={item.id === id}
             onClick={() => go('vault/' + item.id, { replace: Boolean(docId) })}>
-            <small>{scopeNames[item.scopeType]} · {item.dateRange?.start}</small><b>{item.title}</b>
+            <span className="vaultDocMeta">
+              <small>{scopeNames[item.scopeType]} · {item.dateRange?.start}</small>
+              {item.engine && item.engine !== 'pi-agent' && (
+                <span className="stateChip mini warn">本地摘录回退</span>
+              )}
+            </span>
+            <b>{item.title}</b>
           </button>)}
           </div>
         </aside>

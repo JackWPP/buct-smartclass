@@ -170,6 +170,37 @@ test('serves a range from chunks and reuses cached bytes without another origin 
   }
 });
 
+test('ready playback bytes reach the client while the next chunk is still being scheduled', async () => {
+  const harness = await createHarness();
+  const chunkSize = harness.engine.chunkSize;
+  let releaseLookahead;
+  const lookahead = new Promise((resolve) => { releaseLookahead = resolve; });
+  try {
+    const manifest = await harness.engine.open({ lectureId: 'lecture-prefetch-order' });
+    await harness.engine._ensureChunk(manifest.assetKey, 0, 0);
+    const hasChunk = harness.engine.store.hasChunk.bind(harness.engine.store);
+    harness.engine.store.hasChunk = async (key, part, index, bytes) => {
+      if (index === 1) await lookahead;
+      return hasChunk(key, part, index, bytes);
+    };
+    const response = await fetch(manifest.parts[0].url, {
+      headers: { Range: 'bytes=0-' },
+      signal: AbortSignal.timeout(3000),
+    });
+    assert.equal(response.status, 206);
+    const reader = response.body.getReader();
+    const first = await reader.read();
+    assert.equal(first.done, false);
+    assert.ok(first.value.length > 0 && first.value.length <= chunkSize);
+    assert.deepEqual(Buffer.from(first.value), harness.upstream.fixture.payload.subarray(0, first.value.length));
+    releaseLookahead();
+    while (!(await reader.read()).done) { /* drain the requested recording */ }
+  } finally {
+    releaseLookahead();
+    await harness.close();
+  }
+});
+
 test('two concurrent full-range readers share one chunk fetch per chunk', async () => {
   const harness = await createHarness({ lookaheadChunks: 1 });
   try {
@@ -538,5 +569,54 @@ test('transport failures trigger one route switch, a fresh resolve and a success
     await server?.stop().catch(() => {});
     await alternate.close();
     await fsp.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('fill honors AbortSignal, cancels queued asset chunks, throws AI_CANCELLED/AbortError, and allows later resume', async () => {
+  const harness = await createHarness({
+    fixtureOptions: { size: 512 * 1024, delay: 15, chunkSize: 16 * 1024 },
+  });
+  try {
+    const manifest = await harness.engine.open({ lectureId: 'lecture-fill-signal', mode: 'auto' });
+
+    // Pre-aborted signal fails immediately without fetching chunks
+    const preAborted = new AbortController();
+    preAborted.abort();
+    await assert.rejects(
+      harness.engine.fill(manifest.assetKey, { signal: preAborted.signal }),
+      (err) => err && err.code === 'AI_CANCELLED' && err.name === 'AbortError',
+    );
+    assert.equal(harness.upstream.fixture.requests.length, 0);
+
+    // Mid-flight abort cancels queued chunks via scheduler.cancelQueuedAsset and rejects with AI_CANCELLED
+    const controller = new AbortController();
+    let cancelQueuedCalls = 0;
+    const origCancelQueued = harness.engine.scheduler.cancelQueuedAsset.bind(harness.engine.scheduler);
+    harness.engine.scheduler.cancelQueuedAsset = (key) => {
+      if (key === manifest.assetKey) cancelQueuedCalls += 1;
+      return origCancelQueued(key);
+    };
+
+    const filling = harness.engine.fill(manifest.assetKey, { signal: controller.signal });
+    await waitFor(() => {
+      const { backgroundActive } = harness.engine.scheduler._activeCounts();
+      return backgroundActive >= 2 && harness.engine.scheduler.queue.some((task) => !task.cancelled);
+    });
+    controller.abort();
+    await assert.rejects(
+      filling,
+      (err) => err && err.code === 'AI_CANCELLED' && err.name === 'AbortError',
+    );
+    assert.ok(cancelQueuedCalls >= 1, 'aborting fill must call scheduler.cancelQueuedAsset(assetKey)');
+    await harness.engine.idle();
+
+    const completedAfterAbort = await harness.repository.listCompletedChunks(manifest.assetKey);
+    assert.ok(completedAfterAbort.length < 8, 'aborted fill must not fetch all queued chunks');
+
+    // Subsequent fill without abort completes cleanly
+    const finished = await harness.engine.fill(manifest.assetKey);
+    assert.equal(finished.totalBytes, 512 * 1024);
+  } finally {
+    await harness.close();
   }
 });

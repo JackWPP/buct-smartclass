@@ -31,6 +31,20 @@ function isLoopbackHttp(value) {
   }
 }
 
+function sanitizeErrorDiagnostic(error, context = {}) {
+  const rawMessage = String(error?.message || error || '未知错误')
+    .replace(/([?&](?:token|key|sig|signature|auth|ticket|password|secret|access_token)=)[^&\s]+/gi, '$1[REDACTED]')
+    .replace(/[\r\n]+/g, ' ')
+    .trim()
+    .slice(0, 300);
+  const code = String(error?.code || error?.name || 'FRAME_SAMPLE_ERROR');
+  return {
+    ...context,
+    code,
+    message: rawMessage || '未知错误',
+  };
+}
+
 async function localFile(file) {
   if (!file || typeof file !== 'string' || /^(?:[a-z]+:\/\/|[\\/]{2})/i.test(file)) return false;
   const stat = await fs.lstat(file).catch(() => null);
@@ -267,6 +281,8 @@ async function sampleOnlineFrames(online, track, {
   maxChangedCells,
   lectureId,
   onSampled,
+  onWarning,
+  warnings,
 }) {
   const effectiveMax = Math.max(1, Math.min(Number(maxFrames) || onlineMaxFrames, Number(onlineMaxFrames) || DEFAULT_ONLINE_MAX_FRAMES));
   const totalDuration = online.totalDuration || 2700;
@@ -316,6 +332,15 @@ async function sampleOnlineFrames(online, track, {
         signal?.throwIfAborted();
         if (error.name === 'AbortError') throw error;
         await fs.unlink(outPath).catch(() => {});
+        const warning = sanitizeErrorDiagnostic(error, {
+          stage: 'sampleOnlineFrames',
+          lectureId: lectureId || null,
+          track: track || null,
+          mode: 'online-range',
+          timeSec,
+        });
+        if (Array.isArray(warnings)) warnings.push(warning);
+        try { onWarning?.(warning); } catch { /* ignore hook errors */ }
         return null;
       }
     },
@@ -361,6 +386,8 @@ async function sampleFrames(input, track, {
   maxChangedCells,
   lectureId,
   onSampled,
+  onWarning,
+  warnings,
 } = {}) {
   if (!cacheDir || !input) return [];
   const online = await resolveOnlineTimeline(input, duration);
@@ -377,6 +404,8 @@ async function sampleFrames(input, track, {
       maxChangedCells,
       lectureId,
       onSampled,
+      onWarning,
+      warnings,
     });
   }
   const file = typeof input === 'string' ? input : input?.filePath || input?.path;
@@ -432,6 +461,14 @@ async function sampleFrames(input, track, {
   } catch (error) {
     signal?.throwIfAborted();
     if (error.name === 'AbortError') throw error;
+    const warning = sanitizeErrorDiagnostic(error, {
+      stage: 'sampleFrames',
+      lectureId: lectureId || null,
+      track: track || null,
+      mode: 'local',
+    });
+    if (Array.isArray(warnings)) warnings.push(warning);
+    try { onWarning?.(warning); } catch { /* ignore hook errors */ }
     return [];
   }
 }
@@ -448,6 +485,8 @@ async function collectVisualEvidence(lectures, {
   diffPixelThreshold,
   maxChangedCells,
   onSampled,
+  onWarning,
+  warnings,
 } = {}) {
   const evidence = [];
   for (const [index, lecture] of lectures.entries()) {
@@ -509,6 +548,8 @@ async function collectVisualEvidence(lectures, {
           maxChangedCells,
           lectureId,
           onSampled,
+          onWarning,
+          warnings,
           duration: result.meta?.duration || tracks[track]?.duration || lecture.duration || lecture.Duration,
         });
         for (const frame of extracted) await add(frame);
