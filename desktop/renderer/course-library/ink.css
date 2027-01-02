@@ -785,7 +785,8 @@ main > div {
   border-radius: 5px;
   overflow: hidden;
 }
-.track i {
+.track i,
+.track .fill {
   display: block;
   height: 100%;
   border-radius: inherit;
@@ -2818,6 +2819,10 @@ aside {
   background: var(--tint);
   color: var(--accent);
 }
+.statusDot.tr {
+  background: var(--soft);
+  color: var(--sub);
+}
 
 /* ===== 任务与缓存页面 (#/tasks) ===== */
 .tasksPage .toolbar {
@@ -3040,6 +3045,18 @@ aside {
 .stateChip.blocked_auth {
   background: #cd48461c;
   color: #cd4846;
+}
+.stateChip.warn,
+.stateChip.retry_wait,
+.stateChip.interrupted {
+  background: #c5821420;
+  color: #a66906;
+}
+:root[data-theme='dark'] .stateChip.warn,
+:root[data-theme='dark'] .stateChip.retry_wait,
+:root[data-theme='dark'] .stateChip.interrupted {
+  background: #e2a43b24;
+  color: #f0b956;
 }
 .stateChip.mini {
   font-size: 10px;
@@ -3658,7 +3675,9 @@ aside {
   min-width: 0;
 }
 .fieldCol.span2,
-.presetRow.span2 {
+.presetRow.span2,
+.asrReadinessRow.span2,
+.visionWarnHint.span2 {
   grid-column: 1 / -1;
 }
 .fieldTextarea {
@@ -4816,4 +4835,265 @@ aside {
   .campusTitle h1 { width: 100%; }
   .campusTitle .push { display: none; }
   .screen .viewModes button { padding: 4px 6px; font-size: 11px; }
+}
+
+/* ----- Phase D: AI Status, Progress & Constraint Transparency ----- */
+.sectionHeadActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.campusJobTitleRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.campusJobSub {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--sub);
+}
+.pipeMiniBar {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 84px;
+}
+.pipeMiniBar .track {
+  width: 52px;
+  height: 4px;
+}
+.pipeMeta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  color: var(--sub);
+}
+.modalConstraintBox {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--faint);
+  font-size: 12px;
+  color: var(--sub);
+  line-height: 1.5;
+}
+.modalConstraintRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.modalConstraintBox.warn {
+  background: #c5821414;
+  border-color: #c5821444;
+  color: #8c5604;
+}
+:root[data-theme='dark'] .modalConstraintBox.warn {
+  background: #e2a43b1c;
+  border-color: #e2a43b44;
+  color: #f0b956;
+}
+.wbDegradeBanner {
+  margin-bottom: 14px;
+  background: #c5821414;
+  border-color: #c5821444;
+}
+.wbDegradeBanner .bannerIcon {
+  color: #a66906;
+}
+:root[data-theme='dark'] .wbDegradeBanner {
+  background: #e2a43b1c;
+  border-color: #e2a43b44;
+}
+:root[data-theme='dark'] .wbDegradeBanner .bannerIcon {
+  color: #f0b956;
+}
+.wbErrorCard {
+  margin-bottom: 14px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1px solid #cd484644;
+  background: #cd484610;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.wbErrorCard > .glyph {
+  width: 20px;
+  height: 20px;
+  color: #cd4846;
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+.wbErrorCopy {
+  flex: 1;
+  min-width: 200px;
+}
+.wbErrorCopy b {
+  display: block;
+  font-size: 14px;
+  color: var(--ink);
+}
+.wbErrorCopy p {
+  margin-top: 4px;
+  font-size: 13px;
+  color: #cd4846;
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+.wbErrorActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.wbProgressBadges {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.trMoreBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  margin-top: 8px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--faint);
+  font-size: 12px;
+  color: var(--sub);
+  flex-wrap: wrap;
+}
+.trMoreBtns {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.qaExtractiveBadge {
+  margin-bottom: 8px;
+}
+.synthWrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.scopeForm .synthWrap {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+.scopeForm .synthWrap .inkPill {
+  width: 100%;
+}
+.synthExecBadge {
+  font-size: 11px;
+  color: var(--sub);
+}
+.vaultErrorBanner {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid #cd484644;
+  background: #cd484612;
+  font-size: 12px;
+  color: #cd4846;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.vaultErrorBanner b {
+  font-size: 12px;
+  color: #cd4846;
+}
+.vaultErrorBanner small {
+  color: var(--text);
+  font-size: 11px;
+  line-height: 1.45;
+}
+.vaultErrorActions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.vaultFallbackBanner {
+  margin: 12px 0 14px;
+  background: #c5821414;
+  border-color: #c5821444;
+}
+.vaultFallbackBanner .bannerIcon {
+  color: #a66906;
+}
+:root[data-theme='dark'] .vaultFallbackBanner {
+  background: #e2a43b1c;
+  border-color: #e2a43b44;
+}
+:root[data-theme='dark'] .vaultFallbackBanner .bannerIcon {
+  color: #f0b956;
+}
+.vaultDocMeta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.fieldHint {
+  font-size: 11px;
+  color: var(--sub);
+  line-height: 1.45;
+}
+.execModeRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.asrReadinessRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--faint);
+  font-size: 12px;
+  color: var(--sub);
+}
+.visionWarnHint {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid #c5821444;
+  background: #c5821414;
+  font-size: 12px;
+  color: #8c5604;
+  line-height: 1.45;
+}
+:root[data-theme='dark'] .visionWarnHint {
+  background: #e2a43b1c;
+  border-color: #e2a43b44;
+  color: #f0b956;
+}
+.visionWarnHint .glyph {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
 }

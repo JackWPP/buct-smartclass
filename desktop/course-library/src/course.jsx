@@ -77,6 +77,8 @@ import {
   time,
   formatDuration,
   formatBytes,
+  formatShortTime,
+  FALLBACK_EXECUTION_REASONS,
   Pop,
   Choice,
   Star,
@@ -131,6 +133,80 @@ const TASK_STATE_LABELS = {
   cancelled: '已取消',
 }
 
+const CAMPUS_JOB_LABELS = {
+  queued: '排队中',
+  running: '处理中',
+  complete: '已完成',
+  failed: '失败',
+  cancelled: '已取消',
+  interrupted: '已中断',
+}
+
+const CAMPUS_STAGE_LABELS = {
+  'waiting-session': '等待校园端重新扫码',
+  'waiting-network': '校园端网络重试中',
+  reconnecting: '正在重连校园主机',
+  syncing: '正在同步成果到本机',
+  'import-error': '本机保存失败，可重试同步',
+  cancelling: '正在取消',
+  frames: '抽取关键画面',
+  audio: '提取音频',
+  transcribe: '语音转写中',
+  vision: '画面理解中',
+  summarize: '生成摘要中',
+  synthesize: '综合知识库中',
+  knowledge: '知识库整理中',
+  loading: '准备资料中',
+  complete: '成果已保存到本机',
+}
+
+const PI_TOOL_LABELS = {
+  list_bundle_lectures: '列出课程与证据',
+  read_transcript_outline: '浏览转写大纲',
+  read_transcript_slice: '阅读逐字稿',
+  search_bundle_transcripts: '检索课堂关键词',
+  list_visual_evidence: '查看课件与板书',
+  inspect_visual_frame: '识别关键画面',
+  read_student_notes: '读取个人笔记',
+  capture_video_frame: '动态截取板书/课件',
+  write_knowledge_section: '撰写知识章节',
+  finalize_knowledge_doc: '整理最终讲义',
+}
+
+const PI_PHASE_LABELS = {
+  loading: '加载课程证据',
+  visual_sampled: '采样关键画面',
+  mode_fallback: '切换兼容模式',
+  truncation_retry: '输出截断重试',
+  empty_retry: '空响应重试',
+  plain_text_retry: '引导工具调用',
+  checkpoint: '已保存断点',
+  complete: '正在存档…',
+  error: '整理本地摘录…',
+  cancelling: '正在取消…',
+}
+
+function formatKnowledgeProgress(payload = {}) {
+  const { phase, turn, maxTurns, name, detail } = payload
+  const turnText = turn ? `第 ${turn}/${maxTurns || 32} 轮` : ''
+  let phaseText = ''
+  if (phase === 'tool_call') phaseText = PI_TOOL_LABELS[name] || name || '调用工具'
+  else phaseText = PI_PHASE_LABELS[phase] || (detail ? String(detail) : '')
+  return [turnText, phaseText].filter(Boolean).join(' · ') || '读取证据中…'
+}
+
+function formatRetryWait(nextRetryAt) {
+  if (!nextRetryAt) return ''
+  const ts = typeof nextRetryAt === 'number' ? nextRetryAt : Date.parse(nextRetryAt)
+  if (!Number.isFinite(ts)) return ''
+  const diffSec = Math.ceil((ts - Date.now()) / 1000)
+  if (diffSec > 0 && diffSec <= 3600) {
+    return diffSec >= 60 ? `约 ${Math.ceil(diffSec / 60)} 分钟后重试` : `约 ${diffSec}s 后重试`
+  }
+  const formatted = formatShortTime(ts)
+  return formatted ? `${formatted} 重试` : ''
+}
+
 function isTaskActive(state) {
   return ['queued', 'preparing', 'downloading', 'merging', 'running', 'retry_wait'].includes(state)
 }
@@ -147,6 +223,7 @@ function App({ initial, snapshot, account, online, refresh, initialTheme, explic
     [hideSecureWarn, setHideSecureWarn] = useState(false),
     [secureStorageUpdate, setSecureStorageUpdate] = useState(null),
     [jobs, setJobs] = useState({}),
+    [knowledgeErrors, setKnowledgeErrors] = useState({}),
     [knowledgeVersion, bumpKnowledge] = useState(0),
     [terms, setTerms] = useState([]),
     [path, pathTo] = useState(route),
@@ -158,8 +235,14 @@ function App({ initial, snapshot, account, online, refresh, initialTheme, explic
     [downloads, setDownloads] = useState([]),
     [cacheTasks, setCacheTasks] = useState([]),
     [pipelineJobs, setPipelineJobs] = useState([]),
+    [campusJobs, setCampusJobs] = useState([]),
+    [relayState, setRelayState] = useState(null),
+    [aiExecution, setAiExecution] = useState('local'),
+    [asrDownloading, setAsrDownloading] = useState({ sensevoice: false, tinyasr: false }),
     [storage, setStorage] = useState(initial.state.storage || null),
     [summaryMap, setSummaryMap] = useState(() => Object.create(null)),
+    [summaryLectureIds, setSummaryLectureIds] = useState(() => new Set((initial.snapshot?.summaryLectureIds || []).map(String))),
+    [transcriptLectureIds, setTranscriptLectureIds] = useState(() => new Set((initial.snapshot?.transcriptLectureIds || []).map(String))),
     [webvpn, setWebvpn] = useState(null),
     [settingsTab, setSettingsTab] = useState('general'),
     [settingsReturn, setSettingsReturn] = useState(''),
@@ -185,6 +268,12 @@ function App({ initial, snapshot, account, online, refresh, initialTheme, explic
     const next = adapt(snapshot)
     set(old => ({ ...old, ...next }))
     setStorage(next.storage)
+    if (Array.isArray(snapshot?.summaryLectureIds)) {
+      setSummaryLectureIds((old) => new Set([...old, ...snapshot.summaryLectureIds.map(String)]))
+    }
+    if (Array.isArray(snapshot?.transcriptLectureIds)) {
+      setTranscriptLectureIds((old) => new Set([...old, ...snapshot.transcriptLectureIds.map(String)]))
+    }
   }, [snapshot, playing])
   useEffect(() => { set(old => ({ ...old, online, account })) }, [online, account])
   useEffect(() => api?.onSecureStorageUpdate?.(({ available }) => setSecureStorageUpdate(available)), [])
@@ -197,12 +286,30 @@ function App({ initial, snapshot, account, online, refresh, initialTheme, explic
     }).catch(() => {})
     return () => { active = false }
   }, [online])
+
+  const globalSummaryBusy = useMemo(() => {
+    for (const [activeId, entry] of Object.entries(summaryMap)) {
+      if (entry && !['done', 'error', 'cancelled'].includes(entry.status)) {
+        const loc = findLectureLocation(activeId)
+        const activeTitle = entry.title || (loc ? `${loc.c.name} · ${loc.lesson.title}` : '')
+        return { activeId, activeTitle, execution: entry.execution || 'local' }
+      }
+    }
+    return null
+  }, [summaryMap])
+
   const activeTasks = useMemo(() => {
     const dl = downloads.filter((t) => isTaskActive(t?.state)).length
     const ca = cacheTasks.filter((t) => isTaskActive(t?.state)).length
     const pl = pipelineJobs.filter((j) => ['queued', 'running'].includes(j?.status)).length
-    return dl + ca + pl
-  }, [downloads, cacheTasks, pipelineJobs])
+    const cj = campusJobs.filter((j) => ['queued', 'running'].includes(j?.state)).length
+    const sumActive = Object.values(summaryMap).filter(
+      (entry) => entry && !['done', 'error', 'cancelled'].includes(entry.status) && !entry.remoteJobId,
+    ).length
+    const piActive = Object.keys(jobs).length
+    const asrActive = (asrDownloading.sensevoice ? 1 : 0) + (asrDownloading.tinyasr ? 1 : 0)
+    return dl + ca + pl + cj + sumActive + piActive + asrActive
+  }, [downloads, cacheTasks, pipelineJobs, campusJobs, summaryMap, jobs, asrDownloading])
 
   const update = useCallback(
     (change) => set((old) => ({ ...old, ...(typeof change === 'function' ? change(old) : change) })),
@@ -270,6 +377,115 @@ function App({ initial, snapshot, account, online, refresh, initialTheme, explic
     }
   }, [])
 
+  const applyCampusJobs = useCallback((list) => {
+    if (!Array.isArray(list)) return
+    setCampusJobs(list)
+    setSummaryMap((old) => {
+      let changed = false
+      const next = { ...old }
+      for (const job of list) {
+        if (!job || (job.kind !== 'summarize' && job.kind !== 'transcribe')) continue
+        const ids = Array.isArray(job.lectureIds) ? job.lectureIds.map(String) : []
+        const isRunning = ['queued', 'running'].includes(job.state)
+        for (const lecId of ids) {
+          const prev = next[lecId]
+          if (isRunning) {
+            if (prev && prev.execution === 'local' && !['done', 'error', 'cancelled'].includes(prev.status)) continue
+            const stageMsg = CAMPUS_STAGE_LABELS[job.stage] || CAMPUS_JOB_LABELS[job.state] || '校园主机处理中…'
+            next[lecId] = {
+              ...(prev?.remoteJobId === job.id ? prev : {}),
+              newId: lecId,
+              status: 'running',
+              execution: 'campus',
+              kind: job.kind,
+              phase: job.stage || job.state || 'loading',
+              progress: Number(job.progress) || 0,
+              message: stageMsg,
+              startedAt: prev?.remoteJobId === job.id && prev.startedAt
+                ? prev.startedAt
+                : (job.createdAt ? Date.parse(job.createdAt) || Date.now() : Date.now()),
+              remoteJobId: job.id,
+            }
+            changed = true
+          } else if (prev?.remoteJobId === job.id && !['done', 'error', 'cancelled'].includes(prev.status)) {
+            if (job.state === 'complete') {
+              next[lecId] = { ...prev, status: 'done', progress: 1, phase: 'complete', message: '成果已保存到本机' }
+              if (job.kind !== 'transcribe') {
+                setSummaryLectureIds((sOld) => (sOld.has(lecId) ? sOld : new Set([...sOld, lecId])))
+              }
+              setTranscriptLectureIds((tOld) => (tOld.has(lecId) ? tOld : new Set([...tOld, lecId])))
+            } else if (job.state === 'cancelled') {
+              next[lecId] = { ...prev, status: 'cancelled', phase: 'cancelled', message: '已取消' }
+            } else {
+              const errText = job.error || CAMPUS_JOB_LABELS[job.state] || '校园主机任务失败'
+              next[lecId] = { ...prev, status: 'error', error: errText, message: errText, phase: 'error', at: Date.now() }
+            }
+            changed = true
+          }
+        }
+      }
+      return changed ? next : old
+    })
+  }, [])
+
+  const refreshCampusJobs = useCallback(async () => {
+    if (!api?.listCampusAiJobs) return
+    try {
+      const next = await api.listCampusAiJobs()
+      applyCampusJobs(next)
+    } catch {
+      // ignore
+    }
+  }, [applyCampusJobs])
+
+  const clearKnowledgeError = useCallback((job) => {
+    if (!job) return
+    setKnowledgeErrors((old) => {
+      if (!old[job]) return old
+      const next = { ...old }
+      delete next[job]
+      return next
+    })
+  }, [])
+
+  const markLectureGuide = useCallback((lecId, hasGuideFlag, hasTranscriptFlag) => {
+    const id = String(lecId || '')
+    if (!id) return
+    if (hasGuideFlag) {
+      setSummaryLectureIds((old) => (old.has(id) ? old : new Set([...old, id])))
+    }
+    if (hasTranscriptFlag) {
+      setTranscriptLectureIds((old) => (old.has(id) ? old : new Set([...old, id])))
+    }
+  }, [])
+
+  const setSummaryEntryState = useCallback((lecId, patch) => {
+    const id = String(lecId || '')
+    if (!id) return
+    setSummaryMap((old) => ({
+      ...old,
+      [id]: { ...(old[id] || {}), newId: id, ...patch },
+    }))
+  }, [])
+
+  const setSummaryEntryError = useCallback((lecId, errMsg) => {
+    const id = String(lecId || '')
+    if (!id) return
+    const text = String(errMsg || '生成摘要失败')
+    setSummaryMap((old) => ({
+      ...old,
+      [id]: {
+        ...(old[id] || {}),
+        newId: id,
+        status: 'error',
+        error: text,
+        message: text,
+        phase: 'error',
+        at: Date.now(),
+      },
+    }))
+  }, [])
+
   const openSettings = useCallback((tab = 'general', returnPanel = '') => {
     setSettingsTab(tab)
     setSettingsReturn(returnPanel)
@@ -282,6 +498,47 @@ function App({ initial, snapshot, account, online, refresh, initialTheme, explic
     refreshStorage()
     refreshWebVpn()
     refreshLectureFavs()
+    refreshCampusJobs()
+    api?.campusRelayStatus?.().then((st) => st && setRelayState(st)).catch(() => {})
+    api?.getSettings?.().then((st) => st?.aiExecution && setAiExecution(st.aiExecution)).catch(() => {})
+    api?.getSenseVoiceModelStatus?.().then((st) => {
+      if (st) setAsrDownloading((old) => ({ ...old, sensevoice: st.status === 'downloading' }))
+    }).catch(() => {})
+    api?.getTinyAsrModelStatus?.().then((st) => {
+      if (st) setAsrDownloading((old) => ({ ...old, tinyasr: st.status === 'downloading' }))
+    }).catch(() => {})
+    api?.getAiRuntimeStatus?.().then((rt) => {
+      if (!rt) return
+      if (rt.summaryActiveId) {
+        const activeId = String(rt.summaryActiveId)
+        setSummaryMap((old) => {
+          if (old[activeId] && !['done', 'error', 'cancelled'].includes(old[activeId].status)) return old
+          return {
+            ...old,
+            [activeId]: {
+              newId: activeId,
+              title: rt.summaryActiveTitle || '',
+              status: 'running',
+              execution: 'local',
+              phase: 'running',
+              progress: 0,
+              message: '正在免下载流式处理音视频…',
+              startedAt: Date.now(),
+            },
+          }
+        })
+      }
+      if (Array.isArray(rt.synthesisJobs) && rt.synthesisJobs.length) {
+        setJobs((old) => {
+          const next = { ...old }
+          for (const item of rt.synthesisJobs) {
+            const key = typeof item === 'string' ? item : item?.job
+            if (key && !next[key]) next[key] = '整理中…'
+          }
+          return next
+        })
+      }
+    }).catch(() => {})
     const unsubs = []
     if (api?.onDownloadsUpdate) {
       unsubs.push(api.onDownloadsUpdate((list) => {
@@ -291,6 +548,21 @@ function App({ initial, snapshot, account, online, refresh, initialTheme, explic
     if (api?.onCacheUpdate) {
       unsubs.push(api.onCacheUpdate((list) => {
         if (Array.isArray(list)) setCacheTasks(list)
+      }))
+    }
+    if (api?.onCampusAiUpdate) {
+      unsubs.push(api.onCampusAiUpdate(() => {
+        refreshCampusJobs()
+      }))
+    }
+    if (api?.onSenseVoiceModelUpdate) {
+      unsubs.push(api.onSenseVoiceModelUpdate((p) => {
+        setAsrDownloading((old) => ({ ...old, sensevoice: p?.status === 'downloading' }))
+      }))
+    }
+    if (api?.onTinyAsrModelUpdate) {
+      unsubs.push(api.onTinyAsrModelUpdate((p) => {
+        setAsrDownloading((old) => ({ ...old, tinyasr: p?.status === 'downloading' }))
       }))
     }
     if (api?.onPipelineUpdate) {
@@ -313,19 +585,54 @@ function App({ initial, snapshot, account, online, refresh, initialTheme, explic
       unsubs.push(() => clearTimeout(mediaTimer))
     }
     if (api?.onKnowledgeUpdate) {
-      unsubs.push(api.onKnowledgeUpdate(({ job, phase, turn, engine }) => {
-        const done = phase === 'saved' || phase === 'failed'
-        setJobs(old => {
+      unsubs.push(api.onKnowledgeUpdate((payload = {}) => {
+        const { job, phase, engine, error, code, resumable, preservedExisting, detail } = payload
+        if (!job) return
+        const done = phase === 'saved' || phase === 'failed' || phase === 'cancelled'
+        setJobs((old) => {
           const next = { ...old }
           if (done) delete next[job]
-          else if (phase === 'error') next[job] = '整理本地摘录…'
-          else if (phase === 'complete') next[job] = '正在存档…'
-          else next[job] = turn ? '整理中 · 第 ' + turn + ' 轮' : '读取证据中…'
+          else next[job] = formatKnowledgeProgress(payload)
           return next
         })
+        if (!done) {
+          setKnowledgeErrors((old) => {
+            if (!old[job]) return old
+            const next = { ...old }
+            delete next[job]
+            return next
+          })
+        }
         if (phase === 'saved') {
-          bumpKnowledge(v => v + 1)
+          setKnowledgeErrors((old) => {
+            if (!old[job]) return old
+            const next = { ...old }
+            delete next[job]
+            return next
+          })
+          bumpKnowledge((v) => v + 1)
           notify(engine === 'pi-agent' ? 'PI 总结已存入知识库' : '模型未完成总结，已保存本地摘录')
+        } else if (phase === 'failed') {
+          const message = apiErrorText(error || detail, '知识库整理失败')
+          setKnowledgeErrors((old) => ({
+            ...old,
+            [job]: {
+              message,
+              code: code || '',
+              resumable: Boolean(resumable),
+              preservedExisting: Boolean(preservedExisting),
+              detail: detail ? String(detail) : '',
+            },
+          }))
+          notify(preservedExisting ? `整理失败（已保留原有完整讲义）：${message}` : `知识库整理失败：${message}`)
+        } else if (phase === 'cancelled') {
+          setKnowledgeErrors((old) => {
+            if (!old[job]) return old
+            const next = { ...old }
+            delete next[job]
+            return next
+          })
+          notify('已取消知识库整理')
         }
       }))
     }
@@ -333,7 +640,35 @@ function App({ initial, snapshot, account, online, refresh, initialTheme, explic
       unsubs.push(api.onSummaryUpdate((payload) => {
         const id = String(payload?.newId || '')
         if (!id) return
-        setSummaryMap((old) => ({ ...old, [id]: payload }))
+        setSummaryMap((old) => {
+          const prev = old[id]
+          if (payload.status === 'error') {
+            const errText = payload.error || payload.message || '生成摘要失败'
+            return {
+              ...old,
+              [id]: {
+                ...(prev || {}),
+                ...payload,
+                status: 'error',
+                error: errText,
+                message: payload.message || errText,
+                phase: 'error',
+                at: Date.now(),
+              },
+            }
+          }
+          const startedAt = payload.startedAt || (prev && !['done', 'error', 'cancelled'].includes(prev.status) ? prev.startedAt : Date.now())
+          return {
+            ...old,
+            [id]: { ...payload, startedAt },
+          }
+        })
+        if (payload.status === 'done') {
+          setTranscriptLectureIds((old) => (old.has(id) ? old : new Set([...old, id])))
+          if (payload.kind !== 'transcribe') {
+            setSummaryLectureIds((old) => (old.has(id) ? old : new Set([...old, id])))
+          }
+        }
       }))
     }
     if (api?.onAuthRequired) {
@@ -361,7 +696,7 @@ function App({ initial, snapshot, account, online, refresh, initialTheme, explic
         try { off?.() } catch { /* ignore */ }
       }
     }
-  }, [refreshDownloads, refreshPipeline, refreshStorage, refreshWebVpn, refreshLectureFavs])
+  }, [refreshDownloads, refreshPipeline, refreshStorage, refreshWebVpn, refreshLectureFavs, refreshCampusJobs])
 
   useEffect(() => {
     try {
@@ -394,9 +729,10 @@ function App({ initial, snapshot, account, online, refresh, initialTheme, explic
     if (expired) update({ account: null, online: false })
     else if (user) update({ account: userName(user) })
   }), [])
-  useEffect(() => api?.onCampusRelayState?.(({ shared, connected, user }) => {
-    if (!shared || !connected) return
-    update({ account: userName(user) || null, ...(!user ? { online: false } : {}) })
+  useEffect(() => api?.onCampusRelayState?.((next) => {
+    setRelayState((old) => ({ ...(old || {}), ...(next || {}) }))
+    if (!next?.shared || !next?.connected) return
+    update({ account: userName(next.user) || null, ...(!next.user ? { online: false } : {}) })
   }), [])
 
   async function sync() {
@@ -559,8 +895,11 @@ function App({ initial, snapshot, account, online, refresh, initialTheme, explic
         value={{
           state,
           jobs,
+          knowledgeErrors,
+          clearKnowledgeError,
           terms,
           knowledgeVersion,
+          bumpKnowledge,
           update,
           setTheme,
           page,
@@ -583,9 +922,20 @@ function App({ initial, snapshot, account, online, refresh, initialTheme, explic
           downloads,
           cacheTasks,
           pipelineJobs,
+          campusJobs,
+          refreshCampusJobs,
+          relayState,
+          aiExecution,
+          setAiExecution,
           storage,
           activeTasks,
           summaryMap,
+          globalSummaryBusy,
+          summaryLectureIds,
+          transcriptLectureIds,
+          markLectureGuide,
+          setSummaryEntryState,
+          setSummaryEntryError,
           refreshStorage,
           refreshPipeline,
           refreshDownloads,
@@ -756,6 +1106,13 @@ function Player({ c, i }) {
     panelTo,
     notify,
     summaryMap,
+    globalSummaryBusy,
+    summaryLectureIds,
+    transcriptLectureIds,
+    markLectureGuide,
+    setSummaryEntryState,
+    setSummaryEntryError,
+    aiExecution,
     terms,
     refreshPipeline,
     openSettings,
@@ -827,13 +1184,16 @@ function Player({ c, i }) {
     try {
       const saved = await api.getSummary(lectureId)
       if (signalRef?.stopped) return
-      if (saved && (saved.overview || saved.sections?.length || saved.transcript?.segments?.length)) {
+      const hasGuideFlag = Boolean(saved && (saved.overview || saved.sections?.length))
+      const hasTranscriptFlag = Boolean(saved?.transcript?.segments?.length || saved?.transcript?.chunks?.length)
+      if (hasGuideFlag || hasTranscriptFlag) {
         setSummary(saved)
+        markLectureGuide?.(lectureId, hasGuideFlag, hasTranscriptFlag)
       }
     } catch {
       // no saved summary yet
     }
-  }, [lectureId])
+  }, [lectureId, markLectureGuide])
 
   useEffect(() => {
     const signalRef = { stopped: false }
@@ -865,16 +1225,39 @@ function Player({ c, i }) {
   async function triggerAiGuide(force = false) {
     if (!lectureId || !api?.generateSummary || guideBusy) return
     setGuideBusy(true)
+    setSummaryEntryState?.(lectureId, {
+      status: 'running',
+      execution: aiExecution === 'campus' ? 'campus' : 'local',
+      phase: 'loading',
+      progress: 0,
+      message: '正在启动 AI 转写与总结…',
+      error: '',
+      startedAt: Date.now(),
+    })
     try {
       const queued = await api.generateSummary(lectureId, Boolean(force), root.current?.assetKey || null, {
         trackId: root.current?.trackId || null,
         viewSessionId: root.current?.viewSessionId || null,
         streamNoCache: true,
       })
-      notify(queued?.remoteJob ? '已提交给校园主机，可在任务与缓存查看进度' : '已开始免下载流式转写与总结')
+      if (queued?.execution) {
+        setSummaryEntryState?.(lectureId, {
+          execution: queued.execution,
+          ...(queued.remoteJob?.id ? { remoteJobId: queued.remoteJob.id } : {}),
+        })
+      }
+      if (queued?.fallbackReason) {
+        notify(FALLBACK_EXECUTION_REASONS[queued.fallbackReason] || '校园主机不可用，已在本机开始处理')
+      } else {
+        notify(queued?.remoteJob || queued?.execution === 'campus'
+          ? '已提交给校园主机，可在任务与缓存查看进度'
+          : '已开始免下载流式转写与总结')
+      }
     } catch (error) {
+      const msg = apiErrorText(error, '无法启动 AI 总结')
       setGuideBusy(false)
-      notify(apiErrorText(error, '无法启动 AI 总结'))
+      setSummaryEntryError?.(lectureId, msg)
+      notify(msg)
     }
   }
 
@@ -901,7 +1284,7 @@ function Player({ c, i }) {
     if (!api?.enqueuePipelineJob || !sess?.lectures?.length) return
     const isAi = modeType === 'ai'
     try {
-      await api.enqueuePipelineJob({
+      const result = await api.enqueuePipelineJob({
         name: `${c.name} · ${sess.label}（${isAi ? '转写总结' : '下载'}）`,
         scope: 'session',
         scopeMeta: {
@@ -914,7 +1297,11 @@ function Player({ c, i }) {
         options: isAi ? { streamNoCache: true, trackMode: 'auto', mode: 'auto' } : { trackMode: 'auto', mode: 'auto' },
       })
       refreshPipeline?.()
-      notify(isAi ? `已加入免下载转写总结（${sess.lectureCount} 课时）` : `已加入下载队列（${sess.lectureCount} 课时）`)
+      if (result?.fallbackReason) {
+        notify(FALLBACK_EXECUTION_REASONS[result.fallbackReason] || `已回退在本机加入队列（${sess.lectureCount} 课时）`)
+      } else {
+        notify(isAi ? `已加入免下载转写总结（${sess.lectureCount} 课时）` : `已加入下载队列（${sess.lectureCount} 课时）`)
+      }
     } catch (error) {
       notify(apiErrorText(error, '加入任务队列失败'))
     }
@@ -1075,6 +1462,7 @@ function Player({ c, i }) {
             summary={summary}
             summaryBusy={guideBusy}
             summaryLive={liveSummary}
+            globalSummaryBusy={globalSummaryBusy}
             onGenerateSummary={triggerAiGuide}
             onCancelSummary={cancelAiGuide}
             onOpenSettings={() => openSettings?.('ai')}
@@ -1170,7 +1558,8 @@ function Player({ c, i }) {
                               const k = getID(c, j),
                                 a = s.logs[k]?.at || 0,
                                 finished = a >= 1 || s.logs[k]?.finished,
-                                hasSum = summaryMap?.[l.id]?.status === 'done'
+                                hasSum = summaryLectureIds.has(l.id) || (summaryMap?.[l.id]?.status === 'done' && summaryMap?.[l.id]?.kind !== 'transcribe'),
+                                hasTr = !hasSum && (transcriptLectureIds.has(l.id) || (summaryMap?.[l.id]?.status === 'done' && summaryMap?.[l.id]?.kind === 'transcribe'))
                               return (
                                 <button
                                   className={'chapter ' + (j === i ? 'current' : '')}
@@ -1185,11 +1574,12 @@ function Player({ c, i }) {
                                       {time(durations[k] || l.seconds)}
                                       {a > 0 && a < 1 ? ' · 已看 ' + Math.floor(100 * a) + '%' : ''}
                                     </small>
-                                    {(l.local || l.cached || hasSum) && (
+                                    {(l.local || l.cached || hasSum || hasTr) && (
                                       <span className="lessonBadges">
                                         {l.local && <span className="statusDot local" title="已导出本地 MP4">本地</span>}
                                         {!l.local && l.cached && <span className="statusDot cached" title="已分块缓存">缓存</span>}
                                         {hasSum && <span className="statusDot sum" title="已有 AI 导读">导读</span>}
+                                        {hasTr && <span className="statusDot tr" title="已有语音转写">转写</span>}
                                       </span>
                                     )}
                                   </span>
@@ -1930,7 +2320,7 @@ function NotesPage() {
 }
 
 function PipelineModal({ close, onCreated }) {
-  const { notify } = useApp()
+  const { notify, aiExecution, relayState } = useApp()
   const [range, setRange] = useState(courses.length ? 'course' : 'all')
   const [courseKey, setCourseKey] = useState(courses[0]?.id || '')
   const [startDate, setStartDate] = useState('')
@@ -1946,6 +2336,13 @@ function PipelineModal({ close, onCreated }) {
   const [trackMode, setTrackMode] = useState('auto')
   const [releaseChunks, setReleaseChunks] = useState(false)
   const [submitting, setSubmitting] = useState(false)
+  const [runtimeInfo, setRuntimeInfo] = useState(null)
+
+  useEffect(() => {
+    let live = true
+    api?.getAiRuntimeStatus?.().then((rt) => { if (live && rt) setRuntimeInfo(rt) }).catch(() => {})
+    return () => { live = false }
+  }, [])
 
   const selectedSteps = Object.entries(steps)
     .filter(([, on]) => on)
@@ -1966,6 +2363,12 @@ function PipelineModal({ close, onCreated }) {
     }
     return picked.size
   }, [range, courseKey, startDate, endDate])
+
+  const concurrency = runtimeInfo?.pipelineConcurrency || { network: 1, local: 1, llm: 2 }
+  const maxAttempts = runtimeInfo?.pipelineMaxAttempts || 3
+  const campusLimit = runtimeInfo?.campusLectureLimit || 300
+  const useCampus = aiExecution === 'campus'
+  const relayDisconnected = useCampus && (relayState?.mode !== 'client' || !relayState?.connected || relayState?.reconnecting)
 
   function toggleStep(key) {
     setSteps((old) => ({ ...old, [key]: !old[key] }))
@@ -2003,7 +2406,11 @@ function PipelineModal({ close, onCreated }) {
           releaseChunksAfterExport: Boolean(releaseChunks),
         },
       })
-      notify(result?.queued ? `已提交给校园主机（${matchingCount} 课时）` : `已创建批量任务（${matchingCount} 课时）`)
+      if (result?.fallbackReason) {
+        notify(FALLBACK_EXECUTION_REASONS[result.fallbackReason] || `已回退在本机创建批量任务（${matchingCount} 课时）`)
+      } else {
+        notify(result?.queued ? `已提交给校园主机（${matchingCount} 课时）` : `已创建批量任务（${matchingCount} 课时）`)
+      }
       onCreated?.()
       close()
     } catch (error) {
@@ -2016,6 +2423,32 @@ function PipelineModal({ close, onCreated }) {
   return (
     <Modal title="新建批量任务" close={close} cls="pipelineModal">
       <form className="modalForm" onSubmit={submit}>
+        <div className="modalConstraintBox">
+          <div className="modalConstraintRow">
+            <span className={'stateChip ' + (useCampus ? (relayDisconnected ? 'warn' : 'completed') : '')}>
+              {useCampus ? '将在「校园主机」执行' : '将在「本机」执行'}
+            </span>
+            <small className="num">
+              并发：网络 {concurrency.network || 1} · 本地 {concurrency.local || 1} · 模型 {concurrency.llm || 2}；单步最多重试 {maxAttempts} 次；校园主机单次最多 {campusLimit} 讲
+            </small>
+          </div>
+        </div>
+        {relayDisconnected && (
+          <div className="modalConstraintBox warn" role="status">
+            <div className="modalConstraintRow">
+              <AlertCircle />
+              <span>当前 AI 执行位置为「校园主机」，但校园中转未连接或正在重连；纯 AI 任务可能无法提交，请在「偏好与设置 → 双机绑定」中检查连接。</span>
+            </div>
+          </div>
+        )}
+        {useCampus && matchingCount > campusLimit && (
+          <div className="modalConstraintBox warn" role="status">
+            <div className="modalConstraintRow">
+              <AlertCircle />
+              <span>当前匹配 {matchingCount} 讲，超出校园主机单次最多 {campusLimit} 讲的限制，请缩小范围后提交。</span>
+            </div>
+          </div>
+        )}
         <div className="formBlock">
           <label className="formLabel">处理范围</label>
           <div className="segRow">
@@ -2161,32 +2594,49 @@ function TasksPage() {
     downloads,
     cacheTasks,
     pipelineJobs,
+    campusJobs,
+    relayState,
     storage,
     notify,
     watch,
     refreshStorage,
     refreshPipeline,
     refreshDownloads,
+    refreshCampusJobs,
+    bumpKnowledge,
   } = useApp()
   const [creating, setCreating] = useState(false)
   const [cleaning, setCleaning] = useState(false)
+  const [syncingCampus, setSyncingCampus] = useState(false)
   const [expandedJob, setExpandedJob] = useState(null)
-  const [campusJobs, setCampusJobs] = useState([])
 
   useEffect(() => {
     refreshStorage()
     refreshPipeline()
     refreshDownloads()
-  }, [refreshStorage, refreshPipeline, refreshDownloads])
+    refreshCampusJobs()
+  }, [refreshStorage, refreshPipeline, refreshDownloads, refreshCampusJobs])
 
-  useEffect(() => {
-    if (!api?.listCampusAiJobs) return
-    let mounted = true
-    const refresh = () => api.listCampusAiJobs().then((jobs) => { if (mounted) setCampusJobs(jobs) }).catch(() => {})
-    refresh()
-    const off = api.onCampusAiUpdate?.(refresh)
-    return () => { mounted = false; off?.() }
-  }, [])
+  async function handleSyncCampusChanges() {
+    if (!api?.syncCampusAiChanges || syncingCampus) return
+    setSyncingCampus(true)
+    try {
+      const res = await api.syncCampusAiChanges()
+      const sumCnt = Number(res?.importedSummaries) || 0
+      const trCnt = Number(res?.importedTranscripts) || 0
+      const knCnt = Number(res?.importedKnowledge) || 0
+      const delCnt = Number(res?.appliedDeletes) || 0
+      if (knCnt > 0 || delCnt > 0) bumpKnowledge?.((v) => v + 1)
+      refreshCampusJobs()
+      refreshStorage()
+      const suffix = delCnt > 0 ? `，清理 ${delCnt} 项删除记录` : ''
+      notify(`已同步 ${sumCnt} 份摘要、${trCnt} 份转写、${knCnt} 份知识库${suffix}`)
+    } catch (error) {
+      notify(apiErrorText(error, '同步校园主机成果失败'))
+    } finally {
+      setSyncingCampus(false)
+    }
+  }
 
   const cache = storage?.cache || {}
   const releaseAfter = Boolean(storage?.releaseChunksAfterExport)
@@ -2311,6 +2761,7 @@ function TasksPage() {
               refreshStorage()
               refreshPipeline()
               refreshDownloads()
+              refreshCampusJobs()
               notify('已刷新状态')
             }}
           >
@@ -2324,33 +2775,84 @@ function TasksPage() {
         </div>
       </div>
 
-      {campusJobs.length > 0 && (
+      {(campusJobs.length > 0 || relayState?.mode === 'client') && (
         <section className="queueSection">
-          <div className="sectionHead"><h3>校园主机 AI 任务</h3></div>
-          <div className="taskList">
-            {campusJobs.map((job) => (
-              <article className="taskCard" key={job.id}>
-                <div className="taskMeta">
-                  <div>
-                    <b>{job.name}</b>
-                    <small>{job.error || (job.stage === 'syncing' ? '正在保存本机副本' :
-                      job.state === 'complete' ? '成果已保存' : job.stage === 'cancelling' ? '正在取消' :
-                        JOB_STATUS_LABELS[job.state] || job.state)}</small>
-                  </div>
-                  <span className="num">{Math.round((job.progress || 0) * 100)}%</span>
-                </div>
-                {(job.retryable || (['queued', 'running'].includes(job.state) && !['syncing', 'cancelling'].includes(job.stage))) && (
-                  <div className="taskActions">
-                    {job.retryable
-                      ? <button className="pillBtn mini" onClick={() => runAction(() => api.retryCampusAiImport(job.id))}>
-                        {job.state === 'complete' ? '重新同步成果' : '重试同步'}
-                      </button>
-                      : <button className="pillBtn mini" onClick={() => runAction(() => api.cancelCampusAiJob(job.id))}>取消</button>}
-                  </div>
-                )}
-              </article>
-            ))}
+          <div className="sectionHead">
+            <h3>校园主机 AI 任务</h3>
+            <div className="sectionHeadActions">
+              <small className="num">{campusJobs.length} 项</small>
+              {relayState?.mode === 'client' && api?.syncCampusAiChanges && (
+                <button
+                  type="button"
+                  className="pillBtn mini accent"
+                  disabled={syncingCampus}
+                  onClick={handleSyncCampusChanges}
+                >
+                  {syncingCampus ? <Loader2 className="spin" /> : <RefreshCw />}
+                  {syncingCampus ? '同步中…' : '同步主机成果'}
+                </button>
+              )}
+            </div>
           </div>
+          {!campusJobs.length ? (
+            <div className="inlineEmpty">
+              当前没有校园主机 AI 任务记录。可点击右上角「同步主机成果」拉取校园主机新生成的摘要、转写或知识库。
+            </div>
+          ) : (
+            <div className="taskList">
+              {campusJobs.map((job) => {
+                const pct = Math.round(Math.min(1, Math.max(0, Number(job.progress) || 0)) * 100)
+                const needsSync = job.state === 'complete' && (Boolean(job.retryable) || job.imported === false)
+                const stageText = job.error
+                  ? apiErrorText(job.error)
+                  : needsSync
+                    ? '校园端已生成，待同步到本机'
+                    : (CAMPUS_STAGE_LABELS[job.stage] || CAMPUS_JOB_LABELS[job.state] || job.state)
+                const chipCls = needsSync ? 'warn' : (job.state === 'complete' ? 'completed' : (job.state || 'queued'))
+                const chipLabel = needsSync ? '待同步' : (CAMPUS_JOB_LABELS[job.state] || job.state)
+                const lecCount = Number(job.lectureCount) || (Array.isArray(job.lectureIds) ? job.lectureIds.length : 0)
+                const titlePreview = Array.isArray(job.titles) && job.titles.length
+                  ? job.titles.slice(0, 2).join('、') + (job.titles.length > 2 ? ' 等' : '')
+                  : ''
+                return (
+                  <article className="taskCard" key={job.id}>
+                    <div className="taskMeta">
+                      <div>
+                        <div className="campusJobTitleRow">
+                          <b>{job.name || '校园主机 AI 任务'}</b>
+                          <span className="stepTag">{job.role === 'host' ? '对端提交' : '校园主机'}</span>
+                        </div>
+                        <small>{stageText}</small>
+                        {(lecCount > 0 || titlePreview) && (
+                          <span className="campusJobSub num">
+                            {lecCount > 0 ? `${lecCount} 讲` : ''}
+                            {lecCount > 0 && titlePreview ? ' · ' : ''}
+                            {titlePreview}
+                          </span>
+                        )}
+                      </div>
+                      <span className={'stateChip ' + chipCls}>{chipLabel}</span>
+                    </div>
+                    <div className="taskBar">
+                      <div className="track">
+                        <div className="fill" style={{ width: pct + '%' }} />
+                      </div>
+                      <small className="num">{pct}%</small>
+                    </div>
+                    {(job.retryable || needsSync || (['queued', 'running'].includes(job.state) && !['syncing', 'cancelling'].includes(job.stage))) && (
+                      <div className="taskActions">
+                        {(job.retryable || needsSync)
+                          ? <button className="pillBtn mini accent" onClick={() => runAction(() => api.retryCampusAiImport(job.id), '已触发成果同步')}>
+                            {job.state === 'complete' ? '立即同步到本机' : '重试同步'}
+                          </button>
+                          : <button className="pillBtn mini" onClick={() => runAction(() => api.cancelCampusAiJob(job.id), '已请求取消校园主机任务')}>取消</button>}
+                      </div>
+                    )}
+                  </article>
+                )
+              })}
+            </div>
+          )}
         </section>
       )}
       <section className="storageStrip" aria-label="磁盘占用与缓存设置">
@@ -2511,24 +3013,42 @@ function TasksPage() {
                     </div>
                     <small className="num">
                       {pct}% · 完成 {sum.completed || 0}/{sum.total || 0}
-                      {(sum.failed || 0) > 0 ? ` · 失败 ${sum.failed}` : ''}
                       {(sum.running || 0) > 0 ? ` · 运行 ${sum.running}` : ''}
+                      {(sum.retryWait || 0) > 0 ? ` · 等待重试 ${sum.retryWait}` : ''}
+                      {(sum.blockedAuth || 0) > 0 ? ` · 需重登 ${sum.blockedAuth}` : ''}
+                      {(sum.paused || 0) > 0 ? ` · 已暂停 ${sum.paused}` : ''}
+                      {(sum.failed || 0) > 0 ? ` · 失败 ${sum.failed}` : ''}
+                      {(sum.cancelled || 0) > 0 ? ` · 已取消 ${sum.cancelled}` : ''}
                     </small>
                   </div>
                   {open && items.length > 0 && (
                     <div className="pipelineItems">
-                      {items.map((item) => (
-                        <div className="pipeItem" key={item.id}>
-                          <span className="pipeItemTitle">{item.title || item.lectureId}</span>
-                          <small className="num">
-                            {item.date || ''} · {STEP_LABELS[item.currentStep] || item.currentStep || ''}
-                          </small>
-                          <span className={'stateChip mini ' + (item.status || 'queued')}>
-                            {JOB_STATUS_LABELS[item.status] || item.status}
-                          </span>
-                          {item.error && <span className="pipeErr">{apiErrorText(item.error)}</span>}
-                        </div>
-                      ))}
+                      {items.map((item) => {
+                        const itemPct = Math.round(Math.min(1, Math.max(0, Number(item.progress) || 0)) * 100)
+                        const attempts = Number(item.attempts || 0)
+                        const maxAttempts = Number(item.maxAttempts || job.maxAttempts || 3)
+                        const retryHint = item.status === 'retry_wait' ? formatRetryWait(item.nextRetryAt) : ''
+                        const errMsg = item.errorMessage || item.error
+                        return (
+                          <div className="pipeItem" key={item.id}>
+                            <span className="pipeItemTitle">{item.title || item.lectureId}</span>
+                            <span className="pipeMiniBar">
+                              <span className="track"><i style={{ width: itemPct + '%' }} /></span>
+                              <small className="num">{itemPct}%</small>
+                            </span>
+                            <span className="pipeMeta num">
+                              {item.date || ''}
+                              {item.currentStep ? `${item.date ? ' · ' : ''}${STEP_LABELS[item.currentStep] || item.currentStep}` : ''}
+                              {attempts > 0 ? ` · 尝试 ${attempts}/${maxAttempts}` : ''}
+                              {retryHint ? ` · ${retryHint}` : ''}
+                            </span>
+                            <span className={'stateChip mini ' + (item.status || 'queued')}>
+                              {JOB_STATUS_LABELS[item.status] || item.status}
+                            </span>
+                            {errMsg && <span className="pipeErr">{apiErrorText(errMsg)}</span>}
+                          </div>
+                        )
+                      })}
                     </div>
                   )}
                 </article>

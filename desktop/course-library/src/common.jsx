@@ -3,7 +3,25 @@ import { motion } from 'motion/react'
 import { Check, Bookmark, BookOpen, ArrowLeft, ArrowRight, X } from './icons.jsx'
 import * as Menu from '@radix-ui/react-dropdown-menu'
 import * as Dialog from '@radix-ui/react-dialog'
-export { ctx, useApp, progress, getID, pad, time, formatDuration, formatBytes, Pop, Choice, Star, Empty, Modal }
+export {
+  ctx,
+  useApp,
+  progress,
+  getID,
+  pad,
+  time,
+  formatDuration,
+  formatBytes,
+  formatElapsed,
+  formatShortTime,
+  FALLBACK_EXECUTION_REASONS,
+  formatFallbackReason,
+  Pop,
+  Choice,
+  Star,
+  Empty,
+  Modal,
+}
 const ctx = createContext(),
   useApp = () => useContext(ctx)
 const getID = (c, i) => c.tile + '-' + i,
@@ -32,6 +50,51 @@ function formatBytes(bytes) {
   }
   return (idx >= 2 ? v.toFixed(v >= 100 ? 0 : 1) : Math.round(v)) + ' ' + units[idx]
 }
+function formatElapsed(ms) {
+  const num = Number(ms)
+  if (!Number.isFinite(num) || num < 0) return ''
+  const totalSec = Math.max(0, Math.round(num / 1000))
+  if (totalSec < 60) return `${totalSec}s`
+  const m = Math.floor(totalSec / 60)
+  const s = totalSec % 60
+  if (m < 60) return s > 0 ? `${m}m ${s}s` : `${m}m`
+  const h = Math.floor(m / 60)
+  const remM = m % 60
+  return remM > 0 ? `${h}h ${remM}m` : `${h}h`
+}
+function formatShortTime(value) {
+  if (value == null || value === '') return ''
+  const ts = typeof value === 'number' ? value : Date.parse(value)
+  if (!Number.isFinite(ts)) return ''
+  const d = new Date(ts)
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+const FALLBACK_EXECUTION_REASONS = {
+  local_notes: '包含本机专属笔记，已自动在本机执行',
+  local_screenshots: '包含本机专属截图，已自动在本机执行',
+  campus_unavailable_input: '校园主机无法读取本机资料，已自动回退本机执行',
+}
+const KNOWLEDGE_FALLBACK_REASONS = {
+  no_model: '未配置可用的文本模型',
+  model_not_configured: '未配置可用的文本模型',
+  api_key_missing: '缺少文本模型 API Key',
+  timeout: '模型调用超时',
+  llm_error: '模型调用失败',
+  model_error: '模型调用失败',
+  empty_response: '模型返回空响应',
+  invalid_output: '模型输出未通过结构校验',
+  max_turns: '达到推理轮次上限',
+  cancelled: '任务已取消',
+  excerpt_fallback: '模型未完成总结，已保存本地摘录',
+  local_notes: '包含本机专属笔记',
+  local_screenshots: '包含本机专属截图',
+  campus_unavailable_input: '校园主机无法读取本机资料',
+}
+function formatFallbackReason(reason) {
+  if (!reason) return ''
+  const key = String(reason).trim()
+  return KNOWLEDGE_FALLBACK_REASONS[key] || key
+}
 function progress(c, state) {
   const lessons = Array.isArray(c?.lessons) ? c.lessons : []
   if (!lessons.length) {
@@ -58,7 +121,7 @@ function progress(c, state) {
     status: done === rows.length ? '已学完' : total ? '学习中' : '未开始',
   }
 }
-function Pop({ label, trigger, children, kind = '', side = 'bottom' }) {
+function Pop({ label, trigger, children, kind = '', side = 'bottom', disabled = false }) {
   const triggerRef = useRef(null)
   const [container, setContainer] = useState(undefined)
   useEffect(() => {
@@ -81,7 +144,7 @@ function Pop({ label, trigger, children, kind = '', side = 'bottom' }) {
         setContainer(fs || drawer || undefined)
       }}
     >
-      <Menu.Trigger ref={triggerRef} className={'trigger ' + kind} title={label} aria-label={label}>
+      <Menu.Trigger ref={triggerRef} disabled={disabled} className={'trigger ' + kind} title={label} aria-label={label}>
         {trigger}
       </Menu.Trigger>
       <Menu.Portal container={container}>
