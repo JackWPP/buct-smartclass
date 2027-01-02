@@ -16,7 +16,10 @@ const PORT = 47653;
 const ENDPOINT = '/v1/smartclass';
 const CONTROL_ENDPOINT = '/v2/control';
 const MEDIA_PREFIX = '/v2/media/';
+const AI_RESULT_PREFIX = '/v2/ai-result/';
 const MEDIA_ORIGIN = 'https://paired-media.invalid';
+const SAFE_JOB_ID = /^[a-f0-9]{32}$/;
+const SAFE_RESULT_FILE = /^(?:manifest\.json|[a-zA-Z0-9:_-]{1,96}\.(?:png|jpeg|jpg|webp))$/i;
 const IDENTITY = 'buct-smartclass-relay-v1';
 const MAX_BODY = 256 * 1024;
 const MAX_RESULT = 64 * 1024 * 1024;
@@ -30,7 +33,7 @@ const TLS_OPTIONS = {
 const METHODS = new Set(['GET', 'HEAD', 'POST']);
 const RETRYABLE_SOCKET_ERRORS = new Set(['ECONNRESET', 'ETIMEDOUT', 'EPIPE']);
 const REPLAYABLE_CONTROL = new Set(['state', 'qr-start', 'qr-poll', 'courses', 'semesters', 'video',
-  'ai-submit', 'ai-status', 'ai-cancel', 'ai-result']);
+  'ai-submit', 'ai-status', 'ai-cancel', 'ai-result', 'ai-catalog', 'ai-changes']);
 const UPSTREAM_HEADERS = [
   'accept', 'cache-control', 'content-type', 'cookie', 'expires', 'if-match', 'if-modified-since',
   'if-none-match', 'if-range', 'if-unmodified-since', 'pragma', 'range', 'referer', 'user-agent',
@@ -249,17 +252,93 @@ async function forwardMedia(req, res, control) {
   await pipeline(response, res);
 }
 
+async function forwardAiResult(req, res, control) {
+  if (!['HEAD', 'GET'].includes(req.method) || typeof control.aiResultStream !== 'function') {
+    writeFailure(res, 405, 'method');
+    return;
+  }
+  const tail = req.url.slice(AI_RESULT_PREFIX.length);
+  const slash = tail.indexOf('/');
+  if (slash <= 0 || tail.includes('?') || tail.indexOf('/', slash + 1) !== -1) {
+    writeFailure(res, 400, 'path');
+    return;
+  }
+  const jobId = tail.slice(0, slash);
+  let file;
+  try {
+    file = decodeURIComponent(tail.slice(slash + 1));
+  } catch {
+    writeFailure(res, 400, 'path');
+    return;
+  }
+  if (!SAFE_JOB_ID.test(jobId) || !SAFE_RESULT_FILE.test(file)) {
+    writeFailure(res, 400, 'path');
+    return;
+  }
+  try {
+    const result = await control.aiResultStream(jobId, file, {
+      method: req.method,
+      range: req.headers.range,
+      signal: downstreamSignal(res),
+    });
+    if (res.destroyed) {
+      result.stream?.destroy?.();
+      return;
+    }
+    const statusCode = result.statusCode || 200;
+    const headers = {
+      'content-type': result.contentType || 'application/octet-stream',
+      'accept-ranges': 'bytes',
+    };
+    const length = result.length ?? result.size;
+    if (length != null) headers['content-length'] = String(length);
+    if (result.contentRange) headers['content-range'] = result.contentRange;
+    if (result.sha256) {
+      headers.etag = `"sha256-${result.sha256}"`;
+      headers['x-buct-sha256'] = result.sha256;
+    }
+    res.writeHead(statusCode, headers);
+    if (req.method === 'HEAD' || !result.stream) {
+      result.stream?.destroy?.();
+      res.end();
+      return;
+    }
+    await pipeline(result.stream, res);
+  } catch (error) {
+    if (res.destroyed) return;
+    if (error?.code === 'AUTH_REQUIRED') {
+      res.writeHead(401, { 'content-length': '0' });
+      res.end();
+      return;
+    }
+    if (error?.code === 'CAMPUS_AI_NOT_FOUND' || error?.code === 'ENOENT') {
+      res.writeHead(404, { 'content-length': '0' });
+      res.end();
+      return;
+    }
+    if (error?.code === 'RANGE_NOT_SATISFIABLE') {
+      const headers = { 'content-length': '0' };
+      if (Number.isFinite(error.totalSize)) headers['content-range'] = `bytes */${error.totalSize}`;
+      res.writeHead(416, headers);
+      res.end();
+      return;
+    }
+    throw error;
+  }
+}
+
 async function startRelay({ localIp, peerIp, key, port = PORT, upstream = openRequest, control = null, diagnostic = null }) {
   const server = https.createServer({
     ...TLS_OPTIONS,
     pskCallback: (_socket, identity) => identity === IDENTITY ? key : null,
     handshakeTimeout: 10000,
     headersTimeout: 10000,
-    requestTimeout: 15000,
+    requestTimeout: 60000,
   }, (req, res) => {
     const operation = control && req.url === CONTROL_ENDPOINT ? forwardControl(req, res, control)
       : control && req.url.startsWith(MEDIA_PREFIX) ? forwardMedia(req, res, control)
-        : forward(req, res, upstream, diagnostic);
+        : control && req.url.startsWith(AI_RESULT_PREFIX) ? forwardAiResult(req, res, control)
+          : forward(req, res, upstream, diagnostic);
     operation.catch((error) => {
       if (res.destroyed) return;
       if (error.code === 'AUTH_REQUIRED' || error.code === 'MEDIA_SIGNED_URL_EXPIRED') {
@@ -309,6 +388,7 @@ class RelayClient {
     this.agent = new https.Agent({ ...this.tls, keepAlive: true, maxSockets: 16 });
     this.controlAgent = new https.Agent({ ...this.tls, keepAlive: true, maxSockets: 4 });
     this.bulkAgent = new https.Agent({ ...this.tls, keepAlive: true, maxSockets: 2 });
+    this.resultAgent = new https.Agent({ ...this.tls, keepAlive: true, maxSockets: 2 });
   }
 
   async open(value, { method = 'GET', body = null, headers = {}, timeout = 30000, onRequest } = {}) {
@@ -376,13 +456,15 @@ class RelayClient {
         hostname: this.peerIp,
         localAddress: this.localIp,
         port: this.port,
-        agent: fresh ? false : options.bulk ? this.bulkAgent
-          : (options.control || options.path === CONTROL_ENDPOINT) ? this.controlAgent : this.agent,
+        agent: fresh ? false
+          : options.result ? this.resultAgent
+            : options.bulk ? this.bulkAgent
+              : (options.control || options.path === CONTROL_ENDPOINT) ? this.controlAgent : this.agent,
       }, (response) => {
         const failure = response.headers['x-buct-relay-error'];
         if (failure) {
           response.resume();
-          reject(options.path === CONTROL_ENDPOINT && failure === 'method'
+          reject((options.path === CONTROL_ENDPOINT || options.path?.startsWith(AI_RESULT_PREFIX)) && failure === 'method'
             ? relayError('校园电脑使用旧版中转。', 'CAMPUS_RELAY_UNSUPPORTED') : failure === 'upstream'
             ? relayError('校园电脑无法连接智慧课堂，请检查校园网络。', 'CAMPUS_RELAY_UPSTREAM')
             : relayError('校园中转拒绝了此请求。'));
@@ -434,16 +516,30 @@ class RelayClient {
     }
   }
 
+  async openAiResult(jobId, file, { method = 'GET', range, timeout = 120000, onRequest } = {}) {
+    if (this.closed) throw relayError('双机绑定已断开。', 'CAMPUS_RELAY_DISCONNECTED');
+    const headers = {};
+    if (range) headers.range = range;
+    const options = {
+      path: `${AI_RESULT_PREFIX}${encodeURIComponent(String(jobId))}/${encodeURIComponent(String(file))}`,
+      method: method === 'HEAD' ? 'HEAD' : 'GET',
+      result: true,
+      headers,
+    };
+    return this.requestWithRecovery(options, { body: null, onRequest, timeout, replay: true });
+  }
+
   close() {
     this.closed = true;
     for (const request of this.requests) request.destroy(relayError('双机绑定已断开。'));
     this.agent.destroy();
     this.controlAgent.destroy();
     this.bulkAgent.destroy();
+    this.resultAgent.destroy();
   }
 
   clearIdleConnections() {
-    for (const agent of [this.agent, this.controlAgent, this.bulkAgent]) {
+    for (const agent of [this.agent, this.controlAgent, this.bulkAgent, this.resultAgent]) {
       for (const sockets of Object.values(agent.freeSockets)) {
         for (const socket of sockets) socket.destroy();
       }
@@ -458,6 +554,7 @@ function controlError(code) {
     CAMPUS_ACCOUNT_CONFIRM: '请在校园端确认是否更换共享账号。',
     CAMPUS_AI_UNAVAILABLE: '校园端 AI 当前不可用或未配置。',
     CAMPUS_AI_NOT_FOUND: '找不到此配对提交的 AI 任务。',
+    CAMPUS_AI_CONFLICT: '相同任务编号的请求参数不一致。',
     CAMPUS_AI_INPUT: '校园端无法访问这些资料，请在本机处理。',
     CAMPUS_RELAY_UPSTREAM: '校园电脑无法连接智慧课堂，请检查校园网络。',
     CAMPUS_RELAY_TIMEOUT: '校园中转请求超时，请刷新重试。',
@@ -703,4 +800,7 @@ class CampusRelay {
   }
 }
 
-module.exports = { CampusRelay, RelayClient, startRelay, parsePingRoute, runTailscale, MEDIA_ORIGIN, validateTarget, openCampusOrigin };
+module.exports = {
+  CampusRelay, RelayClient, startRelay, parsePingRoute, runTailscale,
+  MEDIA_ORIGIN, AI_RESULT_PREFIX, validateTarget, openCampusOrigin,
+};

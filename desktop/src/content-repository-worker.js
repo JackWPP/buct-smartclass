@@ -189,6 +189,14 @@ db.exec(`
     data TEXT NOT NULL,
     updated_at TEXT NOT NULL
   );
+  CREATE INDEX IF NOT EXISTS ai_states_by_updated ON ai_states(updated_at ASC, key ASC);
+  CREATE TABLE IF NOT EXISTS ai_tombstones (
+    key TEXT PRIMARY KEY,
+    kind TEXT,
+    subject_id TEXT,
+    deleted_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS ai_tombstones_by_deleted ON ai_tombstones(deleted_at ASC, key ASC);
   CREATE TABLE IF NOT EXISTS legacy_download_tasks (
     kind TEXT NOT NULL,
     task_id TEXT NOT NULL,
@@ -472,21 +480,32 @@ function knowledgeList({ courseKey, scopeType, scopeKey, limit, offset } = {}, q
 const methods = {
   putKnowledgeDoc(input = {}) {
     const { id, scopeType, scopeKey, courseKey, courseName, title, dateRange, lectureIds, doc,
-      markdown = '', vaultPath = '', engine = '' } = input;
+      markdown = '', vaultPath = '', engine = '', updatedAt = null, ifNewerOnly = false } = input;
     if (![id, scopeKey, courseKey, courseName, title].every(cleanText) || !Array.isArray(lectureIds) || !doc) {
       throw new Error('知识文档缺少必要信息。');
     }
-    const now = nowIso();
-    stmt(`INSERT INTO knowledge_docs(id, scope_type, scope_key, course_key, course_name, title, date_range,
-      lecture_ids_json, doc_json, markdown, vault_path, engine, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET scope_type=excluded.scope_type, scope_key=excluded.scope_key,
-        course_key=excluded.course_key, course_name=excluded.course_name, title=excluded.title,
-        date_range=excluded.date_range, lecture_ids_json=excluded.lecture_ids_json, doc_json=excluded.doc_json,
-        markdown=excluded.markdown, vault_path=excluded.vault_path, engine=excluded.engine, updated_at=excluded.updated_at`)
-      .run(String(id), scopeType, scopeKey, courseKey, courseName, title, json(dateRange), json(lectureIds),
-        json(doc), markdown, vaultPath, engine, now, now);
-    return methods.getKnowledgeDoc(id);
+    const docId = String(id);
+    const incomingUpdatedAt = updatedAt ? String(updatedAt) : nowIso();
+    return transaction(() => {
+      if (ifNewerOnly === true) {
+        const existing = methods.getKnowledgeDoc(docId);
+        if (existing && existing.updatedAt && existing.updatedAt > incomingUpdatedAt) {
+          return { skipped: true, row: existing };
+        }
+      }
+      stmt(`INSERT INTO knowledge_docs(id, scope_type, scope_key, course_key, course_name, title, date_range,
+        lecture_ids_json, doc_json, markdown, vault_path, engine, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET scope_type=excluded.scope_type, scope_key=excluded.scope_key,
+          course_key=excluded.course_key, course_name=excluded.course_name, title=excluded.title,
+          date_range=excluded.date_range, lecture_ids_json=excluded.lecture_ids_json, doc_json=excluded.doc_json,
+          markdown=excluded.markdown, vault_path=excluded.vault_path, engine=excluded.engine, updated_at=excluded.updated_at`)
+        .run(docId, scopeType, scopeKey, courseKey, courseName, title, json(dateRange), json(lectureIds),
+          json(doc), markdown, vaultPath, engine, incomingUpdatedAt, incomingUpdatedAt);
+      stmt('DELETE FROM ai_tombstones WHERE key = ?').run(`knowledge:${docId}`);
+      const saved = methods.getKnowledgeDoc(docId);
+      return ifNewerOnly === true ? { skipped: false, row: saved } : saved;
+    });
   },
   getKnowledgeDoc(id) {
     return knowledgeFromRow(stmt('SELECT * FROM knowledge_docs WHERE id=?').get(String(id)));
@@ -498,7 +517,18 @@ const methods = {
     return knowledgeList(options, cleanText(query));
   },
   deleteKnowledgeDoc(id) {
-    return stmt('DELETE FROM knowledge_docs WHERE id=?').run(String(id)).changes > 0;
+    return transaction(() => {
+      const docId = String(id);
+      const deleted = stmt('DELETE FROM knowledge_docs WHERE id=?').run(docId).changes > 0;
+      if (deleted) {
+        stmt(`
+          INSERT INTO ai_tombstones(key, kind, subject_id, deleted_at)
+          VALUES (?, 'knowledge', ?, ?)
+          ON CONFLICT(key) DO UPDATE SET kind = excluded.kind, subject_id = excluded.subject_id, deleted_at = excluded.deleted_at
+        `).run(`knowledge:${docId}`, docId, nowIso());
+      }
+      return deleted;
+    });
   },
   close() {
     stmtCache.clear();
@@ -941,6 +971,22 @@ const methods = {
       next.payload == null ? null : json(next.payload), next.error ?? null, nowIso(), String(id));
     return methods.getAiJob(id);
   },
+  transitionAiJob(id, allowedStates, patch = {}) {
+    return transaction(() => {
+      const current = methods.getAiJob(id);
+      if (!current) return { updated: false, row: null };
+      if (Array.isArray(allowedStates) && allowedStates.length && !allowedStates.includes(current.state)) {
+        return { updated: false, row: current };
+      }
+      const next = { ...current, ...patch };
+      stmt(`
+        UPDATE ai_jobs SET stage = ?, state = ?, progress = ?, payload = ?, error = ?, updated_at = ?
+        WHERE id = ?
+      `).run(next.stage ?? null, next.state ?? null, Number(next.progress) || 0,
+        next.payload == null ? null : json(next.payload), next.error ?? null, nowIso(), String(id));
+      return { updated: true, row: methods.getAiJob(id) };
+    });
+  },
   getAiJob(id) {
     return methods._jobFromRow(stmt('SELECT * FROM ai_jobs WHERE id = ?').get(String(id || '')));
   },
@@ -1225,16 +1271,27 @@ const methods = {
       };
     });
   },
-  putAiState({ key, kind = null, subjectId = null, fingerprint = null, data = null } = {}) {
+  putAiState({ key, kind = null, subjectId = null, fingerprint = null, data = null, updatedAt = null, ifNewerOnly = false } = {}) {
     if (!key) throw new Error('AI 状态缺少 key。');
-    const now = nowIso();
-    stmt(`
-      INSERT INTO ai_states(key, kind, subject_id, fingerprint, data, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?)
-      ON CONFLICT(key) DO UPDATE SET kind = excluded.kind, subject_id = excluded.subject_id,
-        fingerprint = excluded.fingerprint, data = excluded.data, updated_at = excluded.updated_at
-    `).run(String(key), kind, subjectId == null ? null : String(subjectId), fingerprint, json(data), now);
-    return methods.getAiState(key);
+    const stateKey = String(key);
+    const incomingUpdatedAt = updatedAt ? String(updatedAt) : nowIso();
+    return transaction(() => {
+      if (ifNewerOnly === true) {
+        const existing = methods.getAiState(stateKey);
+        if (existing && existing.updatedAt && existing.updatedAt > incomingUpdatedAt) {
+          return { skipped: true, row: existing };
+        }
+      }
+      stmt(`
+        INSERT INTO ai_states(key, kind, subject_id, fingerprint, data, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(key) DO UPDATE SET kind = excluded.kind, subject_id = excluded.subject_id,
+          fingerprint = excluded.fingerprint, data = excluded.data, updated_at = excluded.updated_at
+      `).run(stateKey, kind, subjectId == null ? null : String(subjectId), fingerprint, json(data), incomingUpdatedAt);
+      stmt('DELETE FROM ai_tombstones WHERE key = ?').run(stateKey);
+      const saved = methods.getAiState(stateKey);
+      return ifNewerOnly === true ? { skipped: false, row: saved } : saved;
+    });
   },
   getAiState(key) {
     const row = stmt('SELECT * FROM ai_states WHERE key = ?').get(String(key || ''));
@@ -1247,6 +1304,59 @@ const methods = {
       data: parseJson(row.data, null),
       updatedAt: row.updated_at,
     };
+  },
+  deleteAiState(key) {
+    const stateKey = String(key || '');
+    if (!stateKey) return false;
+    return transaction(() => {
+      const existing = stmt('SELECT key, kind, subject_id FROM ai_states WHERE key = ?').get(stateKey);
+      const deleted = stmt('DELETE FROM ai_states WHERE key = ?').run(stateKey).changes > 0;
+      if (deleted) {
+        const kind = existing?.kind ?? (stateKey.startsWith('summary:') ? 'study-summary' : null);
+        const subjectId = existing?.subject_id ?? (stateKey.startsWith('summary:') ? stateKey.slice('summary:'.length).split(':')[0] : null);
+        stmt(`
+          INSERT INTO ai_tombstones(key, kind, subject_id, deleted_at)
+          VALUES (?, ?, ?, ?)
+          ON CONFLICT(key) DO UPDATE SET kind = excluded.kind, subject_id = excluded.subject_id, deleted_at = excluded.deleted_at
+        `).run(stateKey, kind, subjectId, nowIso());
+      }
+      return deleted;
+    });
+  },
+  listAiStates({ kind = null, since = null, limit = 500 } = {}) {
+    const filters = [];
+    const args = [];
+    if (kind != null && String(kind).length > 0) {
+      filters.push('kind = ?');
+      args.push(String(kind));
+    }
+    if (since != null && String(since).length > 0) {
+      filters.push('updated_at > ?');
+      args.push(String(since));
+    }
+    const maxRows = Math.max(1, Math.min(2000, Math.trunc(limit) || 500));
+    const rows = stmt(`SELECT * FROM ai_states ${filters.length ? 'WHERE ' + filters.join(' AND ') : ''}
+      ORDER BY updated_at ASC, key ASC LIMIT ?`).all(...args, maxRows);
+    return rows.map((row) => ({
+      key: row.key,
+      kind: row.kind,
+      subjectId: row.subject_id,
+      fingerprint: row.fingerprint,
+      data: parseJson(row.data, null),
+      updatedAt: row.updated_at,
+    }));
+  },
+  listAiTombstones({ since = null, limit = 500 } = {}) {
+    const maxRows = Math.max(1, Math.min(2000, Math.trunc(limit) || 500));
+    const rows = since != null && String(since).length > 0
+      ? stmt('SELECT * FROM ai_tombstones WHERE deleted_at > ? ORDER BY deleted_at ASC, key ASC LIMIT ?').all(String(since), maxRows)
+      : stmt('SELECT * FROM ai_tombstones ORDER BY deleted_at ASC, key ASC LIMIT ?').all(maxRows);
+    return rows.map((row) => ({
+      key: row.key,
+      kind: row.kind,
+      subjectId: row.subject_id,
+      deletedAt: row.deleted_at,
+    }));
   },
   getLibrarySnapshot() {
     const catalog = methods.getCatalog();
@@ -1268,7 +1378,30 @@ const methods = {
         lastPlayedAt: row.updated_at,
       };
     }
-    return { catalog, courses, tags, playback };
+    const summaryIds = new Set();
+    const transcriptIds = new Set();
+    for (const row of stmt("SELECT key, subject_id, data FROM ai_states WHERE key LIKE 'summary:%'").all()) {
+      const data = parseJson(row.data, null);
+      if (!data || typeof data !== 'object') continue;
+      const lectureId = row.subject_id || (row.key.startsWith('summary:') ? row.key.slice('summary:'.length).split(':')[0] : '');
+      if (!lectureId) continue;
+      const hasSummary = (typeof data.overview === 'string' && data.overview.trim().length > 0)
+        || (Array.isArray(data.sections) && data.sections.length > 0);
+      const hasTranscript = (Array.isArray(data.transcript?.segments) && data.transcript.segments.length > 0)
+        || Boolean(data.transcript?.complete)
+        || (typeof data.transcript?.text === 'string' && data.transcript.text.trim().length > 0)
+        || (Array.isArray(data.segments) && data.segments.length > 0);
+      if (hasSummary) summaryIds.add(lectureId);
+      if (hasTranscript) transcriptIds.add(lectureId);
+    }
+    return {
+      catalog,
+      courses,
+      tags,
+      playback,
+      summaryLectureIds: [...summaryIds],
+      transcriptLectureIds: [...transcriptIds],
+    };
   },
 };
 

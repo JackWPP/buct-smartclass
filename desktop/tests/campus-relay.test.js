@@ -1,18 +1,18 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const { randomBytes } = require('node:crypto');
+const { createHash, randomBytes, randomUUID } = require('node:crypto');
 const http = require('node:http');
 const { once } = require('node:events');
 const { Readable } = require('node:stream');
 const test = require('node:test');
-const { CampusRelay, RelayClient, startRelay, parsePingRoute, MEDIA_ORIGIN, openCampusOrigin } = require('../src/campus-relay');
+const { CampusRelay, RelayClient, startRelay, parsePingRoute, MEDIA_ORIGIN, AI_RESULT_PREFIX, openCampusOrigin } = require('../src/campus-relay');
 const { CampusSession, IDLE_INTERVAL } = require('../src/campus-session');
-const { CampusAiHost, CampusAiClient } = require('../src/campus-ai');
-const { openRequest, rawRequest, SessionExpired } = require('../src/core');
+const { CampusAiHost, CampusAiClient, payloadDigest, sanitize } = require('../src/campus-ai');
+const { openRequest, rawRequest, SessionExpired, NetworkError } = require('../src/core');
 const { createContentRepository } = require('../src/content-repository');
 const { CredentialStore, SecureJsonStore } = require('../src/store');
-const { mkdtemp, rm } = require('node:fs/promises');
+const { mkdtemp, rm, writeFile, readFile, mkdir } = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 
@@ -421,4 +421,442 @@ test('runTailscale resolves CLI outside the GUI PATH and surfaces failure detail
     throw error;
   }
   assert.match(output, /\d+\.\d+\.\d+/);
+});
+
+test('CampusSession preserves accountEpoch across session expiration for users without identity and rotates on reset or switch', async () => {
+  let stored = null;
+  const session = new CampusSession({
+    credentials: {
+      load: () => stored,
+      saveAsync: async (cookieHeader, user, accountEpoch) => { stored = { cookieHeader, user, accountEpoch }; },
+      clear: () => { stored = null; },
+    },
+    getBindingKey: () => 'synthetic-binding-key',
+    createDirectClient: () => ({
+      createGuid: async () => ({ guid: 'qr-switch' }),
+      pollLogin: async () => ({ status: 'Success' }),
+      whoami: async () => ({ Name: 'Switched Anonymous' }),
+      hasAuthCookie: () => true,
+      getCookieHeader: () => 'cookie-switched',
+    }),
+  });
+  await session.save('cookie-1', { Name: 'Anonymous User' });
+  const initialScope = session.state().scope;
+  const initialEpoch = stored.accountEpoch;
+  assert.match(initialScope, /^[a-f0-9]{32}$/);
+
+  // Session expires -> invalidate remembers epoch
+  await assert.rejects(session.withSession(() => { throw new SessionExpired(); }), SessionExpired);
+  assert.equal(stored, null);
+  assert.equal(session.state().scope, null);
+
+  // Re-login with anonymous user preserves epoch & scope
+  await session.save('cookie-2', { Name: 'Anonymous User' });
+  assert.equal(stored.accountEpoch, initialEpoch);
+  assert.equal(session.state().scope, initialScope);
+
+  // Explicit account switch via QR + decideAccount(true) rotates epoch
+  const { guid } = await session.startQr();
+  const polled = await session.pollQr(guid);
+  assert.equal(polled.status, 'WaitingHostApproval');
+  await session.decideAccount(true);
+  assert.notEqual(stored.accountEpoch, initialEpoch);
+  const switchedScope = session.state().scope;
+  assert.notEqual(switchedScope, initialScope);
+
+  // Explicit reset() after expiration clears remembered epoch and rotates on next login
+  await assert.rejects(session.withSession(() => { throw new SessionExpired(); }), SessionExpired);
+  session.reset();
+  await session.save('cookie-3', { Name: 'Fresh Anonymous' });
+  assert.notEqual(session.state().scope, switchedScope);
+});
+
+test('CampusAiHost semantic dedup, conflict detection, auto-drain, backoff, sanitize, and pruneExpiredResults', { timeout: 10000 }, async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'buct-campus-ai-host-'));
+  const hostDb = await createContentRepository({ dataDir: path.join(root, 'db') });
+  const scope = 'c'.repeat(32);
+  let authMode = 'ok';
+  let authCalls = 0;
+  const executed = [];
+  const samplePng = Buffer.from('synthetic-png-payload-0123456789');
+  const pngPath = path.join(root, 'slide-1.png');
+  await writeFile(pngPath, samplePng);
+
+  const host = new CampusAiHost({
+    repository: hostDb,
+    root,
+    authorize: async () => {
+      authCalls += 1;
+      if (authMode === 'expired') throw new NetworkError('expired', 'AUTH_REQUIRED');
+      if (authMode === 'timeout') throw Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' });
+    },
+    execute: async (input) => {
+      executed.push(input.lectureIds.join(','));
+      return {
+        files: new Map([['slide-1.png', pngPath]]),
+        payload: {
+          kind: input.kind,
+          items: [{
+            result: {
+              overview: 'See https://docs.python.org/3/search.html?page=1&v=2 and https://vod.example.com/v.mp4?token=secret123&expires=999 and file:///C:/Users/private.txt',
+              filePath: 'should-be-removed',
+            },
+          }],
+        },
+      };
+    },
+  });
+
+  try {
+    // Sanitize preserves normal educational query URLs while redacting signed/auth URLs and file://
+    const sanitized = sanitize({
+      text: 'Normal https://example.edu/notes?page=2&v=3 signed https://cdn.example.edu/a.mp4?sig=abc file:///tmp/secret',
+      apiKey: 'secret',
+      nested: { filePath: '/local/file', note: 'https://wiki.example.edu/?keyword=chemistry' },
+    });
+    assert.equal(sanitized.apiKey, undefined);
+    assert.equal(sanitized.nested.filePath, undefined);
+    assert.ok(sanitized.text.includes('https://example.edu/notes?page=2&v=3'));
+    assert.equal(sanitized.text.includes('sig=abc'), false);
+    assert.equal(sanitized.text.includes('file:///tmp/secret'), false);
+    assert.ok(sanitized.nested.note.includes('https://wiki.example.edu/?keyword=chemistry'));
+
+    // Conflict on same submitId with different payload
+    const submitId1 = randomUUID();
+    const lec1 = '1'.repeat(32);
+    const lec2 = '2'.repeat(32);
+    const lec3 = '3'.repeat(32);
+
+    // Put host in AUTH_REQUIRED backoff test first on a dedicated job
+    const job1 = await host.submit(scope, { submitId: submitId1, kind: 'summarize', lectureIds: [lec1, lec2], titles: ['第一讲'] });
+    assert.equal(job1.lectureCount, 2);
+    assert.deepEqual(job1.titles, ['第一讲']);
+    assert.equal(job1.role, 'host');
+    assert.ok(job1.createdAt);
+
+    // Conflict: same submitId, different lectureIds
+    await assert.rejects(
+      host.submit(scope, { submitId: submitId1, kind: 'summarize', lectureIds: [lec3] }),
+      { code: 'CAMPUS_AI_CONFLICT' },
+    );
+
+    // Semantic dedup: different submitId, same canonical lectureIds in reversed order while active
+    const dupJob = await host.submit(scope, { submitId: randomUUID(), kind: 'summarize', lectureIds: [lec2, lec1] });
+    assert.equal(dupJob.id, job1.id);
+
+    // Queue a second distinct job -> verify auto-drain executes BOTH without manual second tick
+    const job2 = await host.submit(scope, { submitId: randomUUID(), kind: 'summarize', lectureIds: [lec3] });
+    assert.notEqual(job2.id, job1.id);
+
+    const deadline = Date.now() + 4000;
+    while (Date.now() < deadline) {
+      const s1 = await host.status(scope, job1.id);
+      const s2 = await host.status(scope, job2.id);
+      if (s1.state === 'complete' && s2.state === 'complete') break;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.equal((await host.status(scope, job1.id)).state, 'complete');
+    assert.equal((await host.status(scope, job2.id)).state, 'complete');
+    assert.equal(executed.length, 2);
+
+    // Verify manifest.json includes fileDigests & preserved normal URLs
+    const manifest = await host.result(scope, job1.id);
+    assert.equal(manifest.fileDigests['slide-1.png'].size, samplePng.length);
+    assert.equal(manifest.fileDigests['slide-1.png'].sha256, createHash('sha256').update(samplePng).digest('hex'));
+    assert.ok(manifest.items[0].result.overview.includes('https://docs.python.org/3/search.html?page=1&v=2'));
+    assert.equal(manifest.items[0].result.overview.includes('token=secret123'), false);
+
+    // AUTH_REQUIRED backoff prevents retry storm on immediate tick()
+    const lec4 = '4'.repeat(32);
+    const job4Id = randomUUID();
+    // Submit succeeds authorize first, then authorize fails inside run()
+    let failOnRun = false;
+    const origAuth = host.authorize;
+    host.authorize = async (ids) => {
+      authCalls += 1;
+      if (failOnRun) throw new NetworkError('expired', 'AUTH_REQUIRED');
+      return origAuth(ids);
+    };
+    const job4 = await host.submit(scope, { submitId: job4Id, kind: 'transcribe', lectureIds: [lec4] });
+    // Actually pause via a dedicated job row to test backoff cleanly
+    await host.active?.promise;
+    const lec5 = '5'.repeat(32);
+    const backoffJob = await hostDb.createAiJob({
+      id: 'd'.repeat(32),
+      kind: 'campus-ai-host',
+      subjectId: scope,
+      state: 'queued',
+      payload: { kind: 'summarize', lectureIds: [lec5], name: '录播与课次摘要', payloadDigest: payloadDigest({ kind: 'summarize', lectureIds: [lec5] }) },
+    });
+    failOnRun = true;
+    authCalls = 0;
+    host.tick(scope);
+    await host.active?.promise;
+    const afterAuthErr = await hostDb.getAiJob(backoffJob.id);
+    assert.equal(afterAuthErr.state, 'queued');
+    assert.equal(afterAuthErr.stage, 'waiting-session');
+    assert.ok(afterAuthErr.payload.nextRetryAt > Date.now());
+    assert.equal(authCalls, 1);
+    // Immediate tick() respects nextRetryAt backoff -> zero extra auth calls
+    host.tick(scope);
+    await host.active?.promise;
+    assert.equal(authCalls, 1);
+
+    // Transient network error in authorize() re-queues with backoff instead of failing permanently
+    const lec6 = '6'.repeat(32);
+    const netJob = await hostDb.createAiJob({
+      id: 'e'.repeat(32),
+      kind: 'campus-ai-host',
+      subjectId: scope,
+      state: 'queued',
+      payload: { kind: 'summarize', lectureIds: [lec6], name: '录播与课次摘要', payloadDigest: payloadDigest({ kind: 'summarize', lectureIds: [lec6] }) },
+    });
+    host.authorize = async () => { throw Object.assign(new Error('ETIMEDOUT'), { code: 'ETIMEDOUT' }); };
+    host.tick(scope);
+    await host.active?.promise;
+    const afterNetErr = await hostDb.getAiJob(netJob.id);
+    assert.equal(afterNetErr.state, 'queued');
+    assert.equal(afterNetErr.stage, 'waiting-network');
+    assert.ok(afterNetErr.payload.nextRetryAt > Date.now());
+
+    // pruneExpiredResults cleans old result dirs
+    const pruned = await host.pruneExpiredResults(-1);
+    assert.ok(pruned.removed >= 2);
+  } finally {
+    await host.stop();
+    await hostDb.close();
+    await rm(root, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
+
+test('Relay /v2/ai-result/ streaming with Range resume, SHA-256 verification, legacy fallback, offline retryImport, and cancel during syncing', { timeout: 10000 }, async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'buct-campus-ai-stream-'));
+  const cleanups = [];
+  t.after(async () => {
+    for (const fn of cleanups.reverse()) {
+      await Promise.resolve().then(fn).catch(() => {});
+    }
+    await rm(root, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
+  });
+  const hostDb = await createContentRepository({ dataDir: path.join(root, 'host-db') });
+  const clientDb = await createContentRepository({ dataDir: path.join(root, 'client-db') });
+  cleanups.push(() => Promise.all([hostDb.close(), clientDb.close()]));
+
+  const scope = 'f'.repeat(32);
+  const imageBytes = Buffer.from('PNG-STREAM-FIXTURE-0123456789-ABCDEFGHIJKLMNOPQRSTUVWXYZ');
+  const imageSha = createHash('sha256').update(imageBytes).digest('hex');
+  const srcImg = path.join(root, 'ev-1.png');
+  await writeFile(srcImg, imageBytes);
+
+  const host = new CampusAiHost({
+    repository: hostDb,
+    root: path.join(root, 'host-data'),
+    authorize: async () => {},
+    execute: async () => ({
+      files: new Map([['ev-1.png', srcImg]]),
+      payload: { kind: 'summarize', items: [{ id: '1'.repeat(32), result: { overview: 'streamed summary' } }] },
+    }),
+  });
+  cleanups.push(() => host.stop());
+
+  const key = randomBytes(32);
+  const relayServer = await startRelay({
+    localIp: '127.0.0.1',
+    peerIp: '127.0.0.1',
+    key,
+    port: 0,
+    control: {
+      call: async (op, params) => {
+        if (op === 'ai-submit') return host.submit(scope, params);
+        if (op === 'ai-status') return host.status(scope, params.id);
+        if (op === 'ai-cancel') return host.cancel(scope, params.id);
+        if (op === 'ai-result') return host.result(scope, params.id, params.file ?? null);
+        throw new NetworkError('unsupported', 'CAMPUS_RELAY_UNSUPPORTED');
+      },
+      aiResultStream: (jobId, file, opts) => host.openResultStream(scope, jobId, file, opts),
+    },
+  });
+  cleanups.push(() => relayServer.stop());
+
+  const relayClient = new RelayClient({ localIp: '127.0.0.1', peerIp: '127.0.0.1', key, port: relayServer.port });
+  relayClient.shared = true;
+  relayClient.state = { scope };
+  cleanups.push(() => relayClient.close());
+
+  assert.equal(AI_RESULT_PREFIX, '/v2/ai-result/');
+  assert.ok(relayClient.resultAgent);
+
+  // Submit via host and wait for completion
+  const hostJob = await host.submit(scope, { submitId: randomUUID(), kind: 'summarize', lectureIds: ['1'.repeat(32)] });
+  await host.active?.promise;
+  assert.equal((await host.status(scope, hostJob.id)).state, 'complete');
+
+  // Test direct /v2/ai-result/ GET, Range 206, 416, 404
+  const fullResp = await relayClient.openAiResult(hostJob.id, 'ev-1.png');
+  assert.equal(fullResp.response.statusCode, 200);
+  assert.equal(fullResp.response.headers['accept-ranges'], 'bytes');
+  assert.equal(fullResp.response.headers['x-buct-sha256'], imageSha);
+  assert.equal(fullResp.response.headers.etag, `"sha256-${imageSha}"`);
+  const fullChunks = [];
+  for await (const chunk of fullResp.response) fullChunks.push(chunk);
+  assert.deepEqual(Buffer.concat(fullChunks), imageBytes);
+
+  const rangeResp = await relayClient.openAiResult(hostJob.id, 'ev-1.png', { range: 'bytes=10-19' });
+  assert.equal(rangeResp.response.statusCode, 206);
+  assert.equal(rangeResp.response.headers['content-range'], `bytes 10-19/${imageBytes.length}`);
+  const rangeChunks = [];
+  for await (const chunk of rangeResp.response) rangeChunks.push(chunk);
+  assert.deepEqual(Buffer.concat(rangeChunks), imageBytes.subarray(10, 20));
+
+  const badRange = await relayClient.openAiResult(hostJob.id, 'ev-1.png', { range: 'bytes=99999-' });
+  assert.equal(badRange.response.statusCode, 416);
+  badRange.response.resume();
+
+  const missingResp = await relayClient.openAiResult(hostJob.id, 'missing.png');
+  assert.equal(missingResp.response.statusCode, 404);
+  missingResp.response.resume();
+
+  // Test CampusAiClient Range resume from pre-seeded .part file + offline local-first retryImport
+  let currentRelay = relayClient;
+  let importCalls = 0;
+  let failImportOnce = true;
+  const clientRoot = path.join(root, 'client-data');
+  const importFolder = path.join(clientRoot, 'campus-ai-imports', hostJob.id);
+  await mkdir(importFolder, { recursive: true });
+  await writeFile(path.join(importFolder, 'ev-1.png.part'), imageBytes.subarray(0, 12));
+
+  let observedRanges = [];
+  const origOpenAiResult = relayClient.openAiResult.bind(relayClient);
+  relayClient.openAiResult = (jobId, file, opts = {}) => {
+    if (file === 'ev-1.png') observedRanges.push(opts.range || null);
+    return origOpenAiResult(jobId, file, opts);
+  };
+
+  const aiClient = new CampusAiClient({
+    repository: clientDb,
+    root: clientRoot,
+    getRelay: () => currentRelay,
+    onUpdate: () => {},
+    importResult: async (bundle, files) => {
+      importCalls += 1;
+      assert.equal(bundle.items[0].result.overview, 'streamed summary');
+      const diskBytes = await readFile(files.get('ev-1.png'));
+      assert.deepEqual(diskBytes, imageBytes);
+      if (failImportOnce) {
+        failImportOnce = false;
+        throw new Error('Synthetic local disk error');
+      }
+    },
+  });
+
+  // Create client row pointing to completed hostJob and sync
+  const clientRow = await clientDb.createAiJob({
+    kind: 'campus-ai-client',
+    subjectId: scope,
+    state: 'running',
+    stage: 'syncing',
+    payload: { kind: 'summarize', lectureIds: ['1'.repeat(32)], remoteId: hostJob.id },
+  });
+  await aiClient.sync();
+  assert.deepEqual(observedRanges, ['bytes=12-']);
+  assert.equal(importCalls, 1);
+  assert.equal((await clientDb.getAiJob(clientRow.id)).stage, 'import-error');
+
+  // Disconnect host completely -> retryImport MUST succeed offline using local manifest + files!
+  currentRelay = null;
+  await aiClient.retryImport(clientRow.id);
+  assert.equal(importCalls, 2);
+  const doneRow = await clientDb.getAiJob(clientRow.id);
+  assert.equal(doneRow.state, 'complete');
+  assert.equal(doneRow.payload.imported, true);
+
+  // Test legacy host fallback when /v2/ai-result/ is unsupported (405 method)
+  const legacyServer = await startRelay({
+    localIp: '127.0.0.1',
+    peerIp: '127.0.0.1',
+    key,
+    port: 0,
+    control: {
+      call: async (op, params) => {
+        if (op === 'ai-status') return host.status(scope, params.id);
+        if (op === 'ai-result') return host.result(scope, params.id, params.file ?? null);
+        throw new NetworkError('unsupported', 'CAMPUS_RELAY_UNSUPPORTED');
+      },
+      // No aiResultStream -> simulates older paired host
+    },
+  });
+  cleanups.push(() => legacyServer.stop());
+  const legacyClient = new RelayClient({ localIp: '127.0.0.1', peerIp: '127.0.0.1', key, port: legacyServer.port });
+  legacyClient.shared = true;
+  legacyClient.state = { scope };
+  cleanups.push(() => legacyClient.close());
+  await assert.rejects(legacyClient.openAiResult(hostJob.id, 'manifest.json'), { code: 'CAMPUS_RELAY_UNSUPPORTED' });
+
+  let legacyImported = 0;
+  const legacyAiClient = new CampusAiClient({
+    repository: clientDb,
+    root: path.join(root, 'legacy-client-data'),
+    getRelay: () => legacyClient,
+    onUpdate: () => {},
+    importResult: async (_bundle, files) => {
+      assert.deepEqual(await readFile(files.get('ev-1.png')), imageBytes);
+      legacyImported += 1;
+    },
+  });
+  const legacyJob = await clientDb.createAiJob({
+    kind: 'campus-ai-client',
+    subjectId: scope,
+    state: 'running',
+    stage: 'syncing',
+    payload: { kind: 'summarize', lectureIds: ['1'.repeat(32)], remoteId: hostJob.id },
+  });
+  await legacyAiClient.sync();
+  assert.equal(legacyImported, 1);
+  assert.equal((await clientDb.getAiJob(legacyJob.id)).payload.imported, true);
+
+  // Test cancel during syncing aborts in-flight download cleanly
+  let releaseStream;
+  const slowRelay = {
+    shared: true,
+    state: { scope },
+    call: async (op) => {
+      if (op === 'ai-status') return { id: hostJob.id, state: 'complete', progress: 1, stage: 'complete' };
+      if (op === 'ai-cancel') return { id: hostJob.id, state: 'cancelled', progress: 0, stage: 'cancelled' };
+      return null;
+    },
+    openAiResult: async (_id, file, { onRequest } = {}) => {
+      if (file === 'manifest.json') {
+        const res = Readable.from([JSON.stringify({ kind: 'summarize', files: ['ev-1.png'] })]);
+        res.statusCode = 200;
+        res.headers = {};
+        return { request: { destroy() {} }, response: res };
+      }
+      const stream = new Readable({ read() {} });
+      stream.statusCode = 200;
+      stream.headers = {};
+      const fakeReq = { destroy(err) { stream.destroy(err); } };
+      onRequest?.(fakeReq);
+      releaseStream = () => stream.push(null);
+      return { request: fakeReq, response: stream };
+    },
+  };
+  const cancelClient = new CampusAiClient({
+    repository: clientDb,
+    root: path.join(root, 'cancel-client-data'),
+    getRelay: () => slowRelay,
+    onUpdate: () => {},
+    importResult: async () => { throw new Error('Should not import cancelled job'); },
+  });
+  const cancelRow = await clientDb.createAiJob({
+    kind: 'campus-ai-client',
+    subjectId: scope,
+    state: 'running',
+    stage: 'syncing',
+    payload: { kind: 'summarize', lectureIds: ['1'.repeat(32)], remoteId: hostJob.id },
+  });
+  const syncPromise = cancelClient.sync();
+  while (!releaseStream) await new Promise((r) => setTimeout(r, 10));
+  await cancelClient.cancel(cancelRow.id);
+  await syncPromise;
+  assert.equal((await clientDb.getAiJob(cancelRow.id)).state, 'cancelled');
 });

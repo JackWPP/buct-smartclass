@@ -195,3 +195,155 @@ test('AI jobs and stage states survive worker restarts and concurrent calls retu
     await fsp.rm(root, { recursive: true, force: true });
   }
 });
+
+test('AI states, tombstones, ifNewerOnly, transitionAiJob, and library snapshot summary/transcript IDs', async () => {
+  const root = tempDir('buct-content-phase-b-');
+  const repo = await createContentRepository({ dataDir: root });
+  try {
+    // 1. putAiState with updatedAt + ifNewerOnly
+    const s1 = await repo.putAiState({
+      key: 'summary:lec-1',
+      kind: 'study-summary',
+      subjectId: 'lec-1',
+      data: { overview: 'v1 overview', sections: [{ title: 's1' }] },
+      updatedAt: '2026-05-01T10:00:00.000Z',
+    });
+    assert.equal(s1.key, 'summary:lec-1');
+    assert.equal(s1.updatedAt, '2026-05-01T10:00:00.000Z');
+
+    const skippedState = await repo.putAiState({
+      key: 'summary:lec-1',
+      kind: 'study-summary',
+      subjectId: 'lec-1',
+      data: { overview: 'stale overview' },
+      updatedAt: '2026-05-01T09:00:00.000Z',
+      ifNewerOnly: true,
+    });
+    assert.equal(skippedState.skipped, true);
+    assert.equal(skippedState.row.data.overview, 'v1 overview');
+
+    const updatedState = await repo.putAiState({
+      key: 'summary:lec-1',
+      kind: 'study-summary',
+      subjectId: 'lec-1',
+      data: { overview: 'v2 overview', sections: [{ title: 's1' }] },
+      updatedAt: '2026-05-01T11:00:00.000Z',
+      ifNewerOnly: true,
+    });
+    assert.equal(updatedState.skipped, false);
+    assert.equal(updatedState.row.data.overview, 'v2 overview');
+
+    await repo.putAiState({
+      key: 'summary:lec-2',
+      kind: 'transcript',
+      subjectId: 'lec-2',
+      data: { transcript: { complete: true, segments: [{ start: 0, text: 'hello' }] } },
+      updatedAt: '2026-05-01T12:00:00.000Z',
+    });
+    await repo.putAiState({
+      key: 'review:lec-3',
+      kind: 'review',
+      subjectId: 'lec-3',
+      data: { status: 'done' },
+      updatedAt: '2026-05-01T13:00:00.000Z',
+    });
+
+    // 2. listAiStates filtering and ordering
+    const allStates = await repo.listAiStates();
+    assert.deepEqual(allStates.map((r) => r.key), ['summary:lec-1', 'summary:lec-2', 'review:lec-3']);
+    const onlySummaryKind = await repo.listAiStates({ kind: 'study-summary' });
+    assert.deepEqual(onlySummaryKind.map((r) => r.key), ['summary:lec-1']);
+    const sinceStates = await repo.listAiStates({ since: '2026-05-01T11:00:00.000Z' });
+    assert.deepEqual(sinceStates.map((r) => r.key), ['summary:lec-2', 'review:lec-3']);
+
+    // 3. getLibrarySnapshot includes summaryLectureIds & transcriptLectureIds
+    const snap = await repo.getLibrarySnapshot();
+    assert.deepEqual(snap.summaryLectureIds, ['lec-1']);
+    assert.deepEqual(snap.transcriptLectureIds, ['lec-2']);
+
+    // 4. deleteAiState records tombstone
+    assert.equal(await repo.deleteAiState('summary:lec-2'), true);
+    assert.equal(await repo.deleteAiState('summary:lec-2'), false);
+    assert.equal(await repo.getAiState('summary:lec-2'), null);
+    const tombs1 = await repo.listAiTombstones();
+    assert.equal(tombs1.length, 1);
+    assert.equal(tombs1[0].key, 'summary:lec-2');
+    assert.equal(tombs1[0].kind, 'transcript');
+    assert.equal(tombs1[0].subjectId, 'lec-2');
+
+    // 5. putKnowledgeDoc with ifNewerOnly & deleteKnowledgeDoc tombstone
+    const docBase = {
+      id: 'doc-1',
+      scopeType: 'week',
+      scopeKey: 'w1',
+      courseKey: 'c1',
+      courseName: '高等数学',
+      title: '第一周总结',
+      dateRange: ['2026-05-01', '2026-05-07'],
+      lectureIds: ['lec-1'],
+      doc: { version: 1, title: '第一周总结' },
+      markdown: '# v1',
+      vaultPath: 'vault/w1.md',
+      engine: 'pi',
+    };
+    const k1 = await repo.putKnowledgeDoc({ ...docBase, updatedAt: '2026-05-02T10:00:00.000Z' });
+    assert.equal(k1.id, 'doc-1');
+    const kSkipped = await repo.putKnowledgeDoc({
+      ...docBase,
+      markdown: '# stale',
+      updatedAt: '2026-05-02T09:00:00.000Z',
+      ifNewerOnly: true,
+    });
+    assert.equal(kSkipped.skipped, true);
+    assert.equal(kSkipped.row.markdown, '# v1');
+
+    const kUpdated = await repo.putKnowledgeDoc({
+      ...docBase,
+      markdown: '# v2',
+      updatedAt: '2026-05-02T11:00:00.000Z',
+      ifNewerOnly: true,
+    });
+    assert.equal(kUpdated.skipped, false);
+    assert.equal(kUpdated.row.markdown, '# v2');
+
+    assert.equal(await repo.deleteKnowledgeDoc('doc-1'), true);
+    assert.equal(await repo.deleteKnowledgeDoc('doc-1'), false);
+    const tombs2 = await repo.listAiTombstones();
+    assert.equal(tombs2.length, 2);
+    const kTomb = tombs2.find((t) => t.key === 'knowledge:doc-1');
+    assert.ok(kTomb);
+    assert.equal(kTomb.kind, 'knowledge');
+    assert.equal(kTomb.subjectId, 'doc-1');
+
+    // Re-creating clears the tombstone
+    await repo.putKnowledgeDoc({ ...docBase, updatedAt: '2026-05-02T12:00:00.000Z' });
+    const tombs3 = await repo.listAiTombstones();
+    assert.equal(tombs3.some((t) => t.key === 'knowledge:doc-1'), false);
+
+    // 6. transitionAiJob atomic state checks
+    const missingTransition = await repo.transitionAiJob('nonexistent', ['queued'], { state: 'running' });
+    assert.deepEqual(missingTransition, { updated: false, row: null });
+
+    const job = await repo.createAiJob({ kind: 'campus-ai-host', subjectId: 'scope1', state: 'queued' });
+    const toRunning = await repo.transitionAiJob(job.id, ['queued'], { state: 'running', stage: 'exec' });
+    assert.equal(toRunning.updated, true);
+    assert.equal(toRunning.row.state, 'running');
+    assert.equal(toRunning.row.stage, 'exec');
+
+    const staleCancelToComplete = await repo.transitionAiJob(job.id, ['queued'], { state: 'complete' });
+    assert.equal(staleCancelToComplete.updated, false);
+    assert.equal(staleCancelToComplete.row.state, 'running');
+
+    const cancelled = await repo.transitionAiJob(job.id, ['queued', 'running'], { state: 'cancelled' });
+    assert.equal(cancelled.updated, true);
+    assert.equal(cancelled.row.state, 'cancelled');
+
+    const lateComplete = await repo.transitionAiJob(job.id, ['running'], { state: 'complete', progress: 1 });
+    assert.equal(lateComplete.updated, false);
+    assert.equal(lateComplete.row.state, 'cancelled');
+
+    await repo.close();
+  } finally {
+    await fsp.rm(root, { recursive: true, force: true });
+  }
+});

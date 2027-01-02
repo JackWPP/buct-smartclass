@@ -98,10 +98,10 @@ const METHODS = [
   'upsertMediaAsset', 'getMediaAsset', 'listMediaAssets', 'setMediaAssetState',
   'markChunkComplete', 'listCompletedChunks', 'removeMediaAsset', 'listResumableMediaAssets',
   'updateMediaAssetRetention',
-  'createAiJob', 'updateAiJob', 'getAiJob', 'listAiJobs', 'recoverStaleAiJobs',
+  'createAiJob', 'updateAiJob', 'transitionAiJob', 'getAiJob', 'listAiJobs', 'recoverStaleAiJobs',
   'createPipelineJob', 'updatePipelineJob', 'getPipelineJob', 'listPipelineJobs', 'deletePipelineJob',
   'upsertPipelineJobItem', 'listPipelineJobItems', 'updatePipelineJobItem', 'recoverStalePipelineJobs',
-  'putAiState', 'getAiState',
+  'putAiState', 'getAiState', 'deleteAiState', 'listAiStates', 'listAiTombstones',
   'putKnowledgeDoc', 'getKnowledgeDoc', 'listKnowledgeDocs', 'searchKnowledgeDocs', 'deleteKnowledgeDoc',
   'getLibrarySnapshot',
 ];
