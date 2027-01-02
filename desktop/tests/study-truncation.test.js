@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { SummaryService } = require('../src/summarize');
+const { SummaryService, MODEL_METRICS_MAX_BYTES, writeJsonAtomic } = require('../src/summarize');
 const { validateStudyEvidence, buildStudyMapInput } = require('../src/study-document');
 const { ModelGateway } = require('../src/model-providers');
 
@@ -440,6 +440,166 @@ test('a failed reduce retry splits a small group and preserves child checkpoints
     await service._reduceStudyGroup(maps, { title: '课程' }, null, { final: false, workDir: root });
     assert.equal(calls, 2);
   } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('importCampusResult guards stale timestamps, preserves complete local transcript, persists fingerprint, and cleans old workDir', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'buct-campus-import-'));
+  const aiStates = new Map();
+  const writeOrder = [];
+  const repository = {
+    async getAiState(key) {
+      return aiStates.get(key) || null;
+    },
+    async putAiState(entry) {
+      writeOrder.push('putAiState');
+      aiStates.set(entry.key, entry);
+      return entry;
+    },
+  };
+  const service = new SummaryService({ dataDir: root, ffmpegPath: 'fake', repository });
+  const origSaveCache = service._saveCache.bind(service);
+  service._saveCache = () => {
+    writeOrder.push('_saveCache');
+    origSaveCache();
+  };
+  const frameSrc = path.join(root, 'frame.jpg');
+  fs.writeFileSync(frameSrc, Buffer.from('jpg-data'));
+  const localTranscript = {
+    used: true,
+    complete: true,
+    engine: 'sensevoice-small',
+    segments: [{ id: 'T001', startMs: 0, endMs: 5000, start: 0, end: 5, text: '本地完整逐字稿' }],
+  };
+  const oldWorkDir = path.join(service.workRoot, 'old-work-dir');
+  fs.mkdirSync(oldWorkDir, { recursive: true });
+  service.cache['lec-1'] = {
+    signature: 'local-sig',
+    configFingerprint: 'local-cfg',
+    workDir: oldWorkDir,
+    result: {
+      overview: '旧本地摘要',
+      transcript: localTranscript,
+      meta: { generatedAt: '2026-06-01T10:00:00.000Z' },
+    },
+  };
+  try {
+    // 1) Older remote result must be skipped unless force: true
+    const staleRes = await service.importCampusResult(
+      'lec-1',
+      { overview: '过期远程摘要', meta: { generatedAt: '2026-05-01T10:00:00.000Z' } },
+      { F001: frameSrc },
+      'imp-old',
+    );
+    assert.equal(staleRes.skipped, true);
+    assert.equal(service.cache['lec-1'].result.overview, '旧本地摘要');
+    assert.equal(fs.existsSync(oldWorkDir), true);
+
+    // 2) Newer visual-v2 remote result without transcript preserves local complete transcript
+    writeOrder.length = 0;
+    const imported = await service.importCampusResult(
+      'lec-1',
+      {
+        overview: '最新视觉摘要',
+        transcript: { used: false },
+        meta: { generatedAt: '2026-07-01T10:00:00.000Z', configFingerprint: 'cfg-v2' },
+      },
+      { F001: frameSrc },
+      'imp-new',
+    );
+    assert.equal(imported.imported, true);
+    assert.deepEqual(writeOrder, ['putAiState', '_saveCache']);
+    assert.equal(service.cache['lec-1'].result.overview, '最新视觉摘要');
+    assert.equal(service.cache['lec-1'].result.transcript.segments[0].text, '本地完整逐字稿');
+    assert.equal(service.cache['lec-1'].result.meta.preservedLocalTranscript, true);
+    assert.equal(service.cache['lec-1'].configFingerprint, 'cfg-v2');
+    assert.equal(aiStates.get('summary:lec-1').fingerprint, 'remote:imp-new|cfg-v2');
+    assert.equal(fs.existsSync(oldWorkDir), false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('clearCache clears repository ai_states via deleteAiState or putAiState fallback, and QA reads transcript from ai_states', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'buct-clear-and-qa-'));
+  const aiStates = new Map();
+  const deletedKeys = [];
+  const repository = {
+    async getAiState(key) {
+      return aiStates.get(key) || null;
+    },
+    async putAiState(entry) {
+      aiStates.set(entry.key, entry);
+      return entry;
+    },
+    async deleteAiState(key) {
+      deletedKeys.push(key);
+      aiStates.delete(key);
+      return true;
+    },
+  };
+  const service = new SummaryService({ dataDir: root, ffmpegPath: 'fake', repository });
+  service.gateway.chat = async () => ({ text: '{"answer":"远程逐字稿支持问答。","evidence":["T001"]}' });
+  try {
+    // Store transcript-only entry in repository ai_states (not in summaries.json cache)
+    await repository.putAiState({
+      key: 'summary:remote-t',
+      kind: 'transcript',
+      subjectId: 'remote-t',
+      data: {
+        transcript: {
+          used: true,
+          complete: true,
+          segments: [{ id: 'T001', startMs: 0, endMs: 10000, text: '留置权的积极要件是合法占有债务人的动产。' }],
+        },
+      },
+    });
+    const qa = await service.answerQuestion({ newId: 'remote-t', question: '积极要件是什么？' });
+    assert.equal(qa.answer, '远程逐字稿支持问答。');
+    assert.deepEqual(qa.evidence, ['T001']);
+
+    // clearCache deletes summary:remote-t via deleteAiState
+    service.clearCache('remote-t');
+    assert.deepEqual(deletedKeys, ['summary:remote-t']);
+    assert.equal(aiStates.has('summary:remote-t'), false);
+
+    // Fallback when repository lacks deleteAiState: marks cleared via putAiState(data: null)
+    delete repository.deleteAiState;
+    await repository.putAiState({ key: 'summary:remote-2', kind: 'study-summary', subjectId: 'remote-2', data: { overview: 'x' } });
+    service.clearCache('remote-2');
+    assert.equal(aiStates.get('summary:remote-2').data, null);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('model-metrics.jsonl rotates to .1 when exceeding 8 MB and writeJsonAtomic uses unique temp files', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'buct-metrics-rotate-'));
+  const service = new SummaryService({ dataDir: root, ffmpegPath: 'fake' });
+  const metricsPath = path.join(root, 'model-metrics.jsonl');
+  const rotatedPath = `${metricsPath}.1`;
+  service.usageContext = { runId: 'rot-run', filePath: metricsPath };
+  try {
+    fs.writeFileSync(rotatedPath, 'old-rotated');
+    fs.writeFileSync(metricsPath, Buffer.alloc(MODEL_METRICS_MAX_BYTES + 16, 0x61));
+    service._recordModelUsage({
+      phase: 'map', provider: 'magpie', model: 'mock', maxTokens: 1024,
+      elapsedMs: 10, finishReason: 'stop', usage: { total_tokens: 42 },
+    });
+    assert.equal(fs.existsSync(rotatedPath), true);
+    assert.equal(fs.statSync(rotatedPath).size, MODEL_METRICS_MAX_BYTES + 16);
+    const freshLines = fs.readFileSync(metricsPath, 'utf8').trim().split('\n');
+    assert.equal(freshLines.length, 1);
+    assert.equal(JSON.parse(freshLines[0]).totalTokens, 42);
+
+    const atomicTarget = path.join(root, 'atomic.json');
+    for (let i = 0; i < 10; i += 1) writeJsonAtomic(atomicTarget, { index: i });
+    assert.deepEqual(JSON.parse(fs.readFileSync(atomicTarget, 'utf8')), { index: 9 });
+    const leftovers = fs.readdirSync(root).filter((name) => name.endsWith('.tmp'));
+    assert.deepEqual(leftovers, []);
+  } finally {
+    service.usageContext = null;
     fs.rmSync(root, { recursive: true, force: true });
   }
 });

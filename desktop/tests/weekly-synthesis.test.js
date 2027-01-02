@@ -263,7 +263,7 @@ test('publishing restores the prior document and manifest if SQLite fails', asyn
   const row = await service.synthesize({ lectures });
   const previous = await fs.readFile(path.join(input.vaultRoot, 'manifest.json'), 'utf8');
   repository.putKnowledgeDoc = async () => { throw new Error('write failed'); };
-  await assert.rejects(service.synthesize({ lectures, limits: { maxTurns: 0 }, resume: false }), /write failed/);
+  await assert.rejects(service.synthesize({ lectures, limits: { maxTurns: 0 }, resume: false, allowFallbackOverwrite: true }), /write failed/);
   assert.equal(await fs.readFile(row.vaultPath, 'utf8'), row.markdown);
   assert.equal(await fs.readFile(path.join(input.vaultRoot, 'manifest.json'), 'utf8'), previous);
   assert.equal((await repository.getKnowledgeDoc(row.id)).engine, 'pi-agent');
@@ -758,4 +758,73 @@ test('write_knowledge_section rejects duplicate section titles and guides the ag
   assert.equal(row.engine, 'pi-agent', row.doc.fallbackReason);
   assert.equal(row.doc.sections.length, 1);
   assert.match(dupError, /已保存，请勿重复提交/);
+});
+
+test('WeeklySynthesisService protects existing pi-agent vault documents from extractive overwrite and preserves checkpoint for resume', async t => {
+  const input = await fixture(t);
+  const { repository, lectures } = input;
+  const goodService = new WeeklySynthesisService({ ...input, gateway: mockGateway() });
+  const original = await goodService.synthesize({ lectures });
+  assert.equal(original.engine, 'pi-agent');
+  const originalMarkdown = await fs.readFile(original.vaultPath, 'utf8');
+
+  // Re-running with a rate-limited failure during finalization must NOT overwrite existing pi-agent doc
+  const retryGateway = mockGateway();
+  const baseChat = retryGateway.chat.bind(retryGateway);
+  let throttled = false;
+  retryGateway.chat = async (config, options) => {
+    if (!throttled && options.messages.some((m) => m.role === 'tool')) {
+      throttled = true;
+      throw Object.assign(new Error('rate limited at https://api.example.com/v1/chat?api_key=secret123'), { httpStatus: 429 });
+    }
+    return baseChat(config, options);
+  };
+  const failingService = new WeeklySynthesisService({ ...input, gateway: retryGateway });
+  await assert.rejects(
+    failingService.synthesize({ lectures, resume: false }),
+    (err) => err.code === 'rate_limit'
+      && err.resumable === true
+      && err.preservedExisting === true
+      && err.httpStatus === 429
+      && !/secret123/.test(err.detail)
+      && /\[redacted\]/.test(err.detail),
+  );
+  // Existing pi-agent vault doc & markdown are completely untouched
+  assert.equal((await repository.getKnowledgeDoc(original.id)).engine, 'pi-agent');
+  assert.equal(await fs.readFile(original.vaultPath, 'utf8'), originalMarkdown);
+
+  // Resuming from the preserved checkpoint succeeds and updates to pi-agent without re-running turn 1
+  const resumed = await failingService.synthesize({ lectures, resume: true });
+  assert.equal(resumed.id, original.id);
+  assert.equal(resumed.engine, 'pi-agent');
+  assert.equal(retryGateway.requests, 2);
+});
+
+test('WeeklySynthesisService stores sanitized fallbackDetail on extractive fallback and honors allowFallbackOverwrite', async t => {
+  const input = await fixture(t);
+  const { lectures } = input;
+  const leakyGateway = {
+    async chat() {
+      throw Object.assign(
+        new Error('HTTP 401: invalid api_key=sk-topsecret1234567890 Bearer eyJhbGciOiJIUzI1NiJ9 at https://llm.example.com/v1/chat?token=abc&sig=xyz'),
+        { code: 'AI_AUTH_ERROR', httpStatus: 401 },
+      );
+    },
+  };
+  // 1. Fresh fallback (no existing pi-agent doc) records sanitized fallbackDetail
+  const svc = new WeeklySynthesisService({ ...input, gateway: leakyGateway });
+  const fallbackDoc = await svc.synthesize({ lectures });
+  assert.equal(fallbackDoc.engine, 'extractive');
+  assert.equal(fallbackDoc.doc.fallbackReason, 'AI_AUTH_ERROR');
+  assert.ok(fallbackDoc.doc.fallbackDetail);
+  assert.doesNotMatch(fallbackDoc.doc.fallbackDetail, /sk-topsecret1234567890|eyJhbGciOiJIUzI1NiJ9|token=abc|sig=xyz/);
+  assert.match(fallbackDoc.doc.fallbackDetail, /\[redacted\]/);
+
+  // 2. Replace with pi-agent, then explicitly allowFallbackOverwrite: true -> overwrites with sanitized detail
+  const good = await new WeeklySynthesisService({ ...input, gateway: mockGateway() }).synthesize({ lectures, resume: false });
+  assert.equal(good.engine, 'pi-agent');
+  const overwritten = await svc.synthesize({ lectures, resume: false, allowFallbackOverwrite: true });
+  assert.equal(overwritten.engine, 'extractive');
+  assert.equal(overwritten.doc.fallbackReason, 'AI_AUTH_ERROR');
+  assert.doesNotMatch(overwritten.doc.fallbackDetail, /sk-topsecret1234567890|token=abc/);
 });

@@ -67,6 +67,31 @@ function formatCompactTime(ms) {
   return `${m}:${String(s).padStart(2, '0')}`;
 }
 
+const NON_FALLBACK_ERROR_RE = /context[_ ]?length|too many tokens|maximum context|token limit|prompt is too long|invalid.*api.?key|authentication|unauthorized|forbidden|insufficient|quota|billing|balance|rate.?limit|too many requests/i;
+const TOOL_UNSUPPORTED_RE = /unsupported.*tools?|function calling.*unsupported|tool[_ ]?choice|does not support tools?|not support function|tools?.*not supported/i;
+
+function shouldFallbackToJsonMode(error) {
+  if (!error) return false;
+  if (error.httpStatus === 401 || error.httpStatus === 403 || error.httpStatus === 429) return false;
+  const detail = `${error.message || ''} ${error.responseText || ''}`;
+  if (NON_FALLBACK_ERROR_RE.test(detail)) return false;
+  if (error.code === 'AI_EMPTY_RESPONSE') return true;
+  if (TOOL_UNSUPPORTED_RE.test(detail)) return true;
+  return [400, 404, 422, 501].includes(error.httpStatus);
+}
+
+function isValidCheckpointState(parsed) {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+  if (!Array.isArray(parsed.messages) || !parsed.messages.length) return false;
+  if (!parsed.messages.every((m) => m && typeof m === 'object' && typeof m.role === 'string')) return false;
+  if (!Array.isArray(parsed.results)) return false;
+  if (!Array.isArray(parsed.pending)) return false;
+  for (const field of ['turns', 'toolCalls', 'tokens']) {
+    if (typeof parsed[field] !== 'number' || !Number.isFinite(parsed[field]) || parsed[field] < 0) return false;
+  }
+  return true;
+}
+
 function compactMessagesForWire(messages, { thresholdChars = 16000 } = {}) {
   if (!Array.isArray(messages) || !messages.length || !(thresholdChars > 0)) return messages;
   let totalChars = 0;
@@ -164,6 +189,85 @@ function compactMessagesForWire(messages, { thresholdChars = 16000 } = {}) {
         } catch {
           // Leave non-JSON tool output untouched
         }
+      } else if (idx < lastAssistantIdx && toolName === 'inspect_visual_frame' && msg.content.length > 400) {
+        try {
+          const data = JSON.parse(msg.content);
+          if (typeof data?.caption === 'string' && data.caption.length > 240) {
+            return {
+              ...msg,
+              content: JSON.stringify({
+                id: data.id,
+                caption: `${data.caption.slice(0, 220)}… [已压缩，原文共 ${data.caption.length} 字]`,
+              }),
+            };
+          }
+        } catch {
+          // Leave non-JSON tool output untouched
+        }
+      } else if (idx < lastAssistantIdx && toolName === 'capture_video_frame' && msg.content.length > 400) {
+        try {
+          const data = JSON.parse(msg.content);
+          if (typeof data?.caption === 'string' && data.caption.length > 240) {
+            return {
+              ...msg,
+              content: JSON.stringify({
+                id: data.id,
+                source: data.source,
+                startMs: data.startMs,
+                reused: data.reused,
+                caption: `${data.caption.slice(0, 220)}… [已压缩，原文共 ${data.caption.length} 字]`,
+                ...(data.visionSkipped ? { visionSkipped: data.visionSkipped, note: data.note } : {}),
+              }),
+            };
+          }
+        } catch {
+          // Leave non-JSON tool output untouched
+        }
+      } else if (idx < lastAssistantIdx && toolName === 'search_bundle_transcripts' && msg.content.length > 600) {
+        try {
+          const data = JSON.parse(msg.content);
+          if (Array.isArray(data?.items) && data.items.length > 0) {
+            const lines = data.items.map((item) => {
+              const raw = String(item.text || '');
+              const snippet = raw.length > 120 ? `${raw.slice(0, 120)}…` : raw;
+              return `${item.id} [${formatCompactTime(item.startMs)}] ${snippet}`;
+            }).join('\n');
+            return {
+              ...msg,
+              content: JSON.stringify({
+                count: data.items.length,
+                total: data.total,
+                next: data.next,
+                lines,
+              }),
+            };
+          }
+        } catch {
+          // Leave non-JSON tool output untouched
+        }
+      } else if (idx < lastAssistantIdx && toolName === 'read_student_notes' && msg.content.length > 600) {
+        try {
+          const data = JSON.parse(msg.content);
+          if (Array.isArray(data?.items) && data.items.length > 0) {
+            const lines = data.items.map((item) => {
+              const raw = String(item.text || '');
+              const snippet = raw.length > 160 ? `${raw.slice(0, 160)}…` : raw;
+              const suffix = item.nextCharOffset != null ? ` (nextCharOffset=${item.nextCharOffset})` : '';
+              return `${item.id} [${formatCompactTime(item.startMs)}] ${snippet}${suffix}`;
+            }).join('\n');
+            return {
+              ...msg,
+              content: JSON.stringify({
+                count: data.items.length,
+                total: data.total,
+                next: data.next,
+                lines,
+              }),
+            };
+          }
+        } catch {
+          // Leave non-JSON tool output untouched
+        }
       }
     }
 
@@ -217,7 +321,7 @@ class AgentSession {
     this.emit('checkpoint', { file: this.file });
   }
 
-  async request(signal, { maxTokensOverride = null, truncationRetries = 0, emptyRetries = 0, extraUserHint = null } = {}) {
+  async request(signal, { maxTokensOverride = null, truncationRetries = 0, emptyRetries = 0, plainTextRetries = 0, extraUserHint = null } = {}) {
     const state = this.state;
     const native = this.tools.size && !state.jsonMode;
     const wireMessages = compactMessagesForWire(state.messages, { thresholdChars: this.compactThresholdChars });
@@ -241,7 +345,7 @@ class AgentSession {
         const escalatedCap = Math.min(32768, remaining - estimate);
         if (truncationRetries === 0 && options.maxTokens < escalatedCap) {
           this.emit('truncation_retry', { attempt: 1, maxTokens: escalatedCap, withHint: false });
-          return this.request(signal, { maxTokensOverride: escalatedCap, truncationRetries: 1, emptyRetries, extraUserHint });
+          return this.request(signal, { maxTokensOverride: escalatedCap, truncationRetries: 1, emptyRetries, plainTextRetries, extraUserHint });
         }
         const hint = '上一轮输出因超过单次长度上限被截断。请显著缩短本轮单次输出长度：每次只提交 1 个 write_knowledge_section，或将较长内容拆分后分轮调用工具提交。';
         this.emit('truncation_retry', { attempt: truncationRetries + 1, maxTokens: escalatedCap, withHint: true });
@@ -249,6 +353,7 @@ class AgentSession {
           maxTokensOverride: Math.max(options.maxTokens, escalatedCap),
           truncationRetries: 2,
           emptyRetries,
+          plainTextRetries,
           extraUserHint: hint,
         });
       }
@@ -259,6 +364,7 @@ class AgentSession {
             maxTokensOverride,
             truncationRetries,
             emptyRetries: emptyRetries + 1,
+            plainTextRetries,
             extraUserHint: emptyRetries === 0
               ? extraUserHint
               : '上一轮返回了空响应，请继续调用工具完成剩余步骤；若章节已写完，请直接调用终结工具提交最终文档。',
@@ -266,11 +372,10 @@ class AgentSession {
         }
         throw error;
       }
-      if (!native || !([400, 404, 422, 501].includes(error.httpStatus)
-        || error.code === 'AI_EMPTY_RESPONSE' || /unsupported.*tools?|function calling.*unsupported/i.test(error.message))) throw error;
+      if (!native || !shouldFallbackToJsonMode(error)) throw error;
       this.emit('mode_fallback', { mode: 'json', code: error.code || null, httpStatus: error.httpStatus || null, message: error.message });
       state.jsonMode = true;
-      return this.request(signal);
+      return this.request(signal, { plainTextRetries });
     }
     signal?.throwIfAborted();
     const message = reply.choices?.[0]?.message ?? reply;
@@ -281,9 +386,29 @@ class AgentSession {
     if (state.tokens > this.limits.tokenBudget) throw new Error('tokenBudget exceeded');
     const parsed = jsonReply(content);
     const plan = calls.length ? calls : parsed.calls;
-    if (!calls.length && native && (plan.length || !state.results.length)) state.jsonMode = true;
+    if (!calls.length && native && plan.length) state.jsonMode = true;
     if (!calls.length && native && !plan.length && !state.results.length && parsed.text === content) {
-      return this.request(signal);
+      if (plainTextRetries < 2 && state.turns + 1 < this.limits.maxTurns) {
+        this.emit('plain_text_retry', { attempt: plainTextRetries + 1, turn: state.turns });
+        state.turns++;
+        if (plainTextRetries === 0) {
+          return this.request(signal, {
+            plainTextRetries: 1,
+            extraUserHint: '请直接调用可用工具完成任务，不要仅输出纯文本说明。',
+          });
+        }
+        this.emit('mode_fallback', {
+          mode: 'json',
+          code: 'PLAIN_TEXT_FALLBACK',
+          httpStatus: null,
+          message: 'Native tool mode returned plain text without tool calls',
+        });
+        state.jsonMode = true;
+        return this.request(signal, {
+          plainTextRetries: 2,
+          extraUserHint: '请按 JSON 工具计划格式调用工具，不要仅输出纯文本。',
+        });
+      }
     }
     const pending = plan.map((call, i) => {
       const fn = call.function || call;
@@ -314,7 +439,7 @@ class AgentSession {
       this.emit('tool_call', { id: entry.id, name: entry.function.name, arguments: entry.function.arguments });
     }
     signal?.throwIfAborted();
-    const outcomes = await Promise.all(batch.map(async (entry) => {
+    const settled = await Promise.allSettled(batch.map(async (entry) => {
       const { id, function: fn } = entry;
       try {
         const tool = this.tools.get(fn.name);
@@ -330,9 +455,20 @@ class AgentSession {
         return { entry, result: { error: error.message }, fatal: null };
       }
     }));
-    const fatalOutcome = outcomes.find((o) => o.fatal);
-    if (fatalOutcome) throw fatalOutcome.fatal;
-    for (const { entry, result } of outcomes) {
+    const outcomes = settled.map((item, idx) => (
+      item.status === 'fulfilled'
+        ? item.value
+        : { entry: batch[idx], result: null, fatal: item.reason }
+    ));
+    const succeeded = [];
+    const completedEntries = new Set();
+    let fatalError = null;
+    for (const outcome of outcomes) {
+      if (outcome.fatal) {
+        if (!fatalError) fatalError = outcome.fatal;
+        continue;
+      }
+      const { entry, result } = outcome;
       const { id, function: fn } = entry;
       const tool = this.tools.get(fn.name);
       const formatted = (!result?.error && typeof tool?.formatToolMessage === 'function')
@@ -341,17 +477,24 @@ class AgentSession {
       const content = typeof formatted === 'string' ? formatted : JSON.stringify(formatted ?? null);
       state.messages.push({ role: 'tool', tool_call_id: id, content });
       state.results.push({ name: fn.name, result });
-      state.pending.shift();
       state.toolCalls++;
+      completedEntries.add(entry);
+      succeeded.push(outcome);
       if (tool?.terminal && !result?.error) {
         state.pending = [];
         state.done = true;
       }
     }
-    await this.checkpoint();
-    for (const { entry, result } of outcomes) {
-      this.emit('tool_result', { id: entry.id, name: entry.function.name, result });
+    if (!state.done && completedEntries.size > 0) {
+      state.pending = state.pending.filter((entry) => !completedEntries.has(entry));
     }
+    if (succeeded.length > 0) {
+      await this.checkpoint();
+      for (const { entry, result } of succeeded) {
+        this.emit('tool_result', { id: entry.id, name: entry.function.name, result });
+      }
+    }
+    if (fatalError) throw fatalError;
   }
 
   async run(prompt, { resume = false, signal = this.signal } = {}) {
@@ -363,7 +506,19 @@ class AgentSession {
         const saved = await fs.readFile(this.file, 'utf8').catch(error => {
           if (error.code !== 'ENOENT') throw error;
         });
-        if (saved) this.state = JSON.parse(saved);
+        if (saved !== undefined) {
+          let parsed;
+          try {
+            parsed = JSON.parse(saved);
+          } catch {
+            parsed = null;
+          }
+          if (!isValidCheckpointState(parsed)) {
+            this.emit('checkpoint_corrupt', { file: this.file });
+            throw Object.assign(new Error('断点文件已损坏，无法恢复。'), { code: 'CHECKPOINT_CORRUPT' });
+          }
+          this.state = parsed;
+        }
       }
       const state = this.state;
       if (state.messages.length === 1 || (!resume && state.done)) {

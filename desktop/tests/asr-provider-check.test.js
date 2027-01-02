@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { SummaryService } = require('../src/summarize');
+const { resolveSenseVoiceThreads } = require('../src/sensevoice-sidecar');
 const { resolveBinary } = require('../src/download-manager');
 
 function fixture(context) {
@@ -30,7 +31,7 @@ function fixture(context) {
 }
 
 for (const [provider, engine, threads] of [
-  ['sensevoice', 'sensevoice-small', 1],
+  ['sensevoice', 'sensevoice-small', resolveSenseVoiceThreads()],
   ['tinyasr', 'tinyasr-zh', 2],
 ]) {
   test(`${provider} provider check transcribes a real five-second audio clip`, async (context) => {
@@ -73,6 +74,18 @@ test('TinyASR provider check rejects silent single-thread fallback', async (cont
     segments: [{ text: '有文本', start: 0, end: 2 }],
   });
   await assert.rejects(() => service.testProvider('asr'), /线程数不符合要求/);
+});
+
+test('SenseVoice provider check uses resolveSenseVoiceThreads and rejects mismatched thread count', async (context) => {
+  const { service } = fixture(context);
+  service.saveSettings({ asrProvider: 'sensevoice' });
+  service.transcription.senseVoice = {};
+  const expected = resolveSenseVoiceThreads();
+  service.transcription.transcribe = async () => ({
+    complete: true, used: true, engine: 'sensevoice-small', timePrecision: 'segment', threads: expected + 1,
+    segments: [{ text: '有文本', start: 0, end: 2 }],
+  });
+  await assert.rejects(() => service.testProvider('asr'), new RegExp(`预期 ${expected}`));
 });
 
 test('ordinary provider check does not load a local model without an explicit audio fixture', async (context) => {

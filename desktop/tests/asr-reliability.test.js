@@ -374,3 +374,159 @@ test('exportStudyToDirectory writes sanitized Course/Date/Title layout atomicall
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('SummaryService.generate marks incompleteTranscript and visionFailed as degraded and skips healthy cache hit', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'buct-sum-degraded-'));
+  const video = path.join(root, 'video.mp4');
+  fs.writeFileSync(video, Buffer.from('video'));
+  const framePath = path.join(root, 'f1.jpg');
+  fs.writeFileSync(framePath, Buffer.from('jpeg'));
+  const service = new SummaryService({ dataDir: root, ffmpegPath: 'fake', probeDuration: async () => 120 });
+  service.saveSettings({
+    visionEnabled: true,
+    asrProvider: 'sensevoice',
+    textProvider: 'openai-compatible',
+    textBaseUrl: 'http://127.0.0.1:1234/v1',
+    textModel: 'mock',
+    visionProvider: 'openai-compatible',
+    visionBaseUrl: 'http://127.0.0.1:1234/v1',
+    visionModel: 'mock',
+  });
+  let synthCalls = 0;
+  let completeFlag = false;
+  let failVision = false;
+  service._extractFrames = async () => ({ frames: [{ id: 'F001', time: 5, end: 10, path: framePath }], interval: 10 });
+  service._transcribe = async () => ({
+    used: true, complete: completeFlag, engine: 'sensevoice-small', model: 'sensevoice-small-int8',
+    timePrecision: 'segment', reason: completeFlag ? '' : '部分转写失败',
+    text: '[T001 0:00] 测试',
+    segments: [{ id: 'T001', startMs: 0, endMs: 5000, start: 0, end: 5, text: '测试' }],
+  });
+  service._describeFrames = async () => {
+    if (failVision) throw new Error('vision 500');
+    return ['【画面 0:05｜证据 F001】\n板书'];
+  };
+  service._synthesizeStudy = async () => {
+    synthCalls += 1;
+    return { overview: '概览', keyPointItems: [], sections: [], terms: [], questionItems: [], limitations: '' };
+  };
+  try {
+    // 1) Incomplete transcript -> degraded = true, incompleteTranscript = true, visionFailed = false
+    const r1 = await service.generate({ newId: 'deg-1', filePath: video, duration: 120 });
+    assert.equal(r1.meta.incompleteTranscript, true);
+    assert.equal(r1.meta.visionFailed, false);
+    assert.equal(r1.meta.degraded, true);
+    assert.equal(synthCalls, 1);
+
+    // Next generate must NOT serve degraded cache hit; now transcript is complete but vision fails
+    completeFlag = true;
+    failVision = true;
+    const r2 = await service.generate({ newId: 'deg-1', filePath: video, duration: 120 });
+    assert.equal(synthCalls, 2);
+    assert.equal(r2.meta.cached, false);
+    assert.equal(r2.meta.incompleteTranscript, false);
+    assert.equal(r2.meta.visionFailed, true);
+    assert.equal(r2.meta.degraded, true);
+
+    // Next generate must still re-run because r2 was degraded; now both succeed -> healthy cache
+    failVision = false;
+    const r3 = await service.generate({ newId: 'deg-1', filePath: video, duration: 120 });
+    assert.equal(synthCalls, 3);
+    assert.equal(r3.meta.degraded, false);
+    assert.equal(r3.meta.incompleteTranscript, false);
+    assert.equal(r3.meta.visionFailed, false);
+
+    // Healthy run IS served from cache
+    const r4 = await service.generate({ newId: 'deg-1', filePath: video, duration: 120 });
+    assert.equal(synthCalls, 3);
+    assert.equal(r4.meta.cached, true);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('SummaryService.generate derives duration from transcript instead of clamping to 600s and throws MEDIA_DURATION_UNKNOWN when unavailable', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'buct-sum-duration-'));
+  const video = path.join(root, 'lecture.mp4');
+  fs.writeFileSync(video, Buffer.from('video'));
+  const service = new SummaryService({
+    dataDir: root,
+    ffmpegPath: 'fake',
+    probeDuration: async () => 0,
+  });
+  service.saveSettings({
+    visionEnabled: false,
+    asrProvider: 'sensevoice',
+    textProvider: 'openai-compatible',
+    textBaseUrl: 'http://127.0.0.1:1234/v1',
+    textModel: 'mock',
+  });
+  let capturedDuration = 0;
+  service._transcribe = async () => ({
+    used: true, complete: true, engine: 'sensevoice-small', model: 'sensevoice-small-int8',
+    timePrecision: 'segment', text: '[T001 1:59:50] 结尾',
+    segments: [{ id: 'T001', startMs: 7190000, endMs: 7200000, start: 7190, end: 7200, text: '结尾' }],
+  });
+  service._synthesizeStudy = async (input) => {
+    capturedDuration = input.duration;
+    return { overview: '长课', keyPointItems: [], sections: [], terms: [], questionItems: [], limitations: '' };
+  };
+  try {
+    const res = await service.generate({ newId: 'long-dur', filePath: video, duration: 0 });
+    assert.ok(res.meta.duration >= 7200, `expected >= 7200s, got ${res.meta.duration}`);
+    assert.ok(capturedDuration >= 7200);
+
+    // Without probe duration AND without transcript duration -> structured MEDIA_DURATION_UNKNOWN error
+    service._transcribe = async () => ({
+      used: false, complete: false, reason: '无音频', segments: [], chunks: [],
+    });
+    await assert.rejects(
+      () => service.generate({ newId: 'unknown-dur', filePath: video, duration: 0 }),
+      (err) => err.code === 'MEDIA_DURATION_UNKNOWN' && err.retryable === true,
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('runFfmpeg and runWhisperCli set AI_CANCELLED/AbortError on abort, escalate SIGTERM to SIGKILL, and wait for exit', async (context) => {
+  const childProcess = require('node:child_process');
+  const originalSpawn = childProcess.spawn;
+  const summarizePath = require.resolve('../src/summarize');
+  const originalCached = require.cache[summarizePath];
+  const created = [];
+  childProcess.spawn = () => {
+    const child = new EventEmitter();
+    child.stderr = new EventEmitter();
+    child.signals = [];
+    child.kill = (sig) => {
+      child.signals.push(sig || 'SIGTERM');
+      if (sig === 'SIGKILL') {
+        setTimeout(() => child.emit('exit', null, 'SIGKILL'), 10);
+      }
+    };
+    created.push(child);
+    return child;
+  };
+  delete require.cache[summarizePath];
+  context.after(() => {
+    childProcess.spawn = originalSpawn;
+    if (originalCached) require.cache[summarizePath] = originalCached;
+    else delete require.cache[summarizePath];
+  });
+  const { runFfmpeg, runWhisperCli } = require('../src/summarize');
+
+  const ac1 = new AbortController();
+  const p1 = runFfmpeg('ffmpeg', ['-i', 'in.mp4'], ac1.signal);
+  setTimeout(() => ac1.abort(), 20);
+  await assert.rejects(p1, (err) => err.code === 'AI_CANCELLED' && err.name === 'AbortError');
+  assert.ok(created[0].signals.includes('SIGTERM'));
+  assert.ok(created[0].signals.includes('SIGKILL'));
+
+  const ac2 = new AbortController();
+  const p2 = runWhisperCli('whisper-cli', ['-f', 'in.wav'], ac2.signal);
+  setTimeout(() => ac2.abort(), 20);
+  await assert.rejects(p2, (err) => err.code === 'AI_CANCELLED' && err.name === 'AbortError');
+  assert.ok(created[1].signals.includes('SIGTERM'));
+  assert.ok(created[1].signals.includes('SIGKILL'));
+});

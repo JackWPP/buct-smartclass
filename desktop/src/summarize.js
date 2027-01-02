@@ -11,6 +11,7 @@ const { mediaInputArguments, readOnlineTimeline } = require('./online-study-inpu
 const { resolveMediaTimestamp } = require('./timeline-frame-service');
 const { ModelGateway, validateBaseUrl, normalizeProvider, DEFAULT_BASE_URLS } = require('./model-providers');
 const { TranscriptionService, isLoopbackHttpUrl } = require('./transcription-service');
+const { resolveSenseVoiceThreads } = require('./sensevoice-sidecar');
 const {
   normalizeStudySummary,
   validateStudyEvidence,
@@ -22,6 +23,45 @@ const {
 
 const DEFAULT_STUDY_MODEL = 'bailian/deepseek-v4.1-flash-1214';
 const STUDY_BUDGETS = { map: 16384, reduce: 16384, final: 32768, vision: 8192, qa: 8192 };
+const MODEL_METRICS_MAX_BYTES = 8 * 1024 * 1024;
+const PROCESS_KILL_GRACE_MS = 2000;
+
+function createCancelledError(message = '已取消生成摘要。') {
+  return Object.assign(new Error(message), { code: 'AI_CANCELLED', name: 'AbortError' });
+}
+
+function unknownDurationError() {
+  return Object.assign(
+    new Error('无法获取录播时长，请检查媒体文件或网络连接后重试。'),
+    { code: 'MEDIA_DURATION_UNKNOWN', retryable: true },
+  );
+}
+
+function parseIsoTimestampMs(value) {
+  if (typeof value !== 'string' || !value.trim()) return null;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+function deriveDurationFromTranscript(transcript) {
+  if (!transcript || typeof transcript !== 'object') return 0;
+  const items = [
+    ...(Array.isArray(transcript.segments) ? transcript.segments : []),
+    ...(Array.isArray(transcript.chunks) ? transcript.chunks : []),
+  ];
+  let maxEndSec = 0;
+  for (const item of items) {
+    if (!item || typeof item !== 'object') continue;
+    const endSec = Number(item.end) > 0
+      ? Number(item.end)
+      : (Number(item.endMs) > 0 ? Number(item.endMs) / 1000 : 0);
+    const startSec = Number(item.start) > 0
+      ? Number(item.start)
+      : (Number(item.startMs) > 0 ? Number(item.startMs) / 1000 : 0);
+    maxEndSec = Math.max(maxEndSec, endSec, startSec);
+  }
+  return maxEndSec > 0 ? Math.ceil(maxEndSec) + 2 : 0;
+}
 
 const DEFAULT_SETTINGS = {
   baseUrl: 'http://127.0.0.1:3425/v1',
@@ -184,32 +224,65 @@ function validateSummaryEvidence(summary, evidence, duration) {
 }
 
 async function runFfmpeg(ffmpegPath, args, signal, timeoutMs = 10 * 60 * 1000) {
+  if (signal?.aborted) throw createCancelledError('已取消生成摘要。');
   return new Promise((resolve, reject) => {
-    const child = spawn(ffmpegPath, ['-threads', '1', '-filter_threads', '1', ...args], { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
+    let child;
+    try {
+      child = spawn(ffmpegPath, ['-threads', '1', '-filter_threads', '1', ...args], { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
+    } catch (error) {
+      reject(new Error(`无法启动 ffmpeg：${error.message}`));
+      return;
+    }
     let stderr = '';
     let settled = false;
-    const timer = setTimeout(() => {
-      try { child.kill(); } catch { /* ignore */ }
-      finish(new Error('处理视频超时。'));
-    }, timeoutMs);
-    const onAbort = () => {
-      try { child.kill(); } catch { /* ignore */ }
-      finish(new Error('已取消生成摘要。'));
-    };
-    const finish = (error) => {
+    let exited = false;
+    child.once('exit', () => { exited = true; });
+    child.once('close', () => { exited = true; });
+    const finish = (error, { waitForExit = false } = {}) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       signal?.removeEventListener('abort', onAbort);
-      if (error) reject(error);
-      else resolve({ stderr });
+      const settle = () => {
+        if (error) reject(error);
+        else resolve({ stderr });
+      };
+      if (!waitForExit || exited) {
+        settle();
+        return;
+      }
+      let exitHandled = false;
+      const done = () => {
+        if (exitHandled) return;
+        exitHandled = true;
+        clearTimeout(killTimer);
+        settle();
+      };
+      const killTimer = setTimeout(() => {
+        try { child.kill('SIGKILL'); } catch { /* ignore */ }
+        done();
+      }, PROCESS_KILL_GRACE_MS);
+      if (typeof killTimer.unref === 'function') killTimer.unref();
+      child.once('exit', done);
+      child.once('close', done);
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        done();
+      }
+    };
+    const timer = setTimeout(() => {
+      finish(new Error('处理视频超时。'), { waitForExit: true });
+    }, timeoutMs);
+    const onAbort = () => {
+      finish(createCancelledError('已取消生成摘要。'), { waitForExit: true });
     };
     if (signal?.aborted) {
       onAbort();
       return;
     }
     signal?.addEventListener('abort', onAbort, { once: true });
-    child.stderr.on('data', (chunk) => {
+    child.stderr?.on('data', (chunk) => {
       stderr = `${stderr}${chunk.toString('utf8')}`.slice(-200000);
     });
     child.on('error', (error) => finish(new Error(`无法启动 ffmpeg：${error.message}`)));
@@ -225,6 +298,7 @@ async function runFfmpeg(ffmpegPath, args, signal, timeoutMs = 10 * 60 * 1000) {
 }
 
 async function runWhisperCli(cliPath, args, signal, timeoutMs = 60 * 60 * 1000) {
+  if (signal?.aborted) throw createCancelledError('已取消生成摘要。');
   return new Promise((resolve, reject) => {
     let child;
     try {
@@ -235,28 +309,54 @@ async function runWhisperCli(cliPath, args, signal, timeoutMs = 60 * 60 * 1000) 
     }
     let stderr = '';
     let settled = false;
-    const finish = (error) => {
+    let exited = false;
+    child.once('exit', () => { exited = true; });
+    child.once('close', () => { exited = true; });
+    const finish = (error, { waitForExit = false } = {}) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       signal?.removeEventListener('abort', onAbort);
-      if (error) reject(error);
-      else resolve();
+      const settle = () => {
+        if (error) reject(error);
+        else resolve();
+      };
+      if (!waitForExit || exited) {
+        settle();
+        return;
+      }
+      let exitHandled = false;
+      const done = () => {
+        if (exitHandled) return;
+        exitHandled = true;
+        clearTimeout(killTimer);
+        settle();
+      };
+      const killTimer = setTimeout(() => {
+        try { child.kill('SIGKILL'); } catch { /* ignore */ }
+        done();
+      }, PROCESS_KILL_GRACE_MS);
+      if (typeof killTimer.unref === 'function') killTimer.unref();
+      child.once('exit', done);
+      child.once('close', done);
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        done();
+      }
     };
     const onAbort = () => {
-      try { child.kill(); } catch { /* ignore */ }
-      finish(new Error('已取消生成摘要。'));
+      finish(createCancelledError('已取消生成摘要。'), { waitForExit: true });
     };
     const timer = setTimeout(() => {
-      try { child.kill(); } catch { /* ignore */ }
-      finish(new Error('本地语音识别超时。'));
+      finish(new Error('本地语音识别超时。'), { waitForExit: true });
     }, timeoutMs);
     if (signal?.aborted) {
       onAbort();
       return;
     }
     signal?.addEventListener('abort', onAbort, { once: true });
-    child.stderr.on('data', (chunk) => {
+    child.stderr?.on('data', (chunk) => {
       stderr = `${stderr}${chunk.toString('utf8')}`.slice(-4000);
     });
     child.on('error', (error) => finish(new Error(`无法启动本地语音识别：${error.message}`)));
@@ -296,7 +396,7 @@ function fallbackStudyChunk(chunk, reason) {
 
 function writeJsonAtomic(filePath, value, pretty = false) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  const temporary = `${filePath}.${process.pid}.tmp`;
+  const temporary = `${filePath}.${process.pid}.${crypto.randomUUID()}.tmp`;
   try {
     fs.writeFileSync(temporary, JSON.stringify(value, null, pretty ? 2 : 0), { encoding: 'utf8', mode: 0o600 });
     fs.renameSync(temporary, filePath);
@@ -435,7 +535,19 @@ class SummaryService {
       jsonMode: Boolean(record.jsonMode),
     };
     try {
-      fs.appendFileSync(context.filePath, `${JSON.stringify(entry)}\n`, 'utf8');
+      const target = context.filePath;
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      try {
+        const stat = fs.statSync(target);
+        if (stat.size >= MODEL_METRICS_MAX_BYTES) {
+          const rotated = `${target}.1`;
+          try { fs.rmSync(rotated, { force: true }); } catch { /* ignore */ }
+          fs.renameSync(target, rotated);
+        }
+      } catch (err) {
+        if (err?.code !== 'ENOENT') { /* best-effort rotation */ }
+      }
+      fs.appendFileSync(target, `${JSON.stringify(entry)}\n`, 'utf8');
     } catch {}
   }
 
@@ -688,7 +800,9 @@ class SummaryService {
             inputPath: target, workDir, config, duration: 5, force: true,
           });
           if (!result.complete || !result.used) throw new Error('本地语音识别未能完整识别验收音频。');
-          const expectedThreads = config.provider === 'tinyasr' ? 2 : 1;
+          const expectedThreads = config.provider === 'tinyasr'
+            ? (Number(config.numThreads) || 2)
+            : resolveSenseVoiceThreads(config.numThreads);
           if (result.threads !== expectedThreads) {
             throw new Error(`本地语音识别线程数不符合要求：预期 ${expectedThreads}，实际 ${result.threads ?? '未知'}。`);
           }
@@ -762,7 +876,20 @@ class SummaryService {
     const query = cleanText(question);
     if (!query || query.length > 1000) throw new Error('请输入 1–1000 字的课程问题。');
     const entry = this.getExportEntry(id);
-    const segments = entry?.result?.transcript?.segments || [];
+    let segments = Array.isArray(entry?.result?.transcript?.segments) && entry.result.transcript.segments.length
+      ? entry.result.transcript.segments
+      : (Array.isArray(entry?.result?.transcript?.chunks) && entry.result.transcript.chunks.length
+        ? entry.result.transcript.chunks
+        : null);
+    if (!segments?.length) {
+      const aiState = await this.repository?.getAiState?.(`summary:${id}`).catch(() => null);
+      const repoTranscript = aiState?.data?.transcript;
+      segments = Array.isArray(repoTranscript?.segments) && repoTranscript.segments.length
+        ? repoTranscript.segments
+        : (Array.isArray(repoTranscript?.chunks) && repoTranscript.chunks.length
+          ? repoTranscript.chunks
+          : []);
+    }
     if (!segments.length) throw new Error('这节课还没有可检索的逐字稿，请先生成转写和复习文档。');
     const normalized = query.toLowerCase();
     const tokens = new Map();
@@ -1670,25 +1797,80 @@ class SummaryService {
     return entry ? { ...entry, result: this.getCached(newId) } : null;
   }
 
-  async importCampusResult(newId, result, evidenceFiles, importId) {
+  async importCampusResult(newId, result, evidenceFiles = {}, importId = '', options = {}) {
     const id = String(newId);
+    const previous = this.cache[id] || null;
+    const existingAiState = await this.repository?.getAiState?.(`summary:${id}`).catch(() => null);
+    const incomingMs = parseIsoTimestampMs(result?.meta?.generatedAt);
+    const prevCacheMs = parseIsoTimestampMs(previous?.result?.meta?.generatedAt);
+    const prevRepoMs = parseIsoTimestampMs(existingAiState?.data?.meta?.generatedAt);
+    const existingMs = prevCacheMs != null && prevRepoMs != null
+      ? Math.max(prevCacheMs, prevRepoMs)
+      : (prevCacheMs ?? prevRepoMs);
+    if (!options?.force && incomingMs != null && existingMs != null && incomingMs < existingMs) {
+      return { imported: false, skipped: true, reason: 'stale' };
+    }
+
+    let mergedResult = result && typeof result === 'object'
+      ? { ...result, meta: { ...(result.meta || {}) } }
+      : result;
+    if (mergedResult && typeof mergedResult === 'object' && !mergedResult.transcript?.used) {
+      const existingTranscript = (previous?.result?.transcript?.used && previous.result.transcript.complete === true)
+        ? previous.result.transcript
+        : ((existingAiState?.data?.transcript?.used && existingAiState.data.transcript.complete === true)
+          ? existingAiState.data.transcript
+          : null);
+      if (existingTranscript) {
+        mergedResult = {
+          ...mergedResult,
+          transcript: existingTranscript,
+          meta: {
+            ...(mergedResult.meta || {}),
+            preservedLocalTranscript: true,
+          },
+        };
+      }
+    }
+
     const workDir = path.join(this.workRoot, 'campus-' + crypto.createHash('sha256').update(String(importId)).update(id).digest('hex'));
     await fsp.mkdir(workDir, { recursive: true, mode: 0o700 });
     const files = {};
-    for (const [evidenceId, file] of Object.entries(evidenceFiles)) {
-      if (!/^[\w-]{1,64}$/.test(evidenceId)) continue;
-      const target = path.join(workDir, evidenceId + path.extname(file));
-      await fsp.copyFile(file, target);
-      files[evidenceId] = target;
+    try {
+      for (const [evidenceId, file] of Object.entries(evidenceFiles || {})) {
+        if (!/^[\w-]{1,64}$/.test(evidenceId)) continue;
+        const target = path.join(workDir, evidenceId + path.extname(file));
+        await fsp.copyFile(file, target);
+        files[evidenceId] = target;
+      }
+      const signature = `remote:${importId}`;
+      const configFingerprint = cleanText(mergedResult?.meta?.configFingerprint) || signature;
+      const aiStateFingerprint = `${signature}|${configFingerprint}`;
+      await this.repository?.putAiState?.({
+        key: `summary:${id}`,
+        kind: 'study-summary',
+        subjectId: id,
+        fingerprint: aiStateFingerprint,
+        data: mergedResult,
+      });
+      this.cache[id] = {
+        signature,
+        configFingerprint,
+        workDir,
+        evidenceFiles: files,
+        createdAt: mergedResult?.meta?.createdAt || mergedResult?.meta?.generatedAt || new Date().toISOString(),
+        result: mergedResult,
+      };
+      this._saveCache();
+      if (previous?.workDir && previous.workDir !== workDir) {
+        this._removeWorkDirIfSafe(previous.workDir);
+      }
+      return { imported: true, skipped: false, result: mergedResult };
+    } catch (error) {
+      if (previous?.workDir !== workDir) {
+        this._removeWorkDirIfSafe(workDir);
+      }
+      throw error;
     }
-    this.cache[id] = {
-      signature: 'remote:' + importId, configFingerprint: '', workDir, evidenceFiles: files,
-      createdAt: result.meta?.createdAt || new Date().toISOString(), result,
-    };
-    this._saveCache();
-    await this.repository?.putAiState?.({
-      key: `summary:${id}`, kind: 'study-summary', subjectId: id, data: result,
-    });
   }
 
   getCached(newId) {
@@ -1739,6 +1921,17 @@ class SummaryService {
         }
       }
       delete this.cache[key];
+      if (this.repository?.deleteAiState) {
+        Promise.resolve(this.repository.deleteAiState(`summary:${key}`)).catch(() => null);
+      } else if (this.repository?.putAiState) {
+        Promise.resolve(this.repository.putAiState({
+          key: `summary:${key}`,
+          kind: 'study-summary',
+          subjectId: key,
+          fingerprint: null,
+          data: null,
+        })).catch(() => null);
+      }
     }
     this._saveCache();
     return true;
@@ -1909,20 +2102,34 @@ class SummaryService {
       try {
         progress({ phase: 'prepare', progress: 0.02, message: '正在读取本地视频信息…' });
         let effectiveDuration = Number(duration) || 0;
-        if (!durationReliable) {
+        if (!durationReliable || !effectiveDuration) {
           try {
-            const probed = await ffprobeDuration(filePath, this.ffprobePath);
-            if (probed) effectiveDuration = probed;
+            const probed = await this.probeDuration(filePath, this.ffprobePath);
+            if (Number(probed) > 0) effectiveDuration = Number(probed);
           } catch {
             // 保留前端传入的时长
           }
         }
-        if (!effectiveDuration) effectiveDuration = 600;
+        if (!effectiveDuration) {
+          const cachedDuration = deriveDurationFromTranscript(cached?.result?.transcript);
+          if (cachedDuration > 0) {
+            effectiveDuration = cachedDuration;
+          } else {
+            const existingState = await this.repository?.getAiState?.(`summary:${id}`).catch(() => null);
+            const repoDuration = deriveDurationFromTranscript(existingState?.data?.transcript);
+            if (repoDuration > 0) effectiveDuration = repoDuration;
+          }
+        }
 
         let frames = [];
         let interval = 0;
+        let transcript = null;
         const shouldExtractFrames = this.settings.visionEnabled !== false || this.settings.asrProvider === 'none';
-        if (shouldExtractFrames) {
+        const transcriptWorkDir = (!force && audioInputFingerprint && audioInputFingerprint !== signature)
+          ? this._workDirFor(`${safeId}-${crypto.createHash('sha256').update(String(audioInputFingerprint)).digest('hex').slice(0, 16)}`)
+          : workDir;
+
+        const runExtractFrames = async () => {
           progress({ phase: 'frames', progress: 0.08, message: '正在准备课堂关键帧…' });
           const extracted = await this._extractFrames(filePath, workDir, effectiveDuration, job.controller.signal, progress, { force });
           frames = extracted.frames || [];
@@ -1930,24 +2137,43 @@ class SummaryService {
           if (Number(extracted.duration) > 0) effectiveDuration = Number(extracted.duration);
           if (!frames.length) throw new Error('未能从视频中抽取关键画面，请确认文件可被 FFmpeg 解码。');
           await updateJob({ stage: 'frames', progress: 0.12 });
+        };
+
+        const runTranscribeStage = async () => {
+          transcript = await this._transcribe(
+            audioFilePath || filePath,
+            transcriptWorkDir,
+            job.controller.signal,
+            progress,
+            { force, duration: effectiveDuration, onStreamExpired, cacheFree },
+          );
+          if (!effectiveDuration) {
+            const derived = deriveDurationFromTranscript(transcript);
+            if (derived > 0) effectiveDuration = derived;
+          }
+          await updateJob({ stage: 'transcript', progress: transcript.used ? 0.4 : 0.24 });
+        };
+
+        if (effectiveDuration > 0 || isVirtualMedia) {
+          if (shouldExtractFrames) await runExtractFrames();
+          await runTranscribeStage();
+        } else if (this.settings.asrProvider !== 'none') {
+          await runTranscribeStage();
+          if (!(effectiveDuration > 0)) throw unknownDurationError();
+          if (shouldExtractFrames) await runExtractFrames();
+        } else {
+          throw unknownDurationError();
         }
 
-        const transcriptWorkDir = (!force && audioInputFingerprint && audioInputFingerprint !== signature)
-          ? this._workDirFor(`${safeId}-${crypto.createHash('sha256').update(String(audioInputFingerprint)).digest('hex').slice(0, 16)}`)
-          : workDir;
-        const transcript = await this._transcribe(
-          audioFilePath || filePath,
-          transcriptWorkDir,
-          job.controller.signal,
-          progress,
-          { force, duration: effectiveDuration, onStreamExpired, cacheFree },
-        );
-        await updateJob({ stage: 'transcript', progress: transcript.used ? 0.4 : 0.24 });
+        if (!(effectiveDuration > 0)) throw unknownDurationError();
+
         if (!frames.length && !transcript.used) {
           throw new Error(transcript.reason ? `未能获取语音转写内容：${transcript.reason}` : '未启用画面理解且未能获取语音转写内容。');
         }
+        const incompleteTranscript = Boolean(transcript.used && transcript.complete === false);
         let notes = [];
         let visionNote = '';
+        let visionFailed = false;
         if (this.settings.visionEnabled) {
           try {
             notes = await this._describeFrames(
@@ -1960,6 +2186,7 @@ class SummaryService {
             );
           } catch (error) {
             if (!transcript.used || job.controller.signal.aborted) throw error;
+            visionFailed = true;
             visionNote = `画面理解不可用，已仅使用语音转写：${error.message}`;
           }
         } else {
@@ -2017,7 +2244,9 @@ class SummaryService {
             transcriptTimePrecision: transcript.timePrecision || 'chunk',
             studyPipeline: transcript.used ? 'map-reduce-v5.1' : 'visual-v2',
             metricsRunId: runId,
-            degraded: Boolean(summary.degraded),
+            degraded: Boolean(summary.degraded || incompleteTranscript || visionFailed),
+            incompleteTranscript,
+            visionFailed,
             degradedNodes: Number(summary.degradedNodes) || 0,
             recoveredFromTruncation: Boolean(summary.recoveredFromTruncation),
             fallbackKind: summary.fallbackKind || '',
@@ -2070,7 +2299,7 @@ class SummaryService {
         }
         await updateJob({
           stage: 'error',
-          state: /取消/.test(String(error.message || '')) ? 'cancelled' : 'failed',
+          state: error?.code === 'AI_CANCELLED' || /取消/.test(String(error.message || '')) ? 'cancelled' : 'failed',
           error: error.message || String(error),
         });
         throw error;
@@ -2092,10 +2321,14 @@ class SummaryService {
 module.exports = {
   SummaryService,
   DEFAULT_SETTINGS,
+  MODEL_METRICS_MAX_BYTES,
   validateBaseUrl,
   extractJsonObject,
   normalizeSummary,
   formatTimestamp,
   parseTimestamp,
   validateSummaryEvidence,
+  runFfmpeg,
+  runWhisperCli,
+  writeJsonAtomic,
 };

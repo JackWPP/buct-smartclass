@@ -584,6 +584,22 @@ function visionUnsupportedError(message) {
   return error;
 }
 
+function sanitizeFallbackDetail(error, fallbackReason) {
+  if (!error) {
+    if (fallbackReason === 'incomplete') return '模型未在规定轮次内调用终结工具提交完整讲义。';
+    return '';
+  }
+  let text = String(error.message || '').trim();
+  if (!text) return '';
+  text = text.replace(/(https?:\/\/[^\s"'<>?#]+)\?[^\s"'<>#]*/gi, '$1?[redacted]');
+  text = text.replace(/\bBearer\s+[A-Za-z0-9._~+/-]+=*/gi, 'Bearer [redacted]');
+  text = text.replace(/\b(?:sk|pk|rk|key|tok)-[A-Za-z0-9_-]{8,}\b/gi, '[redacted]');
+  text = text.replace(/\b(api[_-]?key|token|secret|password|authorization|cookie|wengine_vpn_ticket\w*|PowerCreatorCMSAuthenticationID)\s*[:=]\s*[^\s,;'"&]+/gi, '$1=[redacted]');
+  text = text.replace(/\s+/g, ' ').trim();
+  if (text.length > 240) text = text.slice(0, 237) + '...';
+  return text;
+}
+
 class WeeklySynthesisService {
   constructor({ repository, vaultRoot = path.join(repository.dataDir, 'vault'),
     gateway = new ModelGateway(), textConfig = {}, visionConfig, summaryService,
@@ -647,7 +663,7 @@ class WeeklySynthesisService {
     return reply.text;
   }
 
-  async synthesize({ lectures, abortSignal, onEvent, limits, resume = true, visualOptions = {}, ...scope }) {
+  async synthesize({ lectures, abortSignal, onEvent, limits, resume = true, allowFallbackOverwrite = false, visualOptions = {}, ...scope }) {
     abortSignal?.throwIfAborted();
     const ordered = chronological(lectures);
     const meta = scopeInfo(ordered, scope);
@@ -761,6 +777,7 @@ class WeeklySynthesisService {
     const initialPrompt = `${meta.title}\n\n本课资料清单：\n${bundleManifest}`;
     let content;
     let fallbackReason;
+    let caughtError = null;
     try {
       const output = await session.run(initialPrompt, { resume });
       content = output.results.findLast(item => item.name === 'finalize_knowledge_doc' && item.result?.final)?.result.final;
@@ -768,6 +785,7 @@ class WeeklySynthesisService {
     } catch (error) {
       abortSignal?.throwIfAborted();
       if (error.name === 'AbortError' || error.code === 'AI_CANCELLED') throw error;
+      caughtError = error;
       fallbackReason = error.code || (error.httpStatus === 429 ? 'rate_limit' : 'agent_error');
     }
     abortSignal?.throwIfAborted();
@@ -777,11 +795,33 @@ class WeeklySynthesisService {
         if (item) item.caption = result.caption;
       }
     }
+    const fallbackDetail = content ? undefined : sanitizeFallbackDetail(caughtError, fallbackReason);
+    if (!content && !allowFallbackOverwrite) {
+      const existing = await this.repository.getKnowledgeDoc?.(meta.id);
+      if (existing && existing.engine === 'pi-agent') {
+        const detailSuffix = fallbackDetail ? `（${fallbackDetail}）` : '';
+        const err = new Error(`AI 综合讲义生成未完成，已保留原有 AI 讲义并保存断点，可稍后继续恢复${detailSuffix}`);
+        err.code = fallbackReason || 'PI_SYNTHESIS_FAILED';
+        err.resumable = true;
+        err.preservedExisting = true;
+        err.detail = fallbackDetail;
+        if (caughtError?.httpStatus != null) err.httpStatus = caughtError.httpStatus;
+        throw err;
+      }
+    }
     const engine = content ? 'pi-agent' : 'extractive';
     content ||= excerptFallback(bundle);
     const cited = new Set(Object.keys(fields).flatMap(kind => content[kind].flatMap(item => item.evidence)));
     const evidence = [...bundle.evidence.values()].filter(item => cited.has(item.id)).map(publicItem);
-    const document = { ...meta, engine, fallbackReason, lectures: bundle.lectures, ...content, evidence };
+    const document = {
+      ...meta,
+      engine,
+      fallbackReason,
+      ...(fallbackDetail !== undefined ? { fallbackDetail } : {}),
+      lectures: bundle.lectures,
+      ...content,
+      evidence,
+    };
     return this.vault.save(document, bundle.evidence, abortSignal);
   }
 }
